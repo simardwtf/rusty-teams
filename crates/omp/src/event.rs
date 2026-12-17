@@ -31,19 +31,29 @@ pub struct UiRequest {
     pub raw: Value,
 }
 
-/// Methods omp waits on for an `extension_ui_response`. The others
-/// (`notify`, `setStatus`, `setWidget`, `setTitle`, `set_editor_text`,
-/// `open_url`) are fire-and-forget.
-const DIALOG_METHODS: &[&str] = &["select", "confirm", "input", "editor", "ask", "form"];
+/// Methods that take no `extension_ui_response`: the presentation methods
+/// and `open_url` (rpc.md, "Outbound request"). omp may wait on any other
+/// method, including ones newer than this list.
+const FIRE_AND_FORGET: &[&str] = &[
+    "notify",
+    "setStatus",
+    "setWidget",
+    "setTitle",
+    "set_editor_text",
+    "open_url",
+];
 
 impl UiRequest {
-    /// Whether omp waits for an answer to this request.
+    /// Whether omp may be waiting for an answer: true for every method but
+    /// the fire-and-forget ones. Answer each such request, with
+    /// [`UiAnswer::Cancelled`] when it cannot be shown, so omp is not left
+    /// waiting.
     pub fn expects_answer(&self) -> bool {
-        DIALOG_METHODS.contains(&self.method.as_str())
+        !FIRE_AND_FORGET.contains(&self.method.as_str())
     }
 }
 
-/// Answer to a dialog `UiRequest`.
+/// Answer to a `UiRequest` that expects one.
 #[derive(Debug, Clone, PartialEq)]
 pub enum UiAnswer {
     Value(String),

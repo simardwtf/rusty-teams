@@ -5,11 +5,12 @@
 mod client {
     use omp::frame::{FrameError, MAX_FRAME_BYTES};
     use omp::{
-        Event, MAX_PROMPT_BYTES, PromptStatus, RpcClient, RpcError, SpawnConfig, StreamingBehavior,
-        UiAnswer,
+        Event, ExitInfo, MAX_PROMPT_BYTES, PromptStatus, RpcClient, RpcError, SpawnConfig,
+        StreamingBehavior, UiAnswer,
     };
     use serde_json::{Value, json};
     use std::path::{Path, PathBuf};
+    use std::sync::Arc;
     use std::time::{Duration, Instant};
     use tokio::sync::mpsc::Receiver;
 
@@ -53,6 +54,7 @@ mod client {
                     ),
                 ],
                 cwd: self.dir.path().to_path_buf(),
+                ..SpawnConfig::default()
             }
         }
 
@@ -83,6 +85,32 @@ mod client {
             json!({"expect": {"type": "negotiate_protocol", "protocolVersion": 2}}),
             json!({"send": reply}),
         ]
+    }
+
+    /// A frame that never merges with another.
+    fn filler(seq: u64) -> Value {
+        json!({"type": "queue_update", "steering": [], "followUp": [], "seq": seq})
+    }
+
+    /// More frames than the event channel holds: whatever follows waits in
+    /// the reader's backlog while nobody consumes.
+    const OVER_CAPACITY: u64 = 300;
+
+    /// Waits until the fake's process is gone (checked on Linux only).
+    async fn assert_child_gone(fake: &Fake) {
+        #[cfg(target_os = "linux")]
+        {
+            let pid = fake.records()[0]["pid"].as_u64().unwrap();
+            let proc_dir = PathBuf::from(format!("/proc/{pid}"));
+            within(async {
+                while proc_dir.exists() {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await;
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = fake;
     }
 
     async fn within<F: Future>(f: F) -> F::Output {
@@ -183,6 +211,46 @@ mod client {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn spawn_gives_up_when_ready_never_comes() {
+        let fake = Fake::new(vec![json!({"sleep_ms": 30000})]);
+        let timeout = Duration::from_millis(300);
+        let start = Instant::now();
+        let err = within(RpcClient::spawn(SpawnConfig {
+            startup_timeout: timeout,
+            ..fake.config()
+        }))
+        .await
+        .err()
+        .expect("spawn must fail");
+        assert!(matches!(err, RpcError::NoReady), "{err:?}");
+        assert!(start.elapsed() >= timeout);
+        assert_child_gone(&fake).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn spawn_gives_up_when_negotiate_is_never_answered() {
+        let ready = fixture("startup.jsonl").remove(0);
+        let fake = Fake::new(vec![
+            json!({"send": ready}),
+            json!({"expect": {"type": "negotiate_protocol", "protocolVersion": 2}}),
+            json!({"sleep_ms": 30000}),
+        ]);
+        let timeout = Duration::from_millis(300);
+        let start = Instant::now();
+        let err = within(RpcClient::spawn(SpawnConfig {
+            startup_timeout: timeout,
+            ..fake.config()
+        }))
+        .await
+        .err()
+        .expect("spawn must fail");
+        assert!(matches!(err, RpcError::NoReady), "{err:?}");
+        assert!(start.elapsed() >= timeout);
+        assert_eq!(fake.commands().len(), 1, "negotiate_protocol went out");
+        assert_child_gone(&fake).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn responses_correlate_by_id_out_of_order() {
         let state = fixture("get_state.jsonl").remove(0);
         let mut steps = handshake();
@@ -266,6 +334,72 @@ mod client {
             within(client.request("get_state", json!({}))).await,
             Err(RpcError::Exited(_))
         ));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn exited_comes_last_behind_a_backlog() {
+        let mut steps = handshake();
+        steps.push(json!({"expect": {"type": "get_state"}}));
+        steps.extend((0..OVER_CAPACITY).map(|i| json!({"send": filler(i)})));
+        steps.extend([
+            json!({"reply": "get_state", "data": {}}),
+            json!({"stderr": "bye"}),
+            json!({"exit": 4}),
+        ]);
+        let fake = Fake::new(steps);
+        let (client, mut rx) = spawn(&fake).await;
+
+        // Answered after every frame was read; the child exits right after,
+        // while most frames still wait for a consumer that sleeps.
+        within(client.request("get_state", json!({})))
+            .await
+            .unwrap();
+        for i in 0..OVER_CAPACITY {
+            assert_eq!(
+                next(&mut rx).await,
+                Event::Agent {
+                    kind: "queue_update".into(),
+                    raw: filler(i),
+                }
+            );
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        assert_eq!(
+            next(&mut rx).await,
+            Event::Exited(ExitInfo {
+                status: Some(4),
+                stderr_tail: vec!["bye".into()],
+            })
+        );
+        assert_eq!(within(rx.recv()).await, None, "Exited comes once, last");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn exit_is_reported_while_a_descendant_holds_stdout() {
+        let mut steps = handshake();
+        steps.extend([
+            json!({"expect": {"type": "get_state"}}),
+            json!({"stderr": "bye"}),
+            // Keeps stdout and stderr open for 10 s after the fake exits.
+            json!({"spawn_sleeper_s": 10}),
+            json!({"exit": 5}),
+        ]);
+        let fake = Fake::new(steps);
+        let (client, _rx) = spawn(&fake).await;
+
+        let start = Instant::now();
+        match within(client.request("get_state", json!({}))).await {
+            Err(RpcError::Exited(info)) => {
+                assert_eq!(info.status, Some(5));
+                assert_eq!(info.stderr_tail, ["bye"]);
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(8),
+            "reported before the descendant let go of stdout"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -395,6 +529,56 @@ mod client {
         assert_eq!(
             answers,
             [json!({"type": "extension_ui_response", "id": "ui-2", "confirmed": true})]
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn unknown_ui_method_can_be_answered() {
+        let unknown = json!({"type": "extension_ui_request", "id": "ui-9", "method": "pick_color", "title": "Pick a colour"});
+        let notify = json!({"type": "extension_ui_request", "id": "ui-10", "method": "notify", "message": "done"});
+        let mut steps = handshake();
+        steps.extend([
+            json!({"send": unknown}),
+            json!({"send": notify}),
+            json!({"expect": {"type": "extension_ui_response", "id": "ui-9", "value": "red"}}),
+            json!({"expect": {"type": "get_state"}}),
+            json!({"reply": "get_state", "data": {}}),
+        ]);
+        let fake = Fake::new(steps);
+        let (client, mut rx) = spawn(&fake).await;
+
+        match next(&mut rx).await {
+            Event::UiRequest(req) => {
+                assert_eq!(req.method, "pick_color");
+                assert!(req.expects_answer(), "a method newer than the client");
+            }
+            other => panic!("{other:?}"),
+        }
+        match next(&mut rx).await {
+            Event::UiRequest(req) => assert!(!req.expects_answer(), "notify is fire-and-forget"),
+            other => panic!("{other:?}"),
+        }
+        within(client.answer_ui("ui-9", UiAnswer::Value("red".into())))
+            .await
+            .unwrap();
+        within(client.answer_ui("ui-9", UiAnswer::Value("blue".into())))
+            .await
+            .unwrap();
+        within(client.answer_ui("ui-10", UiAnswer::Cancelled))
+            .await
+            .unwrap();
+        within(client.request("get_state", json!({})))
+            .await
+            .unwrap();
+
+        let answers: Vec<Value> = fake
+            .commands()
+            .into_iter()
+            .filter(|c| c["type"] == "extension_ui_response")
+            .collect();
+        assert_eq!(
+            answers,
+            [json!({"type": "extension_ui_response", "id": "ui-9", "value": "red"})]
         );
     }
 
@@ -531,6 +715,105 @@ mod client {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn backlog_merges_only_consecutive_deltas_of_one_block() {
+        let delta = |seq: u64, message: &str, index: u64, kind: &str, text: &str| {
+            json!({
+                "type": "message_update",
+                "messageId": message,
+                "message": {"role": "assistant"},
+                "assistantMessageEvent": {"type": kind, "contentIndex": index, "delta": text, "partial": {"seq": seq}},
+            })
+        };
+        let text_start = json!({"type": "message_update", "messageId": "msg-1", "message": {"role": "assistant"}, "assistantMessageEvent": {"type": "text_start", "contentIndex": 2, "partial": {"seq": 6}}});
+        let tool_update = json!({"type": "tool_execution_update", "toolCallId": "call-1", "toolName": "bash", "partialResult": {"content": [{"type": "text", "text": "..."}]}});
+        let message_end =
+            json!({"type": "message_end", "messageId": "msg-2", "message": {"role": "assistant"}});
+        let sent = [
+            delta(1, "msg-1", 0, "thinking_delta", "a"),
+            delta(2, "msg-1", 0, "thinking_delta", "b"),
+            delta(3, "msg-1", 1, "text_delta", "c"),
+            delta(4, "msg-1", 1, "text_delta", "d"),
+            delta(5, "msg-1", 0, "thinking_delta", "e"),
+            text_start.clone(),
+            delta(7, "msg-1", 2, "text_delta", "f"),
+            tool_update.clone(),
+            delta(9, "msg-1", 2, "text_delta", "g"),
+            delta(10, "msg-2", 2, "text_delta", "h"),
+            delta(11, "msg-2", 2, "text_delta", "i"),
+            delta(12, "msg-2", 3, "text_delta", "j"),
+            delta(13, "msg-2", 3, "toolcall_delta", "k"),
+            message_end.clone(),
+        ];
+        let mut steps = handshake();
+        steps.push(json!({"expect": {"type": "get_state"}}));
+        steps.extend((0..OVER_CAPACITY).map(|i| json!({"send": filler(i)})));
+        steps.extend(sent.iter().map(|f| json!({"send": f})));
+        steps.push(json!({"reply": "get_state", "data": {}}));
+        let fake = Fake::new(steps);
+        let (client, mut rx) = spawn(&fake).await;
+
+        // Answered only after the reader has read every frame, and nothing
+        // has been consumed: all of `sent` waited in the backlog.
+        within(client.request("get_state", json!({})))
+            .await
+            .unwrap();
+        for i in 0..OVER_CAPACITY {
+            assert_eq!(
+                next(&mut rx).await,
+                Event::Agent {
+                    kind: "queue_update".into(),
+                    raw: filler(i),
+                }
+            );
+        }
+        // Each run of same-block deltas becomes its last frame carrying the
+        // run's text; every other frame passes unchanged and in order.
+        let expected = [
+            delta(2, "msg-1", 0, "thinking_delta", "ab"),
+            delta(4, "msg-1", 1, "text_delta", "cd"),
+            delta(5, "msg-1", 0, "thinking_delta", "e"),
+            text_start,
+            delta(7, "msg-1", 2, "text_delta", "f"),
+            tool_update,
+            delta(9, "msg-1", 2, "text_delta", "g"),
+            delta(11, "msg-2", 2, "text_delta", "hi"),
+            delta(12, "msg-2", 3, "text_delta", "j"),
+            delta(13, "msg-2", 3, "toolcall_delta", "k"),
+            message_end,
+        ];
+        for frame in expected {
+            let kind = frame["type"].as_str().unwrap().to_owned();
+            assert_eq!(next(&mut rx).await, Event::Agent { kind, raw: frame });
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn requests_work_after_the_event_receiver_is_dropped() {
+        let mut steps = handshake();
+        steps.push(json!({"expect": {"type": "get_state"}}));
+        steps.extend((0..OVER_CAPACITY).map(|i| json!({"send": filler(i)})));
+        steps.push(json!({"reply": "get_state", "data": {"n": 1}}));
+        steps.push(json!({"expect": {"type": "get_tree"}}));
+        steps.extend((0..OVER_CAPACITY).map(|i| json!({"send": filler(i)})));
+        steps.push(json!({"reply": "get_tree", "data": {"n": 2}}));
+        let fake = Fake::new(steps);
+        let (client, rx) = spawn(&fake).await;
+
+        // A backlog has formed when the receiver goes away.
+        assert_eq!(
+            within(client.request("get_state", json!({})))
+                .await
+                .unwrap(),
+            json!({"n": 1})
+        );
+        drop(rx);
+        assert_eq!(
+            within(client.request("get_tree", json!({}))).await.unwrap(),
+            json!({"n": 2})
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn close_closes_stdin_then_kills_after_grace() {
         // A child that exits once stdin closes is not killed.
         let fake = Fake::new(handshake());
@@ -557,6 +840,26 @@ mod client {
         #[cfg(unix)]
         assert_eq!(info.status, None, "killed by a signal");
         assert_eq!(drain(&mut rx).await.last(), Some(&Event::Exited(info)));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn close_shared_works_through_an_arc() {
+        let fake = Fake::new(handshake());
+        let (client, mut rx) = spawn(&fake).await;
+        let client = Arc::new(client);
+        let other = Arc::clone(&client);
+
+        let info = within(other.close_shared(Duration::from_secs(10))).await;
+        assert_eq!(
+            info.status,
+            Some(0),
+            "omp exited on its own once stdin closed"
+        );
+        assert!(matches!(
+            within(client.request("get_state", json!({}))).await,
+            Err(RpcError::Exited(_))
+        ));
+        assert_eq!(drain(&mut rx).await, [Event::Exited(info)]);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -640,11 +943,41 @@ mod client {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn invalid_stdout_frame_fails_closed() {
+    async fn stray_stdout_line_is_a_warning() {
         let mut steps = handshake();
         steps.extend([
             json!({"expect": {"type": "get_state"}}),
-            json!({"send_raw": "this is not json\n"}),
+            json!({"send_raw": "some library said hello\n"}),
+            json!({"reply": "get_state", "data": {"ok": true}}),
+        ]);
+        let fake = Fake::new(steps);
+        let (client, mut rx) = spawn(&fake).await;
+
+        assert_eq!(
+            within(client.request("get_state", json!({})))
+                .await
+                .unwrap(),
+            json!({"ok": true}),
+            "the session goes on past the stray line"
+        );
+        let info = within(client.close(Duration::from_secs(10))).await;
+        assert_eq!(info.status, Some(0), "not killed");
+        let events = drain(&mut rx).await;
+        assert!(
+            matches!(&events[..], [Event::Notice { level, .. }, Event::Exited(_)] if level == "warning"),
+            "{events:?}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn broken_chunk_sequence_fails_closed() {
+        let first_chunk = json!({"type": "rpc_chunk", "chunkId": "rpc-1", "index": 0, "count": 2, "byteLength": 4, "data": "e30="});
+        let mut steps = handshake();
+        steps.extend([
+            json!({"expect": {"type": "get_state"}}),
+            json!({"send": first_chunk}),
+            // Interrupts the sequence: this frame and the chunked one are lost.
+            json!({"send": {"type": "agent_start"}}),
             json!({"sleep_ms": 30000}),
         ]);
         let fake = Fake::new(steps);
@@ -669,8 +1002,7 @@ mod client {
         let fake = Fake::new(steps);
         let (client, mut rx) = spawn(&fake).await;
         let pid = fake.records()[0]["pid"].as_u64().unwrap();
-        let proc_dir = PathBuf::from(format!("/proc/{pid}"));
-        assert!(proc_dir.exists());
+        assert!(PathBuf::from(format!("/proc/{pid}")).exists());
 
         drop(client);
 
@@ -680,11 +1012,6 @@ mod client {
             }
         };
         assert_eq!(info.status, None, "killed by a signal");
-        within(async {
-            while proc_dir.exists() {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        })
-        .await;
+        assert_child_gone(&fake).await;
     }
 }

@@ -17,6 +17,8 @@
 //! - `{"expect_eof": true}` waits for stdin to close.
 //! - `{"stderr": "<text>"}` writes one stderr line.
 //! - `{"sleep_ms": <n>}` sleeps.
+//! - `{"spawn_sleeper_s": <n>}` starts `sleep <n>`, which inherits (and so
+//!   holds open) the fake's stdio after the fake has exited.
 //! - `{"exit": <code>}` exits at once.
 //!
 //! Waits for stdin give up after 10 s. After the last step the fake reads
@@ -140,6 +142,13 @@ fn run(
         eprintln!("{text}");
     } else if let Some(ms) = step.get("sleep_ms").and_then(Value::as_u64) {
         std::thread::sleep(Duration::from_millis(ms));
+    } else if let Some(secs) = step.get("spawn_sleeper_s").and_then(Value::as_u64) {
+        if let Err(e) = std::process::Command::new("sleep")
+            .arg(secs.to_string())
+            .spawn()
+        {
+            fail(&format!("cannot start sleep: {e}"));
+        }
     } else if let Some(code) = step.get("exit").and_then(Value::as_i64) {
         std::process::exit(i32::try_from(code).unwrap_or(1));
     } else {
