@@ -508,6 +508,30 @@ fn isolation_root_checker_flags_writes_outside_natives() {
     );
 }
 
+/// Kills omp daemon workers of this user started with `PI_CONFIG_DIR=<dirname>`.
+fn kill_config_root_daemons(dirname: &str) {
+    let want = format!("PI_CONFIG_DIR={dirname}");
+    let Ok(procs) = std::fs::read_dir("/proc") else {
+        return;
+    };
+    for entry in procs.flatten() {
+        let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else {
+            continue;
+        };
+        let (Ok(env), Ok(cmd)) = (
+            std::fs::read(entry.path().join("environ")),
+            std::fs::read(entry.path().join("cmdline")),
+        ) else {
+            continue;
+        };
+        let is_daemon = String::from_utf8_lossy(&cmd).contains("__omp_worker_daemon");
+        if is_daemon && env.split(|b| *b == 0).any(|v| v == want.as_bytes()) {
+            let _ = Command::new("kill").arg(pid.to_string()).status();
+        }
+    }
+    std::thread::sleep(Duration::from_millis(500));
+}
+
 /// Production layout: the REAL HOME, with `PI_CODING_AGENT_DIR` and
 /// `PI_CONFIG_DIR` from `child_env`. Only `~/.omp/natives` may be written and
 /// nothing of the terminal omp's `run/`, `logs/`, `debug/`, `agent/` may be
@@ -543,6 +567,8 @@ fn production_env_leaves_the_terminal_omp_root_alone() {
         env.push(("XDG_RUNTIME_DIR".into(), v));
     }
     let (_, trace) = get_state_under_strace(&bin, env, &sb.work());
+    // omp leaves a detached `__omp_worker_daemon` for this config root behind.
+    kill_config_root_daemons(omp::OMP_CONFIG_DIRNAME);
     if !own_root_existed {
         std::fs::remove_dir_all(&own_root).ok();
     }
