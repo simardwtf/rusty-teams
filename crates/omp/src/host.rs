@@ -63,6 +63,9 @@ const SINK_CAPACITY: usize = 1024;
 const CLOSE_GRACE: Duration = Duration::from_secs(5);
 /// Longest an `omp config` or `omp session` helper call may take.
 const CLI_TIMEOUT: Duration = Duration::from_secs(15);
+/// Longest `shutdown` waits for the omp daemon to exit.
+const DAEMON_STOP_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// Longest `shutdown(true)` waits for a child to acknowledge `abort`.
 const ABORT_TIMEOUT: Duration = Duration::from_secs(5);
 const APPROVAL_KEY: &str = "tools.approvalMode";
@@ -253,6 +256,8 @@ struct Inner {
     profile: ProfileDir,
     limits: HostLimits,
     state: Mutex<State>,
+    /// Why the last shutdown could not stop the profile's omp daemon.
+    daemon_stop_error: Mutex<Option<String>>,
 }
 
 fn lock(inner: &Inner) -> MutexGuard<'_, State> {
@@ -418,6 +423,7 @@ impl OmpHost {
                 profile,
                 limits,
                 state: Mutex::default(),
+                daemon_stop_error: Mutex::default(),
             }),
         }
     }
@@ -501,6 +507,36 @@ impl OmpHost {
     /// closed as soon as they are up. Later starts fail with
     /// [`HostError::ShuttingDown`]. Safe to call again, or concurrently.
     pub async fn shutdown(&self, abort_turns: bool) {
+        self.close_children(abort_turns).await;
+        // Best effort, bounded: the daemon outlives its children.
+        let stopped = timeout(
+            DAEMON_STOP_TIMEOUT,
+            crate::daemon::stop_daemon(&self.inner.binary, &self.inner.profile),
+        )
+        .await;
+        let error = match stopped {
+            Ok(Ok(())) => None,
+            Ok(Err(e)) => Some(e.to_string()),
+            Err(_) => Some("stopping the omp daemon timed out".to_owned()),
+        };
+        *self
+            .inner
+            .daemon_stop_error
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = error;
+    }
+
+    /// Why the last [`OmpHost::shutdown`] left the profile's omp daemon
+    /// running, if it did.
+    pub fn daemon_stop_error(&self) -> Option<String> {
+        self.inner
+            .daemon_stop_error
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    async fn close_children(&self, abort_turns: bool) {
         let (entries, starting): (Vec<Drained>, Vec<Arc<RpcClient>>) = {
             let mut state = lock(&self.inner);
             state.shutting_down = true;

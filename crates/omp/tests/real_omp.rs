@@ -35,10 +35,18 @@ macro_rules! require_omp {
 struct Sandbox {
     dir: tempfile::TempDir,
     profile: ProfileDir,
+    bin: PathBuf,
+}
+
+impl Drop for Sandbox {
+    /// Also runs on panic: omp leaves a detached daemon per config root.
+    fn drop(&mut self) {
+        self.stop_daemon();
+    }
 }
 
 impl Sandbox {
-    fn new() -> Self {
+    fn new(bin: &Path) -> Self {
         let dir = tempfile::tempdir().unwrap();
         for sub in [
             "home",
@@ -52,7 +60,36 @@ impl Sandbox {
         }
         let profile = ProfileDir::new(dir.path().join("profile"));
         profile.ensure().unwrap();
-        Self { dir, profile }
+        Self {
+            dir,
+            profile,
+            bin: bin.to_path_buf(),
+        }
+    }
+
+    /// Stops this sandbox's omp daemon (on its own thread and runtime, so it
+    /// also works inside a tokio test).
+    fn stop_daemon(&self) {
+        let binary = omp::OmpBinary {
+            path: self.bin.clone(),
+            version: omp::Version {
+                major: 19,
+                minor: 7,
+                patch: 1,
+            },
+        };
+        let profile = self.profile.clone();
+        let result = std::thread::spawn(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(omp::stop_daemon(&binary, &profile))
+        })
+        .join();
+        if !matches!(result, Ok(Ok(()))) {
+            eprintln!("could not stop the omp daemon: {result:?}");
+        }
     }
 
     fn work(&self) -> PathBuf {
@@ -115,7 +152,7 @@ async fn next_event(events: &mut Receiver<Event>, within: Duration) -> Event {
 #[tokio::test]
 async fn real_ready_state_and_providers() {
     let bin = require_omp!();
-    let sb = Sandbox::new();
+    let sb = Sandbox::new(&bin);
     let (client, _events) = RpcClient::spawn(sb.config(&bin, &[])).await.unwrap();
     let state = client.request("get_state", Value::Null).await.unwrap();
     assert!(state.get("sessionId").is_some(), "get_state: {state}");
@@ -127,10 +164,58 @@ async fn real_ready_state_and_providers() {
     client.close(Duration::from_secs(2)).await;
 }
 
+/// Pids of `omp __omp_worker_daemon` processes whose environment names `agent_dir`.
+fn daemons_for(agent_dir: &Path) -> Vec<u32> {
+    let want = format!("PI_CODING_AGENT_DIR={}", agent_dir.display());
+    std::fs::read_dir("/proc")
+        .unwrap()
+        .flatten()
+        .filter_map(|e| {
+            let pid: u32 = e.file_name().to_str()?.parse().ok()?;
+            let cmd = std::fs::read(e.path().join("cmdline")).ok()?;
+            if !cmd.split(|b| *b == 0).any(|a| a == b"__omp_worker_daemon") {
+                return None;
+            }
+            let env = std::fs::read(e.path().join("environ")).ok()?;
+            env.split(|b| *b == 0)
+                .any(|v| v == want.as_bytes())
+                .then_some(pid)
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn stop_daemon_ends_the_daemon_a_child_left_behind() {
+    let bin = require_omp!();
+    let sb = Sandbox::new(&bin);
+    let (client, _events) = RpcClient::spawn(sb.config(&bin, &[])).await.unwrap();
+    client.request("get_state", Value::Null).await.unwrap();
+    client.close(Duration::from_secs(2)).await;
+    let agent = sb.profile.agent_dir();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while daemons_for(&agent).is_empty() {
+        assert!(Instant::now() < deadline, "no omp daemon appeared");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let binary = omp::OmpBinary {
+        path: bin.clone(),
+        version: omp::Version {
+            major: 19,
+            minor: 7,
+            patch: 1,
+        },
+    };
+    omp::stop_daemon(&binary, &sb.profile).await.unwrap();
+    assert!(
+        daemons_for(&agent).is_empty(),
+        "the daemon is still running"
+    );
+}
+
 #[test]
 fn real_config_round_trip() {
     let bin = require_omp!();
-    let sb = Sandbox::new();
+    let sb = Sandbox::new(&bin);
     let out = sb.omp(&bin, &["config", "list", "--json"]);
     assert!(
         out.status.success(),
@@ -184,7 +269,7 @@ async fn wait_prompt_done(events: &mut Receiver<Event>) {
 /// Runs one prompt whose scripted `bash` call touches a marker file, answers
 /// the approval request with `answer`, and returns whether the marker exists.
 async fn run_bash_prompt(bin: &Path, allow: bool) -> bool {
-    let sb = Sandbox::new();
+    let sb = Sandbox::new(bin);
     let marker = sb.work().join("marker");
     let stub = StubProvider::start(&format!("touch '{}'", marker.display()));
     sb.write_stub_models(&stub.base_url());
@@ -437,7 +522,7 @@ fn isolation_reads_nothing_from_real_home() {
     }
     let real_home = std::env::var("HOME").expect("HOME");
     let bin = bin.canonicalize().unwrap();
-    let sb = Sandbox::new();
+    let sb = Sandbox::new(&bin);
     let (frame, trace) = get_state_under_strace(&bin, sb.env(), &sb.work());
 
     let model = &frame["data"]["model"];
@@ -508,30 +593,6 @@ fn isolation_root_checker_flags_writes_outside_natives() {
     );
 }
 
-/// Kills omp daemon workers of this user started with `PI_CONFIG_DIR=<dirname>`.
-fn kill_config_root_daemons(dirname: &str) {
-    let want = format!("PI_CONFIG_DIR={dirname}");
-    let Ok(procs) = std::fs::read_dir("/proc") else {
-        return;
-    };
-    for entry in procs.flatten() {
-        let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else {
-            continue;
-        };
-        let (Ok(env), Ok(cmd)) = (
-            std::fs::read(entry.path().join("environ")),
-            std::fs::read(entry.path().join("cmdline")),
-        ) else {
-            continue;
-        };
-        let is_daemon = String::from_utf8_lossy(&cmd).contains("__omp_worker_daemon");
-        if is_daemon && env.split(|b| *b == 0).any(|v| v == want.as_bytes()) {
-            let _ = Command::new("kill").arg(pid.to_string()).status();
-        }
-    }
-    std::thread::sleep(Duration::from_millis(500));
-}
-
 /// Production layout: the REAL HOME, with `PI_CODING_AGENT_DIR` and
 /// `PI_CONFIG_DIR` from `child_env`. Only `~/.omp/natives` may be written and
 /// nothing of the terminal omp's `run/`, `logs/`, `debug/`, `agent/` may be
@@ -544,7 +605,7 @@ fn production_env_leaves_the_terminal_omp_root_alone() {
     }
     let real_home = std::env::var("HOME").expect("HOME");
     let bin = bin.canonicalize().unwrap();
-    let sb = Sandbox::new();
+    let sb = Sandbox::new(&bin);
     let own_root = Path::new(&real_home).join(omp::OMP_CONFIG_DIRNAME);
     let own_root_existed = own_root.exists();
     let mut env: Vec<(OsString, OsString)> = sb
@@ -568,7 +629,7 @@ fn production_env_leaves_the_terminal_omp_root_alone() {
     }
     let (_, trace) = get_state_under_strace(&bin, env, &sb.work());
     // omp leaves a detached `__omp_worker_daemon` for this config root behind.
-    kill_config_root_daemons(omp::OMP_CONFIG_DIRNAME);
+    sb.stop_daemon();
     if !own_root_existed {
         std::fs::remove_dir_all(&own_root).ok();
     }

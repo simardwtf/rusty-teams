@@ -54,20 +54,43 @@ fn child_env_drops_teams_vars() {
     assert_eq!(cfg[0].1, OsString::from(omp::OMP_CONFIG_DIRNAME));
 }
 
-#[test]
-fn omp_reads_the_written_config() {
+/// Runs real omp with a throwaway HOME and the env `child_env` builds, so it
+/// can never touch the user's `~/.omp`.
+#[tokio::test]
+async fn omp_reads_the_written_config() {
     let Some(bin) = std::env::var_os("OMP_BIN") else {
         return;
     };
     let tmp = tempfile::tempdir().unwrap();
-    let p = ProfileDir::new(tmp.path());
+    let home = tmp.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let p = ProfileDir::new(tmp.path().join("profile"));
     p.ensure().unwrap();
-    let out = std::process::Command::new(bin)
+    let env = p.child_env(
+        [
+            ("PATH", OsString::from("/usr/bin:/bin")),
+            ("HOME", home.into()),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.into(), v)),
+    );
+    let out = std::process::Command::new(&bin)
         .args(["config", "get", "tools.approvalMode"])
-        .env("PI_CODING_AGENT_DIR", p.agent_dir())
+        .env_clear()
+        .envs(env)
+        .current_dir(tmp.path())
         .output()
         .unwrap();
     assert!(String::from_utf8_lossy(&out.stdout).contains(SAFE_APPROVAL_MODE));
+    let binary = omp::OmpBinary {
+        path: bin.into(),
+        version: omp::Version {
+            major: 19,
+            minor: 7,
+            patch: 1,
+        },
+    };
+    omp::stop_daemon(&binary, &p).await.unwrap();
 }
 
 #[cfg(unix)]

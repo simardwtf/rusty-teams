@@ -295,6 +295,41 @@ mod host {
         assert_gone(pid_of(&spawns[0])).await;
     }
 
+    /// A stand-in daemon (`fake_omp __omp_worker_daemon`) with this profile's
+    /// env: shutdown stops it. One with another config root is left alone.
+    #[tokio::test]
+    async fn shutdown_stops_this_profiles_daemon_only() {
+        let fake = Fake::new();
+        let host = fake.host(defaults());
+        let profile = ProfileDir::new(fake.root.path());
+        let bin = env!("CARGO_BIN_EXE_fake_omp");
+        let spawn = |env: Vec<(std::ffi::OsString, std::ffi::OsString)>| {
+            std::process::Command::new(bin)
+                .arg("__omp_worker_daemon")
+                .env_clear()
+                .envs(env)
+                .stdin(std::process::Stdio::null())
+                .spawn()
+                .unwrap()
+        };
+        let mut ours = spawn(profile.child_env(std::iter::empty()));
+        let mut other = spawn(vec![(
+            "PI_CODING_AGENT_DIR".into(),
+            fake.root.path().join("elsewhere/agent").into(),
+        )]);
+        // Let both exec before the scan reads their /proc entries.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        host.shutdown(false).await;
+        assert_eq!(host.daemon_stop_error(), None);
+        assert!(ours.try_wait().unwrap().is_some(), "our daemon still runs");
+        assert!(
+            other.try_wait().unwrap().is_none(),
+            "the other daemon was stopped"
+        );
+        other.kill().unwrap();
+        other.wait().unwrap();
+    }
+
     #[tokio::test]
     async fn start_session_with_a_model_passes_it_on_the_command_line() {
         let fake = Fake::new();

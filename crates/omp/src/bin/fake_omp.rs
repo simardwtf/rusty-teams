@@ -131,6 +131,12 @@ fn claim_script(dir: &Path) -> PathBuf {
 }
 
 fn main() {
+    // Stands in for omp's detached daemon worker (see `omp::daemon`).
+    if std::env::args().nth(1).as_deref() == Some("__omp_worker_daemon") {
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(3600));
+        }
+    }
     let dir = profile_dir();
     if let Some(dir) = &dir
         && answer_cli(dir)
