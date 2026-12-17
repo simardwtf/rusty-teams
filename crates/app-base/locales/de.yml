@@ -1177,7 +1177,7 @@ agents:
     note: "Agents erhalten die Nachricht, den Absender und bis zu 20 frühere Nachrichten. Ohne Sie wird nichts an Teams gesendet."
     on_this_computer: AUF DIESEM COMPUTER
     scan_again: Erneut suchen
-    no_cli_found: "Keine Claude-, Copilot-, Codex-, Cursor- oder Antigravity-CLI wartet auf Hinzufügen."
+    no_cli_found: "Keine Claude-, Copilot-, Codex-, Cursor-, Antigravity- oder omp-CLI wartet auf Hinzufügen."
     agents_header: AGENTS
     actions_header: AKTIONEN – IN DIESER REIHENFOLGE IM MENÜ
     write_with: Schreiben mit
@@ -1222,6 +1222,7 @@ agents:
     output: "Ausgabe"
     output_claude: "Claude stream-json - Live-Schritte"
     output_copilot: "Copilot JSON - Live-Schritte"
+    output_omp: "omp JSON - Live-Schritte"
     output_hint: "Klartext zeigt nur die Zeit und die letzte Zeile."
     output_text: "Klartext - Zeit und letzte Zeile"
     prompt: "Prompt"

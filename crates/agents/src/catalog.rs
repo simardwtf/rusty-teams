@@ -15,6 +15,10 @@ struct Template {
 }
 
 pub fn scan_clis() -> Vec<CliHit> {
+    scan_clis_in(&candidate_dirs())
+}
+
+fn scan_clis_in(directories: &[PathBuf]) -> Vec<CliHit> {
     let templates = [
         Template {
             names: &["claude"],
@@ -41,11 +45,16 @@ pub fn scan_clis() -> Vec<CliHit> {
             build: AgentProfile::agy_host,
             cursor: false,
         },
+        Template {
+            names: &["omp"],
+            build: AgentProfile::omp_host,
+            cursor: false,
+        },
     ];
     templates
         .into_iter()
         .filter_map(|template| {
-            let binary = find_binary(template.names, template.cursor)?;
+            let binary = find_binary(directories, template.names, template.cursor)?;
             let program = binary
                 .file_name()
                 .and_then(|name| name.to_str())
@@ -103,10 +112,10 @@ fn candidate_dirs() -> Vec<PathBuf> {
     dirs
 }
 
-fn find_binary(names: &[&str], cursor: bool) -> Option<PathBuf> {
-    for directory in candidate_dirs() {
+fn find_binary(directories: &[PathBuf], names: &[&str], cursor: bool) -> Option<PathBuf> {
+    for directory in directories {
         for name in names {
-            if let Some(path) = executable(&directory, name) {
+            if let Some(path) = executable(directory, name) {
                 if cursor && *name == "agent" && !looks_like_cursor(&path) {
                     continue;
                 }
@@ -155,6 +164,25 @@ mod tests {
         );
         assert!(resolve_program("definitely-not-a-real-program").is_none());
         let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn omp_template_is_scanned() {
+        let directory =
+            std::env::temp_dir().join(format!("agents-omp-scan-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        let binary = directory.join("omp");
+        std::fs::write(&binary, b"").unwrap();
+        let hits = scan_clis_in(std::slice::from_ref(&directory));
+        let _ = std::fs::remove_dir_all(&directory);
+        let hit = hits
+            .iter()
+            .find(|hit| hit.profile.id == "omp")
+            .expect("omp is detected");
+        assert_eq!(hit.binary, binary);
+        assert_eq!(hit.profile.output, crate::profile::OutputFormat::OmpJson);
+        assert_eq!(hit.profile.command_program(), "omp");
     }
 
     #[test]

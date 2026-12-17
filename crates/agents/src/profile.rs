@@ -2,6 +2,11 @@ use serde::{Deserialize, Serialize};
 
 const CLAUDE_COMMAND: &str =
     "claude -p --output-format stream-json --verbose --session-id {session_id}";
+/// omp's schema default approval mode is `yolo`, so the command pins `always-ask` itself;
+/// the action's extra args (later on the command line, so they win) raise it to `write`.
+/// Print mode has no UI, so a call that needs approval fails closed.
+const OMP_COMMAND: &str =
+    "omp -p --mode json --approval-mode always-ask --session-id {session_id} {prompt}";
 const COPILOT_COMMAND: &str = "copilot -p {prompt} --output-format json --session-id {session_id}";
 pub(crate) const CODEX_COMMAND: &str = "codex exec --skip-git-repo-check {prompt}";
 pub(crate) const LEGACY_CLAUDE_WSL_OPEN_SESSION: &str =
@@ -27,6 +32,7 @@ pub enum OutputFormat {
     #[default]
     ClaudeStreamJson,
     CopilotJsonl,
+    OmpJson,
     Text,
 }
 
@@ -146,6 +152,19 @@ impl AgentProfile {
             open_session_command: windows_terminal("wt.exe -d {cwd} copilot --resume {session_id}"),
             mcp_config_flag: "--additional-mcp-config".to_string(),
             backend: AgentBackend::Command,
+        }
+    }
+
+    /// omp has no per-run MCP config flag (it discovers servers from its own `mcp.json`), so `mcp_config_flag` stays empty.
+    pub fn omp_host() -> Self {
+        Self {
+            id: "omp".to_string(),
+            name: "omp".to_string(),
+            environment: Environment::Host,
+            command: OMP_COMMAND.to_string(),
+            output: OutputFormat::OmpJson,
+            open_session_command: windows_terminal("wt.exe -d {cwd} omp --resume {session_id}"),
+            ..Self::default()
         }
     }
 

@@ -905,6 +905,52 @@ mod tests {
     }
 
     #[test]
+    fn omp_runs_with_the_non_yolo_mode_last_and_resumes_by_session() {
+        let profile = AgentProfile::omp_host();
+        let action = AgentAction::answer_this("omp");
+        let run = build_invocation(&profile, &action, "hi", "sid-1", None, None)
+            .unwrap()
+            .run;
+        assert_eq!(run.program, "omp");
+        assert_eq!(
+            run.args,
+            [
+                "-p",
+                "--mode",
+                "json",
+                "--approval-mode",
+                "always-ask",
+                "--session-id",
+                "sid-1",
+                "hi",
+                "--approval-mode",
+                "write",
+                "--tools",
+                "",
+                "--only-mcp",
+                "teams",
+            ]
+            .map(String::from)
+        );
+        assert_eq!(run.stdin, None);
+        let resumed = resume_invocation(&profile, &action, "again", "sid-1", None, None)
+            .unwrap()
+            .run;
+        assert!(
+            resumed
+                .args
+                .windows(2)
+                .any(|pair| pair == ["--resume", "sid-1"])
+        );
+        assert!(
+            !resumed
+                .args
+                .iter()
+                .any(|arg| arg == "--session-id" || arg == "yolo")
+        );
+    }
+
+    #[test]
     fn resume_swaps_the_session_flag_and_keeps_the_extra_args() {
         let mut profile = AgentProfile::claude_wsl();
         profile.environment = Environment::Wsl {
