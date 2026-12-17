@@ -93,3 +93,33 @@ fn dirs_are_private_and_failed_write_leaves_no_config() {
     p2.ensure().unwrap();
     assert!(p2.agent_dir().join("config.yml").exists());
 }
+
+#[test]
+fn child_env_drops_teams_vars_case_insensitively() {
+    let p = ProfileDir::new("/x/root");
+    let names = [
+        "Teams_Mcp_Token",
+        "teams_page_fetch",
+        "TEAMS_X",
+        "TEAM_KEEP",
+        "TEAMS",
+        "TEAMSX_KEEP",
+        "HOME",
+    ];
+    let out = p.child_env(
+        names
+            .into_iter()
+            .map(|k| (OsString::from(k), OsString::from("v"))),
+    );
+    let kept: Vec<String> = out
+        .iter()
+        .map(|(k, _)| k.to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        kept.iter()
+            .all(|k| !k.to_ascii_uppercase().starts_with("TEAMS_"))
+    );
+    for keep in ["TEAM_KEEP", "TEAMS", "TEAMSX_KEEP", "HOME"] {
+        assert!(kept.iter().any(|k| k == keep), "{keep} dropped");
+    }
+}
