@@ -155,7 +155,7 @@ pub async fn run(
     let cleanup = plan.cleanup.clone();
     let outcome = run_plan(plan, format, events, stop).await;
     for path in cleanup {
-        let _ = std::fs::remove_file(path);
+        crate::invocation::release_cleanup_file(&path);
     }
     outcome
 }
