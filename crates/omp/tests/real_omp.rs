@@ -190,13 +190,20 @@ async fn stop_daemon_ends_the_daemon_a_child_left_behind() {
     let sb = Sandbox::new(&bin);
     let (client, _events) = RpcClient::spawn(sb.config(&bin, &[])).await.unwrap();
     client.request("get_state", Value::Null).await.unwrap();
-    client.close(Duration::from_secs(2)).await;
+    // omp starts the daemon some time after startup; wait for it while the
+    // child is alive, then let the child go: the daemon must outlive it.
     let agent = sb.profile.agent_dir();
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + Duration::from_secs(30);
     while daemons_for(&agent).is_empty() {
         assert!(Instant::now() < deadline, "no omp daemon appeared");
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+    client.close(Duration::from_secs(2)).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(
+        !daemons_for(&agent).is_empty(),
+        "the daemon died with its child"
+    );
     let binary = omp::OmpBinary {
         path: bin.clone(),
         version: omp::Version {
