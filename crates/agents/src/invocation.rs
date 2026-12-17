@@ -3,8 +3,8 @@ use std::path::{Path, PathBuf};
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
-use crate::action::{ANSWER_WORKING_DIR, AgentAction, BUILD_WORKING_DIR};
-use crate::profile::{AgentProfile, Environment, OutputFormat};
+use crate::action::{ANSWER_WORKING_DIR, AgentAction, BUILD_WORKING_DIR, is_omp};
+use crate::profile::{AgentProfile, Environment};
 use crate::template::{UnknownPlaceholder, Values, placeholders_in, render, split_command};
 
 const WSL_PROGRAM: &str = "wsl.exe";
@@ -34,6 +34,30 @@ pub struct RunPlan {
     pub run: Invocation,
     pub stop: Option<Invocation>,
     pub cleanup: Vec<PathBuf>,
+    /// Written by `run` just before the process starts and removed when the last run using it ends.
+    /// Building a plan (for a kill, say) never touches the disk.
+    pub omp_config: Option<OmpProjectConfig>,
+}
+
+/// The `<cwd>/.omp/mcp.json` an omp run needs to reach the Teams MCP server. It holds the bearer token.
+#[derive(Clone, PartialEq, Eq)]
+pub struct OmpProjectConfig {
+    path: PathBuf,
+    content: String,
+}
+
+impl OmpProjectConfig {
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl std::fmt::Debug for OmpProjectConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OmpProjectConfig")
+            .field("path", &self.path)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -125,55 +149,144 @@ fn write_mcp_config(
     Ok(path)
 }
 
-/// Project config files written for omp runs and how many live runs share each.
-/// Runs in one scratch folder share `.omp/mcp.json`, so the last run to end removes it.
+/// Live runs per project config file. Runs in one scratch folder share `.omp/mcp.json`; the lock
+/// is held across writing and removing it, so a run's release can never delete a newer run's file.
 fn project_configs() -> &'static Mutex<HashMap<PathBuf, usize>> {
     static CONFIGS: OnceLock<Mutex<HashMap<PathBuf, usize>>> = OnceLock::new();
     CONFIGS.get_or_init(Mutex::default)
 }
 
-/// Ends one run's claim on a cleanup file. A project config shared with another live run stays.
-pub(crate) fn release_cleanup_file(path: &Path) {
-    {
-        let mut configs = project_configs().lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(count) = configs.get_mut(path) {
-            *count -= 1;
-            if *count > 0 {
-                return;
-            }
-            configs.remove(path);
-        }
-    }
-    let _ = std::fs::remove_file(path);
+/// Keeps an omp project config on disk; the last guard of a file removes it on drop.
+#[derive(Debug)]
+pub struct OmpConfigGuard {
+    path: PathBuf,
 }
 
-/// omp has no per-run MCP flag but reads `<cwd>/.omp/mcp.json`. That file is written only in
-/// the app's own scratch folders, never in a folder the user may have pointed an action at.
-fn write_omp_project_config(
-    working_dir: &str,
-    endpoint: &McpEndpoint,
-    scratch_dirs: &[String],
-) -> Result<Option<PathBuf>, InvocationError> {
-    if !scratch_dirs.iter().any(|scratch| scratch == working_dir) {
-        return Ok(None);
+impl Drop for OmpConfigGuard {
+    fn drop(&mut self) {
+        release_project_config(
+            &self.path,
+            &mut project_configs().lock().unwrap_or_else(|e| e.into_inner()),
+        );
     }
-    let to_error = |error: std::io::Error| InvocationError::McpConfig(error.to_string());
-    let directory = Path::new(working_dir).join(".omp");
-    let mut builder = std::fs::DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder.create(&directory).map_err(to_error)?;
-    let path = directory.join("mcp.json");
+}
+
+fn release_project_config(path: &Path, configs: &mut HashMap<PathBuf, usize>) {
+    let Some(count) = configs.get_mut(path) else {
+        return;
+    };
+    *count -= 1;
+    if *count == 0 {
+        configs.remove(path);
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+fn config_error(error: impl std::fmt::Display) -> InvocationError {
+    InvocationError::McpConfig(error.to_string())
+}
+
+/// Writes the config (replacing any stale one) and returns the guard that removes it.
+/// Refuses a symlinked `.omp`; a symlinked or stale `mcp.json` is removed, never written through.
+pub fn write_omp_project_config(
+    config: &OmpProjectConfig,
+) -> Result<OmpConfigGuard, InvocationError> {
+    let mut configs = project_configs().lock().unwrap_or_else(|e| e.into_inner());
+    write_config_file(config)?;
+    *configs.entry(config.path.clone()).or_insert(0) += 1;
+    Ok(OmpConfigGuard {
+        path: config.path.clone(),
+    })
+}
+
+fn write_config_file(config: &OmpProjectConfig) -> Result<(), InvocationError> {
+    let directory = config
+        .path
+        .parent()
+        .ok_or_else(|| config_error("no folder for the omp config"))?;
+    match std::fs::symlink_metadata(directory) {
+        Ok(meta) if meta.is_dir() => {
+            #[cfg(unix)]
+            std::fs::set_permissions(
+                directory,
+                std::os::unix::fs::PermissionsExt::from_mode(0o700),
+            )
+            .map_err(config_error)?;
+        }
+        Ok(_) => return Err(config_error("the .omp entry is not a plain folder")),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let mut builder = std::fs::DirBuilder::new();
+            builder.recursive(true);
+            #[cfg(unix)]
+            std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+            builder.create(directory).map_err(config_error)?;
+        }
+        Err(error) => return Err(config_error(error)),
+    }
+    match std::fs::symlink_metadata(&config.path) {
+        Ok(meta) if meta.is_dir() => {
+            return Err(config_error("the omp mcp.json entry is a folder"));
+        }
+        Ok(_) => std::fs::remove_file(&config.path).map_err(config_error)?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(config_error(error)),
+    }
+    // `create_new` is O_EXCL, which never follows a symlink.
     let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
+    options.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut configs = project_configs().lock().unwrap_or_else(|e| e.into_inner());
-    let mut file = options.open(&path).map_err(to_error)?;
-    std::io::Write::write_all(&mut file, mcp_config_json(endpoint).as_bytes()).map_err(to_error)?;
-    *configs.entry(path.clone()).or_insert(0) += 1;
-    Ok(Some(path))
+    let mut file = options.open(&config.path).map_err(config_error)?;
+    if let Err(error) = std::io::Write::write_all(&mut file, config.content.as_bytes()) {
+        drop(file);
+        let _ = std::fs::remove_file(&config.path);
+        return Err(config_error(error));
+    }
+    Ok(())
+}
+
+/// A leftover project config from a crashed run: a file that holds only the `teams` http server we write.
+fn is_our_config(content: &str) -> bool {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(content) else {
+        return false;
+    };
+    let Some(servers) = value
+        .get("mcpServers")
+        .and_then(|servers| servers.as_object())
+    else {
+        return false;
+    };
+    servers.len() == 1
+        && servers.get("teams").is_some_and(|teams| {
+            teams.get("type").and_then(|kind| kind.as_str()) == Some("http")
+                && teams
+                    .pointer("/headers/Authorization")
+                    .and_then(|header| header.as_str())
+                    .is_some_and(|header| header.starts_with("Bearer "))
+        })
+}
+
+fn remove_stale_in(scratch: &Path) {
+    let directory = scratch.join(".omp");
+    let path = directory.join("mcp.json");
+    let Ok(meta) = std::fs::symlink_metadata(&path) else {
+        return;
+    };
+    let ours = meta.is_file()
+        && std::fs::read_to_string(&path).is_ok_and(|content| is_our_config(&content));
+    if ours || meta.file_type().is_symlink() {
+        let _ = std::fs::remove_file(&path);
+        // Only an empty `.omp` goes; a folder with other files stays.
+        let _ = std::fs::remove_dir(&directory);
+    }
+}
+
+/// Removes project configs left behind in the scratch folders by a crash. Call at app start.
+pub fn remove_stale_omp_configs() {
+    let _lock = project_configs().lock().unwrap_or_else(|e| e.into_inner());
+    for scratch in [ANSWER_WORKING_DIR, BUILD_WORKING_DIR] {
+        remove_stale_in(Path::new(&expand_home(scratch)));
+    }
 }
 
 fn mcp_config_argument(flag: &str, path: &Path, environment: &Environment) -> String {
@@ -222,7 +335,9 @@ pub fn build_invocation(
     mcp: Option<&McpEndpoint>,
     mcp_config_directory: Option<&Path>,
 ) -> Result<RunPlan, InvocationError> {
-    let scratch_dirs = [ANSWER_WORKING_DIR, BUILD_WORKING_DIR].map(expand_home);
+    // Only Answer runs get the Teams MCP config: omp's Build mode can write and read anywhere, so
+    // it must never find the token on disk.
+    let scratch_dirs = [ANSWER_WORKING_DIR].map(expand_home);
     build_invocation_in(
         profile,
         action,
@@ -292,15 +407,21 @@ fn build_invocation_in(
             cleanup.push(path);
         }
     }
-    if let Some(endpoint) = mcp
-        && mcp_config_directory.is_some()
-        && profile.output == OutputFormat::OmpJson
-        && profile.mcp_config_flag.is_empty()
-        && matches!(profile.environment, Environment::Host)
-        && let Some(path) = write_omp_project_config(&working_dir, endpoint, scratch_dirs)?
-    {
-        cleanup.push(path);
-    }
+    let omp_config = match mcp {
+        Some(endpoint)
+            if mcp_config_directory.is_some()
+                && is_omp(profile)
+                && profile.mcp_config_flag.is_empty()
+                && matches!(profile.environment, Environment::Host)
+                && scratch_dirs.contains(&working_dir) =>
+        {
+            Some(OmpProjectConfig {
+                path: Path::new(&working_dir).join(".omp").join("mcp.json"),
+                content: mcp_config_json(endpoint),
+            })
+        }
+        _ => None,
+    };
     let stdin = (!uses_prompt_placeholder).then(|| prompt.to_string());
 
     match &profile.environment {
@@ -317,6 +438,7 @@ fn build_invocation_in(
                 },
                 stop: None,
                 cleanup,
+                omp_config,
             })
         }
         Environment::Wsl { .. } => {
@@ -346,6 +468,7 @@ fn build_invocation_in(
                 },
                 stop: Some(app_stop_invocation(&profile.environment, session_id)),
                 cleanup,
+                omp_config,
             })
         }
     }
@@ -996,12 +1119,14 @@ mod tests {
         directory
     }
 
-    fn omp_plan(
-        working_dir: &Path,
-        scratch: &Path,
-        endpoint: &McpEndpoint,
-        config_directory: &Path,
-    ) -> RunPlan {
+    fn omp_endpoint() -> McpEndpoint {
+        McpEndpoint {
+            url: "http://127.0.0.1:4010/mcp".to_string(),
+            token: "tok-SECRET-123".to_string(),
+        }
+    }
+
+    fn omp_plan(working_dir: &Path, scratch: &Path, config_directory: &Path) -> RunPlan {
         let action = AgentAction {
             working_dir: working_dir.to_string_lossy().into_owned(),
             ..AgentAction::answer_this("omp")
@@ -1011,27 +1136,45 @@ mod tests {
             &action,
             "hi",
             "sid-1",
-            Some(endpoint),
+            Some(&omp_endpoint()),
             Some(config_directory),
             &[scratch.to_string_lossy().into_owned()],
         )
         .unwrap()
     }
 
-    fn omp_endpoint() -> McpEndpoint {
-        McpEndpoint {
-            url: "http://127.0.0.1:4010/mcp".to_string(),
-            token: "tok-SECRET-123".to_string(),
-        }
+    fn mode(path: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path).unwrap().permissions().mode() & 0o777
     }
 
     #[test]
-    fn omp_run_in_scratch_dir_gets_project_mcp_config_0600_and_cleanup_entry() {
+    fn omp_plan_in_scratch_dir_carries_the_config_and_writes_nothing() {
+        let scratch = temp_dir("plan");
+        let configs = temp_dir("plan-cfg");
+        let plan = omp_plan(&scratch, &scratch, &configs);
+        let config = plan
+            .omp_config
+            .as_ref()
+            .expect("config for the scratch dir");
+        assert_eq!(config.path(), scratch.join(".omp").join("mcp.json"));
+        assert!(plan.cleanup.is_empty());
+        assert!(
+            !scratch.join(".omp").exists(),
+            "a plan must not touch the disk"
+        );
+        let _ = std::fs::remove_dir_all(&scratch);
+        let _ = std::fs::remove_dir_all(&configs);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn omp_run_in_scratch_dir_gets_project_mcp_config_0600_and_is_removed() {
         let scratch = temp_dir("scratch");
         let configs = temp_dir("scratch-cfg");
-        let plan = omp_plan(&scratch, &scratch, &omp_endpoint(), &configs);
+        let plan = omp_plan(&scratch, &scratch, &configs);
+        let guard = write_omp_project_config(plan.omp_config.as_ref().unwrap()).unwrap();
         let path = scratch.join(".omp").join("mcp.json");
-        assert_eq!(plan.cleanup, [path.clone()]);
         let json: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(
@@ -1042,14 +1185,9 @@ mod tests {
                 "headers": {"Authorization": "Bearer tok-SECRET-123"},
             })
         );
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
-            assert_eq!(mode(&path), 0o600);
-            assert_eq!(mode(&scratch.join(".omp")), 0o700);
-        }
-        release_cleanup_file(&path);
+        assert_eq!(mode(&path), 0o600);
+        assert_eq!(mode(&scratch.join(".omp")), 0o700);
+        drop(guard);
         assert!(!path.exists());
         let _ = std::fs::remove_dir_all(&scratch);
         let _ = std::fs::remove_dir_all(&configs);
@@ -1060,10 +1198,10 @@ mod tests {
         let scratch = temp_dir("not-repo");
         let repo = temp_dir("repo");
         let configs = temp_dir("repo-cfg");
-        let plan = omp_plan(&repo, &scratch, &omp_endpoint(), &configs);
+        let plan = omp_plan(&repo, &scratch, &configs);
+        assert!(plan.omp_config.is_none());
         assert!(plan.cleanup.is_empty());
         assert!(!repo.join(".omp").exists());
-        assert!(!scratch.join(".omp").exists());
         assert_eq!(plan.run.program, "omp");
         for directory in [scratch, repo, configs] {
             let _ = std::fs::remove_dir_all(directory);
@@ -1071,16 +1209,39 @@ mod tests {
     }
 
     #[test]
+    fn omp_build_runs_never_get_the_teams_config() {
+        let configs = temp_dir("build-cfg");
+        let plan = build_invocation(
+            &AgentProfile::omp_host(),
+            &AgentAction::build_this("omp"),
+            "hi",
+            "sid-1",
+            Some(&omp_endpoint()),
+            Some(&configs),
+        )
+        .unwrap();
+        assert!(plan.omp_config.is_none());
+        let answer = build_invocation(
+            &AgentProfile::omp_host(),
+            &AgentAction::answer_this("omp"),
+            "hi",
+            "sid-1",
+            Some(&omp_endpoint()),
+            Some(&configs),
+        )
+        .unwrap();
+        assert!(answer.omp_config.is_some());
+        let _ = std::fs::remove_dir_all(&configs);
+    }
+
+    #[test]
     fn omp_token_not_in_args() {
         let scratch = temp_dir("token");
         let configs = temp_dir("token-cfg");
-        let plan = omp_plan(&scratch, &scratch, &omp_endpoint(), &configs);
-        let everything = format!("{:?} {:?}", plan.run, plan.stop);
+        let plan = omp_plan(&scratch, &scratch, &configs);
+        let everything = format!("{plan:?}");
         assert!(!everything.contains("tok-SECRET-123"), "{everything}");
         assert!(!everything.contains("Bearer"));
-        for path in &plan.cleanup {
-            release_cleanup_file(path);
-        }
         let _ = std::fs::remove_dir_all(&scratch);
         let _ = std::fs::remove_dir_all(&configs);
     }
@@ -1089,16 +1250,94 @@ mod tests {
     fn parallel_omp_runs_share_the_config_until_the_last_one_ends() {
         let scratch = temp_dir("parallel");
         let configs = temp_dir("parallel-cfg");
-        let first = omp_plan(&scratch, &scratch, &omp_endpoint(), &configs);
-        let second = omp_plan(&scratch, &scratch, &omp_endpoint(), &configs);
+        let config = omp_plan(&scratch, &scratch, &configs).omp_config.unwrap();
         let path = scratch.join(".omp").join("mcp.json");
-        assert_eq!(first.cleanup, second.cleanup);
-        release_cleanup_file(&first.cleanup[0]);
+        let first = write_omp_project_config(&config).unwrap();
+        let second = write_omp_project_config(&config).unwrap();
+        drop(first);
         assert!(path.exists(), "the second run still needs it");
-        release_cleanup_file(&second.cleanup[0]);
+        drop(second);
         assert!(!path.exists());
         let _ = std::fs::remove_dir_all(&scratch);
         let _ = std::fs::remove_dir_all(&configs);
+    }
+
+    #[test]
+    fn a_new_runs_file_survives_the_release_of_an_older_run() {
+        let scratch = temp_dir("interleave");
+        let configs = temp_dir("interleave-cfg");
+        let config = omp_plan(&scratch, &scratch, &configs).omp_config.unwrap();
+        let path = scratch.join(".omp").join("mcp.json");
+        let older = write_omp_project_config(&config).unwrap();
+        // The older run ends while a new run is writing: the release has to wait for the lock.
+        let lock = project_configs().lock().unwrap();
+        let releaser = std::thread::spawn(move || drop(older));
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let mut lock = lock;
+        write_config_file(&config).unwrap();
+        *lock.get_mut(&config.path).unwrap() += 1;
+        drop(lock);
+        releaser.join().unwrap();
+        assert!(path.exists(), "the new run's file must survive");
+        drop(OmpConfigGuard { path: path.clone() });
+        assert!(!path.exists());
+        let _ = std::fs::remove_dir_all(&scratch);
+        let _ = std::fs::remove_dir_all(&configs);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_at_mcp_json_is_not_followed_and_a_wide_omp_dir_is_tightened() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let scratch = temp_dir("symlink");
+        let configs = temp_dir("symlink-cfg");
+        let config = omp_plan(&scratch, &scratch, &configs).omp_config.unwrap();
+        let directory = scratch.join(".omp");
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o777)).unwrap();
+        let target = scratch.join("victim.txt");
+        std::fs::write(&target, "keep me").unwrap();
+        symlink(&target, directory.join("mcp.json")).unwrap();
+        let guard = write_omp_project_config(&config).unwrap();
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep me");
+        let meta = std::fs::symlink_metadata(directory.join("mcp.json")).unwrap();
+        assert!(meta.is_file() && !meta.file_type().is_symlink());
+        assert_eq!(mode(&directory), 0o700);
+        drop(guard);
+        // A symlinked `.omp` is refused.
+        std::fs::remove_dir_all(&directory).unwrap();
+        let elsewhere = temp_dir("symlink-elsewhere");
+        symlink(&elsewhere, &directory).unwrap();
+        assert!(write_omp_project_config(&config).is_err());
+        assert!(!elsewhere.join("mcp.json").exists());
+        for dir in [scratch, configs, elsewhere] {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn the_startup_sweep_removes_only_our_stale_config() {
+        let scratch = temp_dir("sweep");
+        let directory = scratch.join(".omp");
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("mcp.json");
+        std::fs::write(&path, mcp_config_json(&omp_endpoint())).unwrap();
+        remove_stale_in(&scratch);
+        assert!(!directory.exists(), "an empty .omp goes with it");
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(&path, mcp_config_json(&omp_endpoint())).unwrap();
+        std::fs::write(directory.join("other.yml"), "x").unwrap();
+        remove_stale_in(&scratch);
+        assert!(!path.exists());
+        assert!(directory.join("other.yml").exists(), "other files stay");
+        std::fs::write(
+            &path,
+            r#"{"mcpServers":{"mine":{"type":"stdio","command":"x"}}}"#,
+        )
+        .unwrap();
+        remove_stale_in(&scratch);
+        assert!(path.exists(), "a user's own config is not ours");
+        let _ = std::fs::remove_dir_all(&scratch);
     }
 
     #[test]
@@ -1121,6 +1360,7 @@ mod tests {
             )
             .unwrap();
             assert_eq!(plan.cleanup, [configs.join("mcp-sid-1.json")]);
+            assert!(plan.omp_config.is_none());
             assert!(!scratch.join(".omp").exists());
         }
         let _ = std::fs::remove_dir_all(&scratch);

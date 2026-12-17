@@ -231,3 +231,26 @@ fn omp_unknown_and_garbage_lines_are_ignored() {
         assert!(parse_line(OutputFormat::OmpJson, line).is_empty(), "{line}");
     }
 }
+
+#[test]
+fn omp_mcp_and_file_steps_are_labelled() {
+    let events = parse_fixture(OutputFormat::OmpJson, "omp-mcp.jsonl");
+    assert!(events.contains(&RunEvent::Step("read: note.txt".to_string())));
+    assert!(events.contains(&RunEvent::Step(
+        "bash: mcp__teams_write_message".to_string()
+    )));
+    assert_eq!(
+        events.last(),
+        Some(&RunEvent::Final("**pineapple**".to_string()))
+    );
+    let direct = omp_line(serde_json::json!({
+        "type": "tool_execution_start", "toolCallId": "c", "toolName": "mcp__teams_write_message",
+        "args": {"conversation_id": "19:abc", "session_id": "s"}
+    }));
+    assert_eq!(
+        parse_line(OutputFormat::OmpJson, &direct),
+        vec![RunEvent::Step(
+            "mcp__teams_write_message: 19:abc".to_string()
+        )]
+    );
+}

@@ -76,6 +76,12 @@ fn program_name(command: &str) -> String {
     name.to_owned()
 }
 
+/// An omp profile by its output format or its program, so a hand-made `omp` agent with another
+/// output format still gets omp's approval flags instead of omp's `yolo` default.
+pub(crate) fn is_omp(profile: &AgentProfile) -> bool {
+    profile.output == OutputFormat::OmpJson || program_name(&profile.command) == "omp"
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AgentAction {
@@ -130,7 +136,7 @@ impl AgentAction {
             (COPILOT_ANSWER_ARGS, COPILOT_BUILD_ARGS)
         } else if program_name(&profile.command) == "codex" {
             (CODEX_ANSWER_ARGS, "")
-        } else if profile.output == OutputFormat::OmpJson {
+        } else if is_omp(profile) {
             (OMP_ANSWER_ARGS, OMP_BUILD_ARGS)
         } else if rejects_claude_flags(&profile.command) {
             ("", "")
@@ -331,6 +337,35 @@ mod tests {
             ..AgentAction::answer_this("omp")
         };
         assert_eq!(edited.extra_args_for(&omp), "--model x");
+    }
+
+    #[test]
+    fn a_hand_made_omp_agent_with_another_format_still_gets_the_safe_flags() {
+        for output in [OutputFormat::Text, OutputFormat::ClaudeStreamJson] {
+            let profile = AgentProfile {
+                command: "/home/me/.local/bin/omp -p {prompt}".to_string(),
+                output,
+                ..AgentProfile::default()
+            };
+            let answer = AgentAction::answer_this("x");
+            let build = AgentAction::build_this("x");
+            assert_eq!(answer.extra_args_for(&profile), OMP_ANSWER_ARGS);
+            assert_eq!(build.extra_args_for(&profile), OMP_BUILD_ARGS);
+            assert!(!answer.extra_args_for(&profile).contains("yolo"));
+        }
+    }
+
+    #[test]
+    fn omp_open_session_command_pins_the_approval_mode() {
+        let command = AgentProfile::omp_host().open_session_command;
+        if cfg!(windows) {
+            assert_eq!(
+                command,
+                "wt.exe -d {cwd} omp --approval-mode always-ask --resume {session_id}"
+            );
+        } else {
+            assert_eq!(command, "");
+        }
     }
 
     #[test]

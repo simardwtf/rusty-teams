@@ -16,6 +16,7 @@ fn plan(program: &str, args: &[&str], stdin: Option<&str>) -> RunPlan {
         },
         stop: None,
         cleanup: Vec::new(),
+        omp_config: None,
     }
 }
 

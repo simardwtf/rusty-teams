@@ -163,7 +163,9 @@ impl AgentProfile {
             environment: Environment::Host,
             command: OMP_COMMAND.to_string(),
             output: OutputFormat::OmpJson,
-            open_session_command: windows_terminal("wt.exe -d {cwd} omp --resume {session_id}"),
+            open_session_command: windows_terminal(
+                "wt.exe -d {cwd} omp --approval-mode always-ask --resume {session_id}",
+            ),
             ..Self::default()
         }
     }
