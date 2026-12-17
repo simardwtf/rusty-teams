@@ -25,6 +25,15 @@
 //! stdin until it closes, then exits 0, as omp does. A failed check prints
 //! `fake_omp: ...` to stderr and exits 101.
 //!
+//! Without `FAKE_OMP_SCRIPT`, the fake serves a whole profile from
+//! `$PI_CODING_AGENT_DIR/fake/` (the host tests): `omp config get ...` prints
+//! the contents of `approval` (default `always-ask`) as omp's `--json` answer;
+//! `omp session lease ...` prints `lease.json` (default nothing held); any
+//! other invocation is a child and runs `script.<n>.jsonl`, `<n>` counting the
+//! children started so far (`script.jsonl` when that file does not exist),
+//! capturing to `capture.jsonl`. Every config and lease call appends its argv
+//! to `calls.jsonl`.
+//!
 //! `FAKE_OMP_CAPTURE`, when set, names a JSONL file that receives one
 //! `{"pid", "argv", "cwd", "env"}` record at start (`env` holds the sorted
 //! variable names), then one `{"sent": <n>, "frame": <command>}` record per
@@ -35,6 +44,7 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, Write};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
@@ -42,9 +52,76 @@ use std::time::Duration;
 
 const WAIT: Duration = Duration::from_secs(10);
 
+/// The profile directory of the host tests, when the script is not named.
+fn profile_dir() -> Option<PathBuf> {
+    if std::env::var_os("FAKE_OMP_SCRIPT").is_some() {
+        return None;
+    }
+    std::env::var_os("PI_CODING_AGENT_DIR").map(|d| PathBuf::from(d).join("fake"))
+}
+
+fn read_or(dir: &Path, name: &str, default: &str) -> String {
+    std::fs::read_to_string(dir.join(name)).unwrap_or_else(|_| default.to_owned())
+}
+
+/// Answers `omp config get` and `omp session lease`; `false` for a child.
+fn answer_cli(dir: &Path) -> bool {
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    let answer = match argv.first().map(String::as_str) {
+        Some("config") => {
+            let value = read_or(dir, "approval", "always-ask");
+            json!({"key": "tools.approvalMode", "value": value.trim(), "type": "enum"}).to_string()
+        }
+        Some("session") if argv.iter().any(|a| a == "lease") => {
+            read_or(dir, "lease.json", r#"{"held":[],"unknown":[]}"#)
+        }
+        _ => return false,
+    };
+    let calls = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("calls.jsonl"))
+        .unwrap_or_else(|e| fail(&format!("cannot open calls.jsonl: {e}")));
+    record(&calls, &json!({"argv": argv}));
+    println!("{}", answer.trim());
+    true
+}
+
+/// Picks the script of this child and claims its index, atomically.
+fn claim_script(dir: &Path) -> PathBuf {
+    for n in 0.. {
+        let claim = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(dir.join(format!("claim.{n}")));
+        match claim {
+            Ok(_) => {
+                let numbered = dir.join(format!("script.{n}.jsonl"));
+                return if numbered.exists() {
+                    numbered
+                } else {
+                    dir.join("script.jsonl")
+                };
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => fail(&format!("cannot claim a script: {e}")),
+        }
+    }
+    unreachable!()
+}
+
 fn main() {
-    let script =
-        std::env::var_os("FAKE_OMP_SCRIPT").unwrap_or_else(|| fail("FAKE_OMP_SCRIPT is not set"));
+    let dir = profile_dir();
+    if let Some(dir) = &dir
+        && answer_cli(dir)
+    {
+        return;
+    }
+    let script = match &dir {
+        Some(dir) => claim_script(dir).into_os_string(),
+        None => std::env::var_os("FAKE_OMP_SCRIPT")
+            .unwrap_or_else(|| fail("FAKE_OMP_SCRIPT is not set")),
+    };
     let text = std::fs::read_to_string(&script)
         .unwrap_or_else(|e| fail(&format!("cannot read the script: {e}")));
     let steps: Vec<Value> = text
@@ -52,7 +129,11 @@ fn main() {
         .filter(|l| !l.trim().is_empty())
         .map(|l| serde_json::from_str(l).unwrap_or_else(|e| fail(&format!("bad step {l}: {e}"))))
         .collect();
-    let capture = std::env::var_os("FAKE_OMP_CAPTURE").map(|path| {
+    let capture_path = std::env::var_os("FAKE_OMP_CAPTURE").or_else(|| {
+        dir.as_ref()
+            .map(|d| d.join("capture.jsonl").into_os_string())
+    });
+    let capture = capture_path.map(|path| {
         OpenOptions::new()
             .create(true)
             .append(true)
