@@ -7046,6 +7046,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "omp"
+version = "0.10.1"
+dependencies = [
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
 name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
