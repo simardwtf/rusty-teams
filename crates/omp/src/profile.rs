@@ -8,6 +8,14 @@ use std::path::{Path, PathBuf};
 /// default is `yolo`, which is why the profile must set this explicitly).
 pub const SAFE_APPROVAL_MODE: &str = "always-ask";
 
+/// Config-root dirname handed to omp as `PI_CONFIG_DIR`. omp joins it to
+/// `$HOME` (an absolute path is appended, not honored; checked on 19.7.1), so
+/// the app creates `~/.rusty-teams-omp` for omp's daemon, log and debug
+/// files instead of sharing the terminal omp's `~/.omp`. omp's native-library
+/// cache stays in `~/.omp/natives` regardless (version- and hash-keyed, read
+/// only once extracted).
+pub const OMP_CONFIG_DIRNAME: &str = ".rusty-teams-omp";
+
 /// Isolated omp profile: `<root>/agent` is used as `PI_CODING_AGENT_DIR`.
 #[derive(Debug, Clone)]
 pub struct ProfileDir {
@@ -62,7 +70,8 @@ impl ProfileDir {
     }
 
     /// Child environment: the parent's variables minus `TEAMS_*` and any
-    /// inherited `PI_CODING_AGENT_DIR`, plus this profile's agent dir.
+    /// inherited `PI_CODING_AGENT_DIR` / `PI_CONFIG_DIR`, plus this profile's
+    /// agent dir and [`OMP_CONFIG_DIRNAME`].
     pub fn child_env(
         &self,
         parent: impl Iterator<Item = (OsString, OsString)>,
@@ -72,11 +81,16 @@ impl ProfileDir {
                 let k = k.to_string_lossy();
                 !k.get(..6).is_some_and(|p| p.eq_ignore_ascii_case("TEAMS_"))
                     && k != "PI_CODING_AGENT_DIR"
+                    && k != "PI_CONFIG_DIR"
             })
             .collect();
         env.push((
             OsString::from("PI_CODING_AGENT_DIR"),
             self.agent_dir().into_os_string(),
+        ));
+        env.push((
+            OsString::from("PI_CONFIG_DIR"),
+            OsString::from(OMP_CONFIG_DIRNAME),
         ));
         env
     }

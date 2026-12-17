@@ -32,6 +32,7 @@ fn child_env_drops_teams_vars() {
         "HOME",
         "PATH",
         "PI_CODING_AGENT_DIR",
+        "PI_CONFIG_DIR",
     ]
     .into_iter()
     .map(|k| (OsString::from(k), OsString::from("v")));
@@ -48,6 +49,9 @@ fn child_env_drops_teams_vars() {
         .collect();
     assert_eq!(dirs.len(), 1);
     assert_eq!(dirs[0].1, OsString::from("/x/root/agent"));
+    let cfg: Vec<_> = out.iter().filter(|(k, _)| k == "PI_CONFIG_DIR").collect();
+    assert_eq!(cfg.len(), 1);
+    assert_eq!(cfg[0].1, OsString::from(omp::OMP_CONFIG_DIRNAME));
 }
 
 #[test]

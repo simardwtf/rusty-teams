@@ -278,7 +278,65 @@ fn isolation_enabled() -> bool {
     true
 }
 
-const STRACE_SYSCALLS: &str = "trace=openat,open,stat,statx,access,connect";
+/// What a traced process did under an omp config root (`~/.omp`).
+#[derive(Debug, Default)]
+struct RootUse<'a> {
+    /// Writes (open for write/create, mkdir, unlink, rename, ...) outside `natives/`.
+    writes: Vec<&'a str>,
+    /// Any access at all to `run/`, `logs/`, `debug/` or `agent/`.
+    forbidden: Vec<&'a str>,
+    /// Remaining accesses outside `natives/` (reads, stats of the root itself).
+    other: Vec<&'a str>,
+}
+
+fn quoted_paths(line: &str) -> Vec<&str> {
+    line.split('"').skip(1).step_by(2).collect()
+}
+
+fn is_write(line: &str) -> bool {
+    let call = line.split_once(' ').map_or(line, |(_, rest)| rest);
+    let name = call.split('(').next().unwrap_or("");
+    if name.starts_with("open") {
+        return ["O_WRONLY", "O_RDWR", "O_CREAT", "O_TRUNC"]
+            .iter()
+            .any(|f| line.contains(f));
+    }
+    [
+        "mkdir", "unlink", "rmdir", "rename", "symlink", "link", "chmod", "truncate",
+    ]
+    .iter()
+    .any(|p| name.starts_with(p))
+}
+
+/// Classifies every traced access under `root`; `natives/` is the only
+/// subtree allowed to be written.
+fn root_use<'a>(trace: &'a [String], root: &str) -> RootUse<'a> {
+    let below = format!("{root}/");
+    let mut out = RootUse::default();
+    for line in trace {
+        let rels: Vec<&str> = quoted_paths(line)
+            .into_iter()
+            .filter_map(|p| p.strip_prefix(&below))
+            .collect();
+        if rels.is_empty() || rels.iter().all(|r| r.starts_with("natives")) {
+            continue;
+        }
+        if rels.iter().any(|r| {
+            ["run", "logs", "debug", "agent"]
+                .iter()
+                .any(|d| *r == *d || r.starts_with(&format!("{d}/")))
+        }) {
+            out.forbidden.push(line);
+        } else if is_write(line) {
+            out.writes.push(line);
+        } else {
+            out.other.push(line);
+        }
+    }
+    out
+}
+
+const STRACE_SYSCALLS: &str = "trace=openat,open,stat,statx,access,connect,mkdir,mkdirat,unlink,unlinkat,rmdir,rename,renameat,renameat2,symlink,link,chmod,truncate";
 
 /// Negative control: a command that opens a file under the real home must be
 /// reported by the same filter the isolation test uses.
@@ -315,25 +373,23 @@ fn isolation_checker_catches_a_real_home_open() {
     );
 }
 
-#[test]
-fn isolation_reads_nothing_from_real_home() {
-    let bin = require_omp!();
-    if !isolation_enabled() {
-        return;
-    }
-    let real_home = std::env::var("HOME").expect("HOME");
-    let bin = bin.canonicalize().unwrap();
-    let sb = Sandbox::new();
-    let strace_out = sb.dir.path().join("strace.txt");
-
+/// Runs `get_state` against omp under strace with exactly `env`, kills it,
+/// and returns the response frame and the strace lines.
+fn get_state_under_strace(
+    bin: &Path,
+    env: Vec<(OsString, OsString)>,
+    cwd: &Path,
+) -> (Value, Vec<String>) {
+    let dir = tempfile::tempdir().unwrap();
+    let strace_out = dir.path().join("strace.txt");
     let mut cmd = Command::new("strace");
     cmd.args(["-f", "-qq", "-s", "300", "-e", STRACE_SYSCALLS, "-o"])
         .arg(&strace_out)
-        .arg(&bin)
+        .arg(bin)
         .args(["--mode", "rpc-ui"])
         .env_clear()
-        .envs(sb.env())
-        .current_dir(sb.work())
+        .envs(env)
+        .current_dir(cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
@@ -365,13 +421,26 @@ fn isolation_reads_nothing_from_real_home() {
     let response = response.expect("no get_state response under strace");
     let frame: Value = serde_json::from_str(&response).unwrap();
     assert_eq!(frame["success"], true, "{response}");
-
-    let model = &frame["data"]["model"];
-    let trace: Vec<String> = std::fs::read_to_string(&strace_out)
+    let trace = std::fs::read_to_string(&strace_out)
         .unwrap()
         .lines()
         .map(str::to_owned)
         .collect();
+    (frame, trace)
+}
+
+#[test]
+fn isolation_reads_nothing_from_real_home() {
+    let bin = require_omp!();
+    if !isolation_enabled() {
+        return;
+    }
+    let real_home = std::env::var("HOME").expect("HOME");
+    let bin = bin.canonicalize().unwrap();
+    let sb = Sandbox::new();
+    let (frame, trace) = get_state_under_strace(&bin, sb.env(), &sb.work());
+
+    let model = &frame["data"]["model"];
     let loopback: Vec<&str> = trace
         .iter()
         .filter(|l| l.contains("connect(") && l.contains("127.0.0.1"))
@@ -395,5 +464,102 @@ fn isolation_reads_nothing_from_real_home() {
         "omp touched the real home ({} accesses, binary {omp_path} excluded):\n{}",
         offenders.len(),
         offenders.join("\n")
+    );
+}
+
+/// Negative control for [`root_use`]: writes under `natives/` pass, any other
+/// write and any touch of `run/` are reported.
+#[test]
+fn isolation_root_checker_flags_writes_outside_natives() {
+    if !isolation_enabled() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("fake-omp-root");
+    let r = root.display();
+    let script = format!(
+        "mkdir -p '{r}/natives/v1' '{r}/run' && touch '{r}/natives/v1/lib.node' '{r}/run/token' '{r}/stray' && cat '{r}/stray' >/dev/null"
+    );
+    let out = dir.path().join("strace.txt");
+    let status = Command::new("strace")
+        .args(["-f", "-qq", "-s", "300", "-e", STRACE_SYSCALLS, "-o"])
+        .arg(&out)
+        .args(["sh", "-c", &script])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let trace: Vec<String> = std::fs::read_to_string(&out)
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    let used = root_use(&trace, &root.to_string_lossy());
+    assert!(
+        used.forbidden.iter().any(|l| l.contains("run/token")),
+        "{used:?}"
+    );
+    assert!(used.writes.iter().any(|l| l.contains("/stray")), "{used:?}");
+    assert!(
+        used.writes
+            .iter()
+            .chain(&used.forbidden)
+            .all(|l| !l.contains("lib.node")),
+        "natives was flagged: {used:?}"
+    );
+}
+
+/// Production layout: the REAL HOME, with `PI_CODING_AGENT_DIR` and
+/// `PI_CONFIG_DIR` from `child_env`. Only `~/.omp/natives` may be written and
+/// nothing of the terminal omp's `run/`, `logs/`, `debug/`, `agent/` may be
+/// touched. Runs only `get_state`: it creates no session.
+#[test]
+fn production_env_leaves_the_terminal_omp_root_alone() {
+    let bin = require_omp!();
+    if !isolation_enabled() {
+        return;
+    }
+    let real_home = std::env::var("HOME").expect("HOME");
+    let bin = bin.canonicalize().unwrap();
+    let sb = Sandbox::new();
+    let own_root = Path::new(&real_home).join(omp::OMP_CONFIG_DIRNAME);
+    let own_root_existed = own_root.exists();
+    let mut env: Vec<(OsString, OsString)> = sb
+        .env()
+        .into_iter()
+        .filter(|(k, _)| {
+            ![
+                "HOME",
+                "XDG_CONFIG_HOME",
+                "XDG_DATA_HOME",
+                "XDG_CACHE_HOME",
+                "XDG_STATE_HOME",
+            ]
+            .iter()
+            .any(|n| k == n)
+        })
+        .collect();
+    env.push(("HOME".into(), real_home.clone().into()));
+    if let Some(v) = std::env::var_os("XDG_RUNTIME_DIR") {
+        env.push(("XDG_RUNTIME_DIR".into(), v));
+    }
+    let (_, trace) = get_state_under_strace(&bin, env, &sb.work());
+    if !own_root_existed {
+        std::fs::remove_dir_all(&own_root).ok();
+    }
+
+    let terminal_root = format!("{real_home}/.omp");
+    let used = root_use(&trace, &terminal_root);
+    eprintln!(
+        "~/.omp accesses outside natives/ that are neither writes nor forbidden: {}",
+        used.other.len()
+    );
+    for l in &used.other {
+        eprintln!("  {l}");
+    }
+    assert!(
+        used.writes.is_empty() && used.forbidden.is_empty(),
+        "omp touched the terminal omp root:\nwrites:\n{}\nforbidden:\n{}",
+        used.writes.join("\n"),
+        used.forbidden.join("\n")
     );
 }

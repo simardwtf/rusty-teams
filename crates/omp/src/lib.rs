@@ -13,4 +13,4 @@ pub use history::{SessionSummary, scan_sessions};
 pub use host::{
     EndReason, HostError, HostEvent, HostLimits, LiveSession, ModelRef, OmpHost, SessionHandle,
 };
-pub use profile::{ProfileDir, SAFE_APPROVAL_MODE};
+pub use profile::{OMP_CONFIG_DIRNAME, ProfileDir, SAFE_APPROVAL_MODE};
