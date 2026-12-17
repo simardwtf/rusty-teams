@@ -5,6 +5,15 @@ version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# Builds `fake_omp`, the scripted stand-in for omp the client tests drive.
+fake-omp = []
+
+[[bin]]
+name = "fake_omp"
+path = "src/bin/fake_omp.rs"
+required-features = ["fake-omp"]
+
 [dependencies]
 base64.workspace = true
 serde.workspace = true

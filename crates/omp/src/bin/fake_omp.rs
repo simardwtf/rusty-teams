@@ -1,0 +1,229 @@
+//! Scripted stand-in for `omp --mode rpc-ui`, driven by the client tests.
+//! Built only with the `fake-omp` feature.
+//!
+//! `FAKE_OMP_SCRIPT` names a JSONL file; each line is one step, run in order:
+//!
+//! - `{"send": <frame>}` writes `<frame>` as one stdout line. A string value
+//!   `"$name"` anywhere inside it is replaced by the `id` of the command bound
+//!   to `name` (see `expect`).
+//! - `{"send_raw": "<text>"}` writes `<text>` to stdout exactly as given.
+//! - `{"expect": <pattern>, "as": "<name>"}` waits for the next stdin line and
+//!   checks that it contains `<pattern>` (objects match key by key,
+//!   recursively; anything else by equality). The command is bound to
+//!   `<name>`, or to its `type` when `as` is absent.
+//! - `{"reply": "<name>", "data": <value>}` answers the bound command with a
+//!   success response; with `"error": "<text>"` (and an optional `"code"`) it
+//!   answers with a failure.
+//! - `{"expect_eof": true}` waits for stdin to close.
+//! - `{"stderr": "<text>"}` writes one stderr line.
+//! - `{"sleep_ms": <n>}` sleeps.
+//! - `{"exit": <code>}` exits at once.
+//!
+//! Waits for stdin give up after 10 s. After the last step the fake reads
+//! stdin until it closes, then exits 0, as omp does. A failed check prints
+//! `fake_omp: ...` to stderr and exits 101.
+//!
+//! `FAKE_OMP_CAPTURE`, when set, names a JSONL file that receives one
+//! `{"pid", "argv", "cwd", "env"}` record at start (`env` holds the sorted
+//! variable names), then one `{"sent": <n>, "frame": <command>}` record per
+//! stdin line as it arrives, where `<n>` counts the stdout writes the fake had
+//! started by then.
+
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::fs::{File, OpenOptions};
+use std::io::{BufRead, Write};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::time::Duration;
+
+const WAIT: Duration = Duration::from_secs(10);
+
+fn main() {
+    let script =
+        std::env::var_os("FAKE_OMP_SCRIPT").unwrap_or_else(|| fail("FAKE_OMP_SCRIPT is not set"));
+    let text = std::fs::read_to_string(&script)
+        .unwrap_or_else(|e| fail(&format!("cannot read the script: {e}")));
+    let steps: Vec<Value> = text
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).unwrap_or_else(|e| fail(&format!("bad step {l}: {e}"))))
+        .collect();
+    let capture = std::env::var_os("FAKE_OMP_CAPTURE").map(|path| {
+        OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .unwrap_or_else(|e| fail(&format!("cannot open the capture file: {e}")))
+    });
+    if let Some(file) = &capture {
+        let mut env: Vec<String> = std::env::vars_os()
+            .map(|(k, _)| k.to_string_lossy().into_owned())
+            .collect();
+        env.sort();
+        let argv: Vec<String> = std::env::args_os()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        let cwd = std::env::current_dir().map(|d| d.to_string_lossy().into_owned());
+        record(
+            file,
+            &json!({"pid": std::process::id(), "argv": argv, "cwd": cwd.ok(), "env": env}),
+        );
+    }
+    let sent = Arc::new(AtomicUsize::new(0));
+    let commands = read_stdin(capture, Arc::clone(&sent));
+    let mut bound = HashMap::new();
+    for step in &steps {
+        run(step, &commands, &sent, &mut bound);
+    }
+    while let Ok(Some(_)) = commands.recv() {}
+}
+
+fn run(
+    step: &Value,
+    commands: &Receiver<Option<Value>>,
+    sent: &AtomicUsize,
+    bound: &mut HashMap<String, Value>,
+) {
+    if let Some(frame) = step.get("send") {
+        let line = format!("{}\n", substitute(frame, bound));
+        write_stdout(sent, line.as_bytes());
+    } else if let Some(raw) = step.get("send_raw").and_then(Value::as_str) {
+        write_stdout(sent, raw.as_bytes());
+    } else if let Some(pattern) = step.get("expect") {
+        let frame = match commands.recv_timeout(WAIT) {
+            Ok(Some(frame)) => frame,
+            Ok(None) | Err(RecvTimeoutError::Disconnected) => {
+                fail(&format!("stdin closed while expecting {pattern}"))
+            }
+            Err(RecvTimeoutError::Timeout) => fail(&format!("timed out expecting {pattern}")),
+        };
+        if !contains(&frame, pattern) {
+            fail(&format!("expected {pattern}, got {frame}"));
+        }
+        let name = step
+            .get("as")
+            .or_else(|| frame.get("type"))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        bound.insert(name, frame);
+    } else if let Some(name) = step.get("reply").and_then(Value::as_str) {
+        let command = bound
+            .get(name)
+            .unwrap_or_else(|| fail(&format!("reply to unbound command {name}")));
+        let mut response = json!({"type": "response", "command": command["type"]});
+        if let Some(id) = command.get("id") {
+            response["id"] = id.clone();
+        }
+        if let Some(error) = step.get("error") {
+            response["success"] = json!(false);
+            response["error"] = error.clone();
+            if let Some(code) = step.get("code") {
+                response["code"] = code.clone();
+            }
+        } else {
+            response["success"] = json!(true);
+            if let Some(data) = step.get("data") {
+                response["data"] = data.clone();
+            }
+        }
+        write_stdout(sent, format!("{response}\n").as_bytes());
+    } else if step.get("expect_eof").is_some() {
+        match commands.recv_timeout(WAIT) {
+            Ok(None) | Err(RecvTimeoutError::Disconnected) => {}
+            Ok(Some(frame)) => fail(&format!("expected stdin to close, got {frame}")),
+            Err(RecvTimeoutError::Timeout) => fail("timed out waiting for stdin to close"),
+        }
+    } else if let Some(text) = step.get("stderr").and_then(Value::as_str) {
+        eprintln!("{text}");
+    } else if let Some(ms) = step.get("sleep_ms").and_then(Value::as_u64) {
+        std::thread::sleep(Duration::from_millis(ms));
+    } else if let Some(code) = step.get("exit").and_then(Value::as_i64) {
+        std::process::exit(i32::try_from(code).unwrap_or(1));
+    } else {
+        fail(&format!("unknown step {step}"));
+    }
+}
+
+/// Reads stdin on its own thread so commands are captured as they arrive,
+/// even while the script sleeps. `None` marks end of input.
+fn read_stdin(capture: Option<File>, sent: Arc<AtomicUsize>) -> Receiver<Option<Value>> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut stdin = std::io::stdin().lock();
+        let mut buf = Vec::new();
+        loop {
+            buf.clear();
+            match stdin.read_until(b'\n', &mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {}
+            }
+            let text = String::from_utf8_lossy(&buf);
+            let text = text.trim_end_matches(['\n', '\r']);
+            if text.trim().is_empty() {
+                continue;
+            }
+            let frame = serde_json::from_str(text).unwrap_or_else(|_| json!({"unparsed": text}));
+            if let Some(file) = &capture {
+                record(
+                    file,
+                    &json!({"sent": sent.load(Ordering::SeqCst), "frame": frame}),
+                );
+            }
+            if tx.send(Some(frame)).is_err() {
+                return;
+            }
+        }
+        let _ = tx.send(None);
+    });
+    rx
+}
+
+/// Counts the write before it starts, so a command that reacts to this
+/// output is always captured with a count that includes it.
+fn write_stdout(sent: &AtomicUsize, bytes: &[u8]) {
+    sent.fetch_add(1, Ordering::SeqCst);
+    let mut out = std::io::stdout().lock();
+    if out.write_all(bytes).and_then(|()| out.flush()).is_err() {
+        std::process::exit(1);
+    }
+}
+
+fn record(mut file: &File, value: &Value) {
+    let line = format!("{value}\n");
+    if let Err(e) = file.write_all(line.as_bytes()) {
+        fail(&format!("cannot write the capture file: {e}"));
+    }
+}
+
+fn contains(actual: &Value, pattern: &Value) -> bool {
+    match (actual, pattern) {
+        (Value::Object(a), Value::Object(p)) => p
+            .iter()
+            .all(|(k, pv)| a.get(k).is_some_and(|av| contains(av, pv))),
+        _ => actual == pattern,
+    }
+}
+
+fn substitute(value: &Value, bound: &HashMap<String, Value>) -> Value {
+    match value {
+        Value::String(s) => match s.strip_prefix('$').and_then(|name| bound.get(name)) {
+            Some(command) => command.get("id").cloned().unwrap_or(Value::Null),
+            None => value.clone(),
+        },
+        Value::Array(items) => Value::Array(items.iter().map(|v| substitute(v, bound)).collect()),
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(k, v)| (k.clone(), substitute(v, bound)))
+                .collect(),
+        ),
+        _ => value.clone(),
+    }
+}
+
+fn fail(msg: &str) -> ! {
+    eprintln!("fake_omp: {msg}");
+    std::process::exit(101)
+}

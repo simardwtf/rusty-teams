@@ -1,0 +1,819 @@
+//! Process client for one `omp --mode rpc-ui` child: speaks omp's JSONL RPC
+//! over the child's stdio, correlates responses by `id` and turns every other
+//! stdout frame into an [`Event`].
+//!
+//! Four tasks serve each child:
+//! - the reader owns stdout and never waits on the event consumer: events the
+//!   channel cannot take yet wait in a local backlog, where consecutive deltas
+//!   of one content block are merged. When stdout closes it fails every
+//!   pending request and sends exactly one [`Event::Exited`];
+//! - the writer owns stdin and writes whole lines, so a caller that gives up
+//!   mid-request never leaves a partial frame behind;
+//! - the stderr task keeps the last [`STDERR_TAIL_LINES`] lines;
+//! - the supervisor owns the [`Child`], kills it on request (client dropped,
+//!   `close` grace over, broken stream) and publishes its exit status.
+
+use crate::event::{Event, ExitInfo, PromptStatus, UiAnswer};
+use crate::frame::{FrameDecoder, FrameError, MAX_FRAME_BYTES};
+use serde_json::{Map, Value, json};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::ffi::OsString;
+use std::io;
+use std::path::PathBuf;
+use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader};
+use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
+use tokio::sync::mpsc::error::TrySendError;
+use tokio::sync::{Notify, mpsc, oneshot, watch};
+use tokio::task::JoinHandle;
+
+/// Longest prompt text [`RpcClient::prompt`] sends: one stdin frame stays
+/// within [`MAX_FRAME_BYTES`], with room for the JSON envelope.
+pub const MAX_PROMPT_BYTES: usize = MAX_FRAME_BYTES - 4096;
+
+/// Events the channel holds before the reader's backlog takes over.
+const EVENT_CAPACITY: usize = 256;
+/// Lines queued for the writer.
+const WRITE_QUEUE: usize = 64;
+/// Undelivered event bytes the reader holds before it stops the child; the
+/// same limit omp puts on its own undelivered output.
+const MAX_BACKLOG_BYTES: usize = 128 * 1024 * 1024;
+const STDERR_TAIL_LINES: usize = 20;
+const STDERR_LINE_BYTES: usize = 4096;
+/// Time the child gets to exit after closing stdout before it is killed.
+const EXIT_WAIT: Duration = Duration::from_secs(5);
+/// Time stderr gets to reach end of file once the child exited (a grandchild
+/// can hold it open).
+const STDERR_DRAIN: Duration = Duration::from_secs(1);
+const PAGE_LIMIT: u64 = 100;
+const STALE_CURSOR_RESTARTS: usize = 3;
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// How to start one omp child. `env` is the child's whole environment (see
+/// [`crate::ProfileDir::child_env`]); nothing else is inherited.
+#[derive(Debug, Clone)]
+pub struct SpawnConfig {
+    pub binary: PathBuf,
+    pub args: Vec<OsString>,
+    pub env: Vec<(OsString, OsString)>,
+    pub cwd: PathBuf,
+}
+
+/// How a prompt sent while a turn runs is queued.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StreamingBehavior {
+    Steer,
+    FollowUp,
+}
+
+impl StreamingBehavior {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Steer => "steer",
+            Self::FollowUp => "followUp",
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum RpcError {
+    #[error("could not start omp: {0}")]
+    Spawn(io::Error),
+    #[error("omp sent no ready frame advertising protocol v2")]
+    NoReady,
+    #[error("omp refused the command: {message}")]
+    Command {
+        code: Option<String>,
+        message: String,
+    },
+    #[error("omp exited ({})", exit_status(.0))]
+    Exited(ExitInfo),
+    #[error(transparent)]
+    Frame(#[from] FrameError),
+}
+
+fn exit_status(info: &ExitInfo) -> String {
+    match info.status {
+        Some(code) => format!("status {code}"),
+        None => "terminated by a signal".to_owned(),
+    }
+}
+
+/// One `omp --mode rpc-ui` child. Dropping the client kills the child.
+pub struct RpcClient {
+    shared: Arc<Shared>,
+    writer: mpsc::Sender<Outgoing>,
+}
+
+enum Outgoing {
+    Line(Vec<u8>),
+    /// Close stdin once the lines queued before it are written.
+    Close,
+}
+
+type Reply = Result<Value, RpcError>;
+
+#[derive(Default)]
+struct Pending {
+    waiters: HashMap<String, oneshot::Sender<Reply>>,
+    /// Set when stdout has closed; later requests fail at once.
+    closed: Option<ExitInfo>,
+}
+
+#[derive(Clone, Copy)]
+enum Proc {
+    Running,
+    Exited(Option<i32>),
+}
+
+struct Shared {
+    pending: Mutex<Pending>,
+    /// Dialog requests omp still waits on: answered or cancelled ones are gone.
+    open_dialogs: Mutex<HashSet<String>>,
+    stderr_tail: Mutex<VecDeque<String>>,
+    next_id: AtomicU64,
+    /// Asks the supervisor to kill the child (a permit is kept until it
+    /// listens).
+    kill: Notify,
+    proc: watch::Receiver<Proc>,
+    /// Published by the reader once stdout has closed and the child exited.
+    exit: watch::Sender<Option<ExitInfo>>,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Shared {
+    fn register(&self, id: &str) -> Result<oneshot::Receiver<Reply>, RpcError> {
+        let mut pending = lock(&self.pending);
+        if let Some(info) = &pending.closed {
+            return Err(RpcError::Exited(info.clone()));
+        }
+        let (tx, rx) = oneshot::channel();
+        pending.waiters.insert(id.to_owned(), tx);
+        Ok(rx)
+    }
+
+    async fn exit_info(&self) -> ExitInfo {
+        let mut exit = self.exit.subscribe();
+        let info = exit
+            .wait_for(Option::is_some)
+            .await
+            .ok()
+            .and_then(|info| info.clone());
+        info.expect("the sender lives in Shared, so wait_for returns only once it is set")
+    }
+
+    fn stderr_tail(&self) -> Vec<String> {
+        lock(&self.stderr_tail).iter().cloned().collect()
+    }
+}
+
+/// Removes a request's waiter when the request ends or its caller gives up.
+struct Waiter<'a> {
+    shared: &'a Shared,
+    id: String,
+}
+
+impl Drop for Waiter<'_> {
+    fn drop(&mut self) {
+        lock(&self.shared.pending).waiters.remove(&self.id);
+    }
+}
+
+enum Startup {
+    Ready(Value),
+    Broken,
+}
+
+impl RpcClient {
+    /// Starts the child, waits for its `ready` frame and negotiates protocol
+    /// v2. Events, including any sent before this returns, arrive on the
+    /// receiver; [`Event::Exited`] is always the last one.
+    pub async fn spawn(cfg: SpawnConfig) -> Result<(RpcClient, mpsc::Receiver<Event>), RpcError> {
+        let mut command = Command::new(&cfg.binary);
+        command
+            .args(&cfg.args)
+            .env_clear()
+            .envs(cfg.env.iter().map(|(k, v)| (k, v)))
+            .current_dir(&cfg.cwd)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        #[cfg(windows)]
+        command.creation_flags(CREATE_NO_WINDOW);
+        let mut child = command.spawn().map_err(RpcError::Spawn)?;
+        let stdin = child.stdin.take().expect("stdin is piped");
+        let stdout = child.stdout.take().expect("stdout is piped");
+        let stderr = child.stderr.take().expect("stderr is piped");
+
+        let (proc_tx, proc_rx) = watch::channel(Proc::Running);
+        let shared = Arc::new(Shared {
+            pending: Mutex::default(),
+            open_dialogs: Mutex::default(),
+            stderr_tail: Mutex::default(),
+            next_id: AtomicU64::new(0),
+            kill: Notify::new(),
+            proc: proc_rx,
+            exit: watch::Sender::new(None),
+        });
+        tokio::spawn(supervise(child, Arc::clone(&shared), proc_tx));
+        let stderr_task = tokio::spawn(read_stderr(stderr, Arc::clone(&shared)));
+        let (events, events_rx) = mpsc::channel(EVENT_CAPACITY);
+        let (ready_tx, ready_rx) = oneshot::channel();
+        let reader = Reader {
+            shared: Arc::clone(&shared),
+            events,
+            listening: true,
+            backlog: VecDeque::new(),
+            backlog_bytes: 0,
+            ready: Some(ready_tx),
+            stopping: false,
+        };
+        tokio::spawn(reader.run(stdout, stderr_task));
+        let (writer, queue) = mpsc::channel(WRITE_QUEUE);
+        tokio::spawn(write_stdin(stdin, queue, Arc::clone(&shared)));
+        // From here on, returning early drops the client, which kills the child.
+        let client = RpcClient { shared, writer };
+
+        match ready_rx.await {
+            Ok(Startup::Ready(ready)) if advertises_v2(&ready) => {}
+            Ok(_) => return Err(RpcError::NoReady),
+            Err(_) => return Err(RpcError::Exited(client.shared.exit_info().await)),
+        }
+        client
+            .request("negotiate_protocol", json!({ "protocolVersion": 2 }))
+            .await?;
+        Ok((client, events_rx))
+    }
+
+    /// Sends `{"type": command, ...params}` with a fresh `id` and waits for
+    /// the response carrying that `id`; returns its `data` (`null` when
+    /// absent). `params` must be a JSON object or `null`.
+    pub async fn request(&self, command: &str, params: Value) -> Result<Value, RpcError> {
+        let id = format!(
+            "req-{}",
+            self.shared.next_id.fetch_add(1, Ordering::Relaxed)
+        );
+        let mut frame = match params {
+            Value::Object(map) => map,
+            Value::Null => Map::new(),
+            _ => return Err(invalid("command parameters must be a JSON object")),
+        };
+        frame.insert("id".to_owned(), Value::String(id.clone()));
+        frame.insert("type".to_owned(), Value::String(command.to_owned()));
+        let line = encode(&Value::Object(frame))?;
+        let permit = self.reserve().await?;
+        let reply = self.shared.register(&id)?;
+        let _waiter = Waiter {
+            shared: &self.shared,
+            id,
+        };
+        permit.send(Outgoing::Line(line));
+        reply.await.unwrap_or_else(|_| {
+            Err(RpcError::Exited(ExitInfo {
+                status: None,
+                stderr_tail: self.shared.stderr_tail(),
+            }))
+        })
+    }
+
+    /// The whole transcript, walked through `get_messages_page`. A walk the
+    /// server reports `stale_cursor` for starts again from the first page, at
+    /// most [`STALE_CURSOR_RESTARTS`] times; `session_busy` is returned as is.
+    pub async fn messages(&self) -> Result<Vec<Value>, RpcError> {
+        let mut restarts = 0;
+        'walk: loop {
+            let mut messages = Vec::new();
+            let mut cursor = None;
+            loop {
+                let mut params = json!({ "limit": PAGE_LIMIT });
+                if let Some(cursor) = cursor.take() {
+                    params["cursor"] = Value::String(cursor);
+                }
+                let page = match self.request("get_messages_page", params).await {
+                    Ok(page) => page,
+                    Err(RpcError::Command {
+                        code: Some(code), ..
+                    }) if code == "stale_cursor" && restarts < STALE_CURSOR_RESTARTS => {
+                        restarts += 1;
+                        continue 'walk;
+                    }
+                    Err(err) => return Err(err),
+                };
+                let Value::Object(mut page) = page else {
+                    return Err(invalid("get_messages_page returned no page"));
+                };
+                match page.remove("messages") {
+                    Some(Value::Array(page_messages)) => messages.extend(page_messages),
+                    _ => return Err(invalid("get_messages_page returned no messages")),
+                }
+                match page.remove("nextCursor") {
+                    Some(Value::String(next)) => cursor = Some(next),
+                    _ => return Ok(messages),
+                }
+            }
+        }
+    }
+
+    /// Sends a prompt; `behavior` queues it into a running turn. Text longer
+    /// than [`MAX_PROMPT_BYTES`] is refused before anything is written. The
+    /// prompt's completion arrives as [`Event::PromptResult`].
+    pub async fn prompt(
+        &self,
+        message: &str,
+        behavior: Option<StreamingBehavior>,
+    ) -> Result<(), RpcError> {
+        if message.len() > MAX_PROMPT_BYTES {
+            return Err(FrameError::TooLarge.into());
+        }
+        let mut params = json!({ "message": message });
+        if let Some(behavior) = behavior {
+            params["streamingBehavior"] = json!(behavior.as_str());
+        }
+        self.request("prompt", params).await.map(drop)
+    }
+
+    pub async fn abort(&self) -> Result<(), RpcError> {
+        self.request("abort", Value::Null).await.map(drop)
+    }
+
+    /// Answers dialog `request_id`. Writes nothing, and returns `Ok`, when omp
+    /// cancelled the dialog, it was answered already, or it takes no answer.
+    pub async fn answer_ui(&self, request_id: &str, answer: UiAnswer) -> Result<(), RpcError> {
+        let (key, value) = match answer {
+            UiAnswer::Value(value) => ("value", Value::String(value)),
+            UiAnswer::Confirmed(confirmed) => ("confirmed", Value::Bool(confirmed)),
+            UiAnswer::Cancelled => ("cancelled", Value::Bool(true)),
+            UiAnswer::Data(data) => ("data", Value::Object(data)),
+        };
+        let line =
+            encode(&json!({ "type": "extension_ui_response", "id": request_id, key: value }))?;
+        // Capacity first: once the dialog is claimed nothing awaits, so a
+        // caller giving up cannot lose the answer.
+        let permit = self.reserve().await?;
+        if !lock(&self.shared.open_dialogs).remove(request_id) {
+            return Ok(());
+        }
+        permit.send(Outgoing::Line(line));
+        Ok(())
+    }
+
+    /// Closes stdin, gives the child `grace` to exit, then kills it.
+    pub async fn close(self, grace: Duration) -> ExitInfo {
+        let graceful = async {
+            let _ = self.writer.send(Outgoing::Close).await;
+            let mut proc = self.shared.proc.clone();
+            let _ = proc.wait_for(|p| matches!(p, Proc::Exited(_))).await;
+        };
+        if tokio::time::timeout(grace, graceful).await.is_err() {
+            self.shared.kill.notify_one();
+        }
+        self.shared.exit_info().await
+    }
+
+    async fn reserve(&self) -> Result<mpsc::Permit<'_, Outgoing>, RpcError> {
+        match self.writer.reserve().await {
+            Ok(permit) => Ok(permit),
+            // The writer stops only after a failed write, which also stops the child.
+            Err(_) => Err(RpcError::Exited(self.shared.exit_info().await)),
+        }
+    }
+}
+
+impl Drop for RpcClient {
+    fn drop(&mut self) {
+        self.shared.kill.notify_one();
+    }
+}
+
+fn advertises_v2(ready: &Value) -> bool {
+    ready
+        .get("supportedProtocolVersions")
+        .and_then(Value::as_array)
+        .is_some_and(|versions| versions.iter().any(|v| v.as_u64() == Some(2)))
+}
+
+fn encode(frame: &Value) -> Result<Vec<u8>, RpcError> {
+    let mut line = serde_json::to_vec(frame).map_err(FrameError::Json)?;
+    line.push(b'\n');
+    if line.len() > MAX_FRAME_BYTES {
+        return Err(FrameError::TooLarge.into());
+    }
+    Ok(line)
+}
+
+fn invalid(message: &str) -> RpcError {
+    FrameError::Json(<serde_json::Error as serde::de::Error>::custom(message)).into()
+}
+
+fn reply(mut frame: Value) -> Reply {
+    if frame.get("success").and_then(Value::as_bool) == Some(true) {
+        return Ok(frame
+            .get_mut("data")
+            .map(Value::take)
+            .unwrap_or(Value::Null));
+    }
+    Err(RpcError::Command {
+        code: frame.get("code").and_then(Value::as_str).map(str::to_owned),
+        message: frame
+            .get("error")
+            .and_then(Value::as_str)
+            .unwrap_or("command failed")
+            .to_owned(),
+    })
+}
+
+async fn supervise(mut child: Child, shared: Arc<Shared>, proc: watch::Sender<Proc>) {
+    let status = tokio::select! {
+        status = child.wait() => status,
+        () = shared.kill.notified() => {
+            // Fails only when the child is gone already, which wait() reports.
+            let _ = child.start_kill();
+            child.wait().await
+        }
+    };
+    proc.send_replace(Proc::Exited(status.ok().and_then(|s| s.code())));
+}
+
+async fn write_stdin(
+    mut stdin: ChildStdin,
+    mut queue: mpsc::Receiver<Outgoing>,
+    shared: Arc<Shared>,
+) {
+    while let Some(Outgoing::Line(line)) = queue.recv().await {
+        if stdin.write_all(&line).await.is_err() {
+            // The child stopped reading its commands: it cannot be driven any more.
+            shared.kill.notify_one();
+            return;
+        }
+    }
+    // `Close`, or the client is gone: dropping stdin closes the pipe.
+}
+
+async fn read_stderr(stderr: ChildStderr, shared: Arc<Shared>) {
+    let mut lines = LineReader::new(stderr, STDERR_LINE_BYTES);
+    while let Ok(Some(line)) = lines.next_line().await {
+        let text = String::from_utf8_lossy(&line.bytes);
+        let text = text.strip_suffix('\r').unwrap_or(&text).to_owned();
+        let mut tail = lock(&shared.stderr_tail);
+        if tail.len() == STDERR_TAIL_LINES {
+            tail.pop_front();
+        }
+        tail.push_back(text);
+    }
+}
+
+/// The child's exit code once it has exited; a child that outlives its
+/// stdout by [`EXIT_WAIT`] is killed.
+async fn wait_exit(shared: &Shared) -> Option<i32> {
+    let mut proc = shared.proc.clone();
+    let exited = |p: &Proc| matches!(p, Proc::Exited(_));
+    if tokio::time::timeout(EXIT_WAIT, proc.wait_for(exited))
+        .await
+        .is_err()
+    {
+        shared.kill.notify_one();
+    }
+    match proc.wait_for(exited).await.map(|p| *p) {
+        Ok(Proc::Exited(code)) => code,
+        _ => None,
+    }
+}
+
+/// What one turn of the reader loop produced.
+enum Step {
+    Delivered,
+    ConsumerGone,
+    Line(Line),
+    Eof,
+}
+
+/// Stdout side of one child.
+struct Reader {
+    shared: Arc<Shared>,
+    events: mpsc::Sender<Event>,
+    /// False once the receiver is gone; events are dropped from then on.
+    listening: bool,
+    /// Events the channel could not take yet, oldest first.
+    backlog: VecDeque<Queued>,
+    backlog_bytes: usize,
+    ready: Option<oneshot::Sender<Startup>>,
+    /// The child broke the protocol or outran the consumer and is being killed.
+    stopping: bool,
+}
+
+struct Queued {
+    event: Event,
+    /// Approximate memory held: the frame's size on the wire.
+    bytes: usize,
+}
+
+impl Reader {
+    async fn run(mut self, stdout: ChildStdout, stderr_task: JoinHandle<()>) {
+        let mut lines = LineReader::new(stdout, MAX_FRAME_BYTES);
+        let mut decoder = FrameDecoder::new();
+        // Wire size of the frame being decoded (chunks add up).
+        let mut frame_bytes = 0;
+        loop {
+            let step = tokio::select! {
+                biased;
+                permit = self.events.reserve(), if !self.backlog.is_empty() => match permit {
+                    Ok(permit) => {
+                        if let Some(queued) = self.backlog.pop_front() {
+                            self.backlog_bytes -= queued.bytes;
+                            permit.send(queued.event);
+                        }
+                        Step::Delivered
+                    }
+                    Err(_) => Step::ConsumerGone,
+                },
+                line = lines.next_line() => match line {
+                    Ok(Some(line)) => Step::Line(line),
+                    Ok(None) | Err(_) => Step::Eof,
+                },
+            };
+            match step {
+                Step::Delivered => {}
+                Step::ConsumerGone => self.stop_listening(),
+                Step::Line(line) => {
+                    frame_bytes += line.bytes.len() + 1;
+                    let decoded = if line.truncated {
+                        Err(FrameError::TooLarge)
+                    } else {
+                        decoder.push_line(&line.bytes)
+                    };
+                    match decoded {
+                        Ok(None) => continue,
+                        Ok(Some(frame)) => self.route(frame, frame_bytes),
+                        Err(err) => self.broken(&err),
+                    }
+                    frame_bytes = 0;
+                }
+                Step::Eof => break,
+            }
+        }
+        self.finish(stderr_task).await;
+    }
+
+    fn route(&mut self, frame: Value, bytes: usize) {
+        let ty = frame.get("type").and_then(Value::as_str);
+        let (is_response, is_ready) = (ty == Some("response"), ty == Some("ready"));
+        if is_response {
+            self.respond(frame, bytes);
+        } else if is_ready && let Some(ready) = self.ready.take() {
+            let _ = ready.send(Startup::Ready(frame));
+        } else {
+            let event = Event::from_frame(frame);
+            // Registered before the consumer can see the request, cleared
+            // before it can see the cancel.
+            match &event {
+                Event::UiRequest(req) if req.expects_answer() => {
+                    lock(&self.shared.open_dialogs).insert(req.id.clone());
+                }
+                Event::UiCancel { target_id } => {
+                    lock(&self.shared.open_dialogs).remove(target_id);
+                }
+                _ => {}
+            }
+            self.emit(event, bytes);
+        }
+    }
+
+    fn respond(&mut self, frame: Value, bytes: usize) {
+        let id = frame.get("id").and_then(Value::as_str).map(str::to_owned);
+        // A prompt finished without the agent gets no prompt_result frame.
+        let finished_locally = matches!(
+            frame.get("command").and_then(Value::as_str),
+            Some("prompt" | "abort_and_prompt")
+        ) && frame.pointer("/data/agentInvoked")
+            == Some(&Value::Bool(false));
+        let waiter = id
+            .as_deref()
+            .and_then(|id| lock(&self.shared.pending).waiters.remove(id));
+        match waiter {
+            Some(waiter) => {
+                let _ = waiter.send(reply(frame));
+            }
+            // Nobody waits: the caller gave up, or omp answered twice.
+            None => self.emit(Event::Unknown(frame), bytes),
+        }
+        if finished_locally {
+            let completed = Event::PromptResult {
+                id,
+                status: PromptStatus::Completed,
+                error: None,
+            };
+            self.emit(completed, 0);
+        }
+    }
+
+    /// The stream can no longer be trusted (a response may be lost in it), so
+    /// the child is killed: every pending request then fails.
+    fn broken(&mut self, err: &FrameError) {
+        if let Some(ready) = self.ready.take() {
+            let _ = ready.send(Startup::Broken);
+        }
+        self.stop_child(format!("omp sent an invalid frame ({err}); stopped it"));
+    }
+
+    fn stop_child(&mut self, message: String) {
+        if self.stopping {
+            return;
+        }
+        self.stopping = true;
+        self.shared.kill.notify_one();
+        let notice = Event::Notice {
+            level: "error".to_owned(),
+            message,
+        };
+        self.emit(notice, 0);
+    }
+
+    fn emit(&mut self, event: Event, bytes: usize) {
+        if !self.listening {
+            return;
+        }
+        let event = if self.backlog.is_empty() {
+            match self.events.try_send(event) {
+                Ok(()) => return,
+                Err(TrySendError::Full(event)) => event,
+                Err(TrySendError::Closed(_)) => {
+                    self.stop_listening();
+                    return;
+                }
+            }
+        } else {
+            event
+        };
+        self.queue(event, bytes);
+    }
+
+    fn queue(&mut self, event: Event, bytes: usize) {
+        let unmerged = match (self.backlog.back_mut(), event) {
+            (Some(last), Event::Agent { kind, raw }) => match &mut last.event {
+                Event::Agent { raw: prev, .. } if same_block(prev, &raw) => {
+                    let carried = merge_delta(prev, raw);
+                    self.backlog_bytes = self.backlog_bytes - last.bytes + bytes + carried;
+                    last.bytes = bytes + carried;
+                    None
+                }
+                _ => Some(Event::Agent { kind, raw }),
+            },
+            (_, event) => Some(event),
+        };
+        if let Some(event) = unmerged {
+            self.backlog_bytes += bytes;
+            self.backlog.push_back(Queued { event, bytes });
+        }
+        if self.backlog_bytes > MAX_BACKLOG_BYTES {
+            self.stop_child(format!(
+                "the event consumer fell more than {MAX_BACKLOG_BYTES} bytes behind; stopped omp"
+            ));
+        }
+    }
+
+    fn stop_listening(&mut self) {
+        self.listening = false;
+        self.backlog.clear();
+        self.backlog_bytes = 0;
+    }
+
+    async fn finish(mut self, mut stderr_task: JoinHandle<()>) {
+        // Stdout closed before ready: spawn reports the exit.
+        self.ready = None;
+        let status = wait_exit(&self.shared).await;
+        if tokio::time::timeout(STDERR_DRAIN, &mut stderr_task)
+            .await
+            .is_err()
+        {
+            stderr_task.abort();
+        }
+        let info = ExitInfo {
+            status,
+            stderr_tail: self.shared.stderr_tail(),
+        };
+        let waiters = {
+            let mut pending = lock(&self.shared.pending);
+            pending.closed = Some(info.clone());
+            std::mem::take(&mut pending.waiters)
+        };
+        for waiter in waiters.into_values() {
+            let _ = waiter.send(Err(RpcError::Exited(info.clone())));
+        }
+        self.shared.exit.send_replace(Some(info.clone()));
+        self.emit(Event::Exited(info), 0);
+        while let Some(queued) = self.backlog.pop_front() {
+            let Ok(permit) = self.events.reserve().await else {
+                break;
+            };
+            permit.send(queued.event);
+        }
+    }
+}
+
+/// Text, thinking or tool-call deltas of the same content block of the same
+/// message: consecutive ones merge, as omp itself merges them under
+/// backpressure.
+fn same_block(prev: &Value, next: &Value) -> bool {
+    fn key(frame: &Value) -> Option<(Option<&Value>, Option<&Value>, &str)> {
+        if frame.get("type")?.as_str()? != "message_update" {
+            return None;
+        }
+        let event = frame.get("assistantMessageEvent")?;
+        let kind = event.get("type")?.as_str()?;
+        let is_delta = matches!(kind, "text_delta" | "thinking_delta" | "toolcall_delta");
+        if !is_delta || !event.get("delta")?.is_string() {
+            return None;
+        }
+        Some((frame.get("messageId"), event.get("contentIndex"), kind))
+    }
+    matches!((key(prev), key(next)), (Some(a), Some(b)) if a == b)
+}
+
+/// Replaces `prev` by `next` with the two deltas concatenated; `next` keeps
+/// its own (newest) snapshots. Returns the length of the text carried over.
+fn merge_delta(prev: &mut Value, mut next: Value) -> usize {
+    let mut text = take_delta(prev);
+    let carried = text.len();
+    text.push_str(&take_delta(&mut next));
+    next["assistantMessageEvent"]["delta"] = Value::String(text);
+    *prev = next;
+    carried
+}
+
+fn take_delta(frame: &mut Value) -> String {
+    match frame
+        .pointer_mut("/assistantMessageEvent/delta")
+        .map(Value::take)
+    {
+        Some(Value::String(text)) => text,
+        _ => String::new(),
+    }
+}
+
+struct Line {
+    bytes: Vec<u8>,
+    /// The line was longer than the limit; `bytes` holds its start.
+    truncated: bool,
+}
+
+/// Splits a pipe into lines while holding at most `max` bytes of a line.
+struct LineReader<R> {
+    inner: BufReader<R>,
+    buf: Vec<u8>,
+    max: usize,
+    truncated: bool,
+}
+
+impl<R: AsyncRead + Unpin> LineReader<R> {
+    fn new(inner: R, max: usize) -> Self {
+        Self {
+            inner: BufReader::with_capacity(64 * 1024, inner),
+            buf: Vec::new(),
+            max,
+            truncated: false,
+        }
+    }
+
+    /// The next line without its `\n`, or `None` at end of file. Cancel-safe:
+    /// a partly read line stays buffered here.
+    async fn next_line(&mut self) -> io::Result<Option<Line>> {
+        loop {
+            let chunk = self.inner.fill_buf().await?;
+            if chunk.is_empty() {
+                if self.buf.is_empty() && !self.truncated {
+                    return Ok(None);
+                }
+                return Ok(Some(self.take()));
+            }
+            let newline = chunk.iter().position(|&b| b == b'\n');
+            let part = &chunk[..newline.unwrap_or(chunk.len())];
+            let room = self.max - self.buf.len();
+            if part.len() > room {
+                self.buf.extend_from_slice(&part[..room]);
+                self.truncated = true;
+            } else {
+                self.buf.extend_from_slice(part);
+            }
+            let used = newline.map_or(chunk.len(), |i| i + 1);
+            self.inner.consume(used);
+            if newline.is_some() {
+                return Ok(Some(self.take()));
+            }
+        }
+    }
+
+    fn take(&mut self) -> Line {
+        Line {
+            bytes: std::mem::take(&mut self.buf),
+            truncated: std::mem::replace(&mut self.truncated, false),
+        }
+    }
+}
