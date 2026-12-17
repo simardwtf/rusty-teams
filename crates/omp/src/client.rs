@@ -47,7 +47,7 @@ const WRITE_QUEUE: usize = 64;
 /// same limit omp puts on its own undelivered output. It counts the frames'
 /// size on the wire: the decoded `serde_json::Value`s take a multiple of that
 /// on the heap, and the events already in the channel come on top.
-const MAX_BACKLOG_BYTES: usize = 128 * 1024 * 1024;
+pub(crate) const MAX_BACKLOG_BYTES: usize = 128 * 1024 * 1024;
 const STDERR_TAIL_LINES: usize = 20;
 const STDERR_LINE_BYTES: usize = 4096;
 /// Time the child gets to exit after closing stdout before it is killed.
@@ -292,16 +292,20 @@ impl RpcClient {
                 .await
                 .map(drop)
         };
-        match tokio::time::timeout(cfg.startup_timeout, startup).await {
-            Ok(Ok(())) => Ok((client, events_rx)),
-            Ok(Err(err)) => Err(err),
+        let failure = match tokio::time::timeout(cfg.startup_timeout, startup).await {
+            Ok(Ok(())) => return Ok((client, events_rx)),
+            Ok(Err(err)) => err,
             // Also ends a dialog an extension opened while omp starts, which
             // nobody could answer yet.
-            Err(_) => Err(match client.shared.exit.borrow().clone() {
+            Err(_) => match client.shared.exit.borrow().clone() {
                 Some(info) => RpcError::Exited(info),
                 None => RpcError::NoReady,
-            }),
-        }
+            },
+        };
+        // The child is gone when this returns, so whatever it held (a session
+        // lease) is free again.
+        client.close_shared(Duration::ZERO).await;
+        Err(failure)
     }
 
     /// Sends `{"type": command, ...params}` with a fresh `id` and waits for
@@ -565,8 +569,7 @@ struct Reader {
     /// False once the receiver is gone; events are dropped from then on.
     listening: bool,
     /// Events the channel could not take yet, oldest first.
-    backlog: VecDeque<Queued>,
-    backlog_bytes: usize,
+    backlog: Backlog,
     ready: Option<oneshot::Sender<Startup>>,
     /// The child lost its framing or outran the consumer and is being killed.
     stopping: bool,
@@ -588,8 +591,7 @@ impl Reader {
             shared,
             events,
             listening: true,
-            backlog: VecDeque::new(),
-            backlog_bytes: 0,
+            backlog: Backlog::default(),
             ready,
             stopping: false,
         }
@@ -610,9 +612,8 @@ impl Reader {
                 biased;
                 permit = self.events.reserve(), if !self.backlog.is_empty() => match permit {
                     Ok(permit) => {
-                        if let Some(queued) = self.backlog.pop_front() {
-                            self.backlog_bytes -= queued.bytes;
-                            permit.send(queued.event);
+                        if let Some(event) = self.backlog.pop_front() {
+                            permit.send(event);
                         }
                         Step::Delivered
                     }
@@ -768,23 +769,7 @@ impl Reader {
     }
 
     fn queue(&mut self, event: Event, bytes: usize) {
-        let unmerged = match (self.backlog.back_mut(), event) {
-            (Some(last), Event::Agent { kind, raw }) => match &mut last.event {
-                Event::Agent { raw: prev, .. } if same_block(prev, &raw) => {
-                    let carried = merge_delta(prev, raw);
-                    self.backlog_bytes = self.backlog_bytes - last.bytes + bytes + carried;
-                    last.bytes = bytes + carried;
-                    None
-                }
-                _ => Some(Event::Agent { kind, raw }),
-            },
-            (_, event) => Some(event),
-        };
-        if let Some(event) = unmerged {
-            self.backlog_bytes += bytes;
-            self.backlog.push_back(Queued { event, bytes });
-        }
-        if self.backlog_bytes > MAX_BACKLOG_BYTES {
+        if self.backlog.push(event, bytes) {
             self.stop_child(format!(
                 "the event consumer fell more than {MAX_BACKLOG_BYTES} bytes behind; stopped omp"
             ));
@@ -794,7 +779,6 @@ impl Reader {
     fn stop_listening(&mut self) {
         self.listening = false;
         self.backlog.clear();
-        self.backlog_bytes = 0;
     }
 
     async fn finish(mut self, mut stderr_task: JoinHandle<()>) {
@@ -820,12 +804,70 @@ impl Reader {
             let _ = waiter.send(Err(RpcError::Exited(info.clone())));
         }
         self.emit(Event::Exited(info), 0);
-        while let Some(queued) = self.backlog.pop_front() {
+        while let Some(event) = self.backlog.pop_front() {
             let Ok(permit) = self.events.reserve().await else {
                 break;
             };
-            permit.send(queued.event);
+            permit.send(event);
         }
+    }
+}
+
+/// Events a consumer has not taken yet, oldest first, with their approximate
+/// size. Consecutive deltas of one content block merge; nothing else is ever
+/// dropped. Shared by the client's reader and the host's event pump.
+#[derive(Default)]
+pub(crate) struct Backlog {
+    items: VecDeque<Queued>,
+    bytes: usize,
+}
+
+impl Backlog {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    pub(crate) fn pop_front(&mut self) -> Option<Event> {
+        let queued = self.items.pop_front()?;
+        self.bytes -= queued.bytes;
+        Some(queued.event)
+    }
+
+    /// Queues `event` (`bytes` approximates its size), merging it into the
+    /// last one when both are deltas of one block. True when the backlog now
+    /// holds more than [`MAX_BACKLOG_BYTES`].
+    pub(crate) fn push(&mut self, event: Event, bytes: usize) -> bool {
+        self.push_capped(event, bytes, MAX_BACKLOG_BYTES)
+    }
+
+    pub(crate) fn push_capped(&mut self, event: Event, bytes: usize, cap: usize) -> bool {
+        let unmerged = match (self.items.back_mut(), event) {
+            (Some(last), Event::Agent { kind, raw }) => match &mut last.event {
+                Event::Agent { raw: prev, .. } if same_block(prev, &raw) => {
+                    let carried = merge_delta(prev, raw);
+                    self.bytes = self.bytes - last.bytes + bytes + carried;
+                    last.bytes = bytes + carried;
+                    None
+                }
+                _ => Some(Event::Agent { kind, raw }),
+            },
+            (_, event) => Some(event),
+        };
+        if let Some(event) = unmerged {
+            self.bytes += bytes;
+            self.items.push_back(Queued { event, bytes });
+        }
+        self.bytes > cap
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.items.clear();
+        self.bytes = 0;
+    }
+
+    #[cfg(test)]
+    fn iter(&self) -> impl Iterator<Item = &Event> {
+        self.items.iter().map(|q| &q.event)
     }
 }
 
@@ -956,7 +998,7 @@ mod tests {
             .await
             .expect("the child is killed");
         assert_eq!(rx.try_recv().ok(), Some(agent(0)));
-        let queued: Vec<&Event> = reader.backlog.iter().map(|q| &q.event).collect();
+        let queued: Vec<&Event> = reader.backlog.iter().collect();
         assert!(
             matches!(
                 &queued[..],

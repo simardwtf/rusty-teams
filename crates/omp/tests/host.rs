@@ -5,8 +5,8 @@
 
 mod host {
     use omp::{
-        Event, HostError, HostLimits, LiveSession, ModelRef, OmpBinary, OmpHost, ProfileDir,
-        Version,
+        EndReason, Event, HostError, HostEvent, HostLimits, LiveSession, ModelRef, OmpBinary,
+        OmpHost, ProfileDir, Version,
     };
     use serde_json::{Value, json};
     use std::path::{Path, PathBuf};
@@ -131,6 +131,36 @@ mod host {
             json!({"sleep_ms": delay_ms}),
             json!({"reply": "open", "data": {"cancelled": false, "resumed": true, "sessionId": session}}),
         ])
+    }
+
+    /// A child that answers one prompt with `then`.
+    fn on_prompt(then: Vec<Value>) -> Vec<Value> {
+        let mut all = vec![
+            json!({"expect": {"type": "prompt"}, "as": "p"}),
+            json!({"reply": "p"}),
+        ];
+        all.extend(then);
+        steps(all)
+    }
+
+    /// Reads a taken stream until it ends; what came before the end.
+    async fn finish(events: &mut tokio::sync::mpsc::Receiver<HostEvent>) -> Vec<HostEvent> {
+        let mut all = Vec::new();
+        loop {
+            let event = within(events.recv()).await.expect("no Ended");
+            let ended = matches!(event, HostEvent::Ended { .. });
+            all.push(event);
+            if ended {
+                return all;
+            }
+        }
+    }
+
+    fn reason(events: &[HostEvent]) -> EndReason {
+        match events.last() {
+            Some(HostEvent::Ended { reason, .. }) => *reason,
+            other => panic!("not ended: {other:?}"),
+        }
     }
 
     fn agent_start() -> Value {
@@ -311,6 +341,7 @@ mod host {
         }
         until(|| find(&host, &ids[0]).is_some_and(|s| s.busy)).await;
         let victim_pid = pid_of(&fake.spawns()[1]);
+        let mut victim_events = host.take_events(&ids[1]).unwrap();
 
         let fifth = within(host.start_session(fake.cwd(), None)).await.unwrap();
 
@@ -320,6 +351,10 @@ mod host {
         }
         assert_eq!(host.live().len(), 4);
         assert_gone(victim_pid).await;
+        assert_eq!(
+            reason(&finish(&mut victim_events).await),
+            EndReason::Evicted
+        );
         host.shutdown(true).await;
     }
 
@@ -355,14 +390,20 @@ mod host {
     #[tokio::test]
     async fn settled_idle_child_is_parked_after_idle_park() {
         let fake = Fake::new();
-        fake.script(steps(vec![agent_start(), settled()]));
+        fake.script(on_prompt(vec![agent_start(), settled()]));
         let host = fake.host(defaults());
         let handle = within(host.start_session(fake.cwd(), None)).await.unwrap();
         let id = handle.session_id.clone();
-        drop(handle);
-        // Settled again after its turn.
         let mut events = host.take_events(&id).unwrap();
-        while within(events.recv()).await.unwrap() != Event::SessionSettled {}
+        within(handle.prompt("hi", None)).await.unwrap();
+        // Settled again after its turn.
+        loop {
+            match within(events.recv()).await.unwrap() {
+                HostEvent::Event(Event::SessionSettled) => break,
+                HostEvent::Ended { .. } => panic!("ended"),
+                HostEvent::Event(_) => {}
+            }
+        }
         assert!(!find(&host, &id).unwrap().busy);
         let pid = pid_of(&fake.spawns()[0]);
 
@@ -374,6 +415,7 @@ mod host {
 
         until(|| host.live().is_empty()).await;
         assert_gone(pid).await;
+        assert_eq!(reason(&finish(&mut events).await), EndReason::Parked);
     }
 
     #[tokio::test]
@@ -662,35 +704,328 @@ mod host {
     }
 
     #[tokio::test]
-    async fn take_events_delivers_the_childs_events_once() {
+    async fn take_events_delivers_the_childs_events_once_and_ends_with_the_reason() {
         let fake = Fake::new();
-        fake.script(steps(vec![agent_start(), settled()]));
+        fake.script(on_prompt(vec![agent_start(), settled()]));
+        let host = fake.host(defaults());
+        let handle = within(host.start_session(fake.cwd(), None)).await.unwrap();
+        let id = handle.session_id.clone();
+        let mut events = host.take_events(&id).expect("events");
+        assert!(host.take_events(&id).is_none());
+        within(handle.prompt("hi", None)).await.unwrap();
+        let first = within(events.recv()).await.unwrap();
+        assert!(
+            matches!(first, HostEvent::Event(Event::Agent { ref kind, .. }) if kind == "agent_start")
+        );
+        assert_eq!(
+            within(events.recv()).await.unwrap(),
+            HostEvent::Event(Event::SessionSettled)
+        );
+        host.shutdown(false).await;
+        assert_eq!(reason(&finish(&mut events).await), EndReason::Shutdown);
+    }
+
+    #[tokio::test]
+    async fn an_untaken_stream_retains_nothing_but_state_is_tracked() {
+        let fake = Fake::new();
+        let flood = json!({"send_many": {"count": 100_000,
+            "frame": {"type": "queue_update", "steering": [], "followUp": []}}});
+        fake.script(on_prompt(vec![agent_start(), flood, settled()]));
+        let host = fake.host(defaults());
+        let handle = within(host.start_session(fake.cwd(), None)).await.unwrap();
+        let id = handle.session_id.clone();
+        within(handle.prompt("hi", None)).await.unwrap();
+        // The turn's end is seen from the events alone (the prompt marked
+        // the session busy; only `session_settled` clears that).
+        until(|| find(&host, &id).is_some_and(|s| !s.busy)).await;
+
+        let mut events = host.take_events(&id).unwrap();
+        assert!(
+            events.try_recv().is_err(),
+            "the host kept events nobody took"
+        );
+        host.shutdown(false).await;
+        let all = finish(&mut events).await;
+        assert_eq!(all.len(), 1, "{} events kept", all.len());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stalled_consumer_gets_its_child_stopped() {
+        let fake = Fake::new();
+        let flood = json!({"send_many": {"count": 20_000,
+            "frame": {"type": "queue_update", "steering": [], "followUp": []}}});
+        fake.script(on_prompt(vec![agent_start(), flood]));
+        let host = fake.host(HostLimits {
+            max_event_backlog_bytes: 200_000,
+            ..defaults()
+        });
+        let handle = within(host.start_session(fake.cwd(), None)).await.unwrap();
+        let id = handle.session_id.clone();
+        let mut events = host.take_events(&id).unwrap();
+        within(handle.prompt("hi", None)).await.unwrap();
+
+        // Nobody reads: the child is stopped for it.
+        until(|| host.live().is_empty()).await;
+        assert_gone(pid_of(&fake.spawns()[0])).await;
+        let all = finish(&mut events).await;
+        assert_eq!(reason(&all), EndReason::Overflow);
+        assert!(
+            all.iter().any(|e| matches!(e,
+                HostEvent::Event(Event::Notice { level, .. }) if level == "error")),
+            "no error notice"
+        );
+        assert!(all.len() < 20_000, "{} events kept", all.len());
+    }
+
+    #[tokio::test]
+    async fn open_session_that_never_answers_times_out_and_frees_the_session() {
+        let fake = Fake::new();
+        fake.script_n(
+            0,
+            steps(vec![
+                json!({"expect": {"type": "open_session"}}),
+                json!({"sleep_ms": 30_000}),
+            ]),
+        );
+        fake.script_n(1, opens(SESSION, 0));
+        let host = fake.host(HostLimits {
+            open_timeout: Duration::from_millis(300),
+            ..defaults()
+        });
+        let err = within(host.resume_session(SESSION, &fake.cwd(), None))
+            .await
+            .err()
+            .unwrap();
+        assert!(matches!(err, HostError::OpenTimeout), "{err:?}");
+        assert!(host.live().is_empty());
+        // The gate is released once the child is gone, and the session opens.
+        within(host.resume_session(SESSION, &fake.cwd(), None))
+            .await
+            .unwrap();
+        assert_gone(pid_of(&fake.spawns()[0])).await;
+        host.shutdown(false).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn shutdown_while_open_session_is_stuck_returns_promptly() {
+        let fake = Fake::new();
+        fake.script(steps(vec![
+            json!({"expect": {"type": "open_session"}}),
+            json!({"sleep_ms": 30_000}),
+        ]));
+        let host = Arc::new(fake.host(defaults()));
+        let resume = {
+            let host = Arc::clone(&host);
+            let cwd = fake.cwd();
+            tokio::spawn(async move { host.resume_session(SESSION, &cwd, None).await.err() })
+        };
+        until(|| fake.command_types().len() >= 2).await;
+
+        let started = std::time::Instant::now();
+        within(host.shutdown(true)).await;
+
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "shutdown waited"
+        );
+        let err = within(resume).await.unwrap();
+        assert!(matches!(err, Some(HostError::ShuttingDown)), "{err:?}");
+        assert_gone(pid_of(&fake.spawns()[0])).await;
+    }
+
+    #[tokio::test]
+    async fn a_prompt_right_before_the_idle_timer_is_not_parked() {
+        let fake = Fake::new();
+        fake.script(on_prompt(vec![]));
+        let host = fake.host(defaults());
+        let handle = within(host.start_session(fake.cwd(), None)).await.unwrap();
+        let id = handle.session_id.clone();
+
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(599)).await;
+        tokio::time::resume();
+        within(handle.prompt("hi", None)).await.unwrap();
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(5)).await;
+        tokio::time::resume();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        assert!(
+            find(&host, &id).is_some_and(|s| s.busy),
+            "parked mid-prompt"
+        );
+        host.shutdown(false).await;
+    }
+
+    #[tokio::test]
+    async fn touch_restarts_the_idle_clock() {
+        let fake = Fake::new();
+        fake.script(handshake());
         let host = fake.host(defaults());
         let id = within(host.start_session(fake.cwd(), None))
             .await
             .unwrap()
             .session_id;
-        let mut events = host.take_events(&id).expect("events");
-        assert!(host.take_events(&id).is_none());
-        let first = within(events.recv()).await.unwrap();
-        assert!(matches!(first, Event::Agent { ref kind, .. } if kind == "agent_start"));
-        assert_eq!(within(events.recv()).await.unwrap(), Event::SessionSettled);
+
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(599)).await;
+        host.touch(&id);
+        tokio::time::advance(Duration::from_secs(599)).await;
+        tokio::task::yield_now().await;
+        assert!(find(&host, &id).is_some(), "parked despite the touch");
+        tokio::time::advance(Duration::from_secs(2)).await;
+        tokio::time::resume();
+        until(|| host.live().is_empty()).await;
+    }
+
+    #[tokio::test]
+    async fn a_failed_prompt_leaves_the_session_settled() {
+        let fake = Fake::new();
+        fake.script(steps(vec![
+            json!({"expect": {"type": "prompt"}, "as": "p"}),
+            json!({"reply": "p", "error": "nope"}),
+        ]));
+        let host = fake.host(defaults());
+        let handle = within(host.start_session(fake.cwd(), None)).await.unwrap();
+        within(handle.prompt("hi", None)).await.unwrap_err();
+        assert!(!find(&host, &handle.session_id).unwrap().busy);
         host.shutdown(false).await;
-        // The stream ends with the child's exit.
-        loop {
-            match within(events.recv()).await {
-                Some(Event::Exited(_)) | None => break,
-                Some(_) => {}
-            }
-        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn concurrent_starts_at_max_live_minus_one_never_exceed_max_live() {
+        let fake = Fake::new();
+        fake.script(handshake());
+        let host = fake.host(HostLimits {
+            max_live: 2,
+            ..defaults()
+        });
+        let first = within(host.start_session(fake.cwd(), None)).await.unwrap();
+
+        let (a, b) = within(async {
+            tokio::join!(
+                host.start_session(fake.cwd(), None),
+                host.start_session(fake.cwd(), None)
+            )
+        })
+        .await;
+
+        let (a, b) = (a.unwrap(), b.unwrap());
+        let live: Vec<String> = host.live().into_iter().map(|s| s.session_id).collect();
+        assert_eq!(live.len(), 2, "{live:?}");
+        assert!(live.contains(&a.session_id) && live.contains(&b.session_id));
+        assert_gone(pid_of(&fake.spawns()[0])).await;
+        drop(first);
+        host.shutdown(false).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn concurrent_starts_with_one_free_slot_and_a_busy_child_start_one() {
+        let fake = Fake::new();
+        fake.script_n(0, steps(vec![agent_start()]));
+        fake.script(handshake());
+        let host = fake.host(HostLimits {
+            max_live: 2,
+            ..defaults()
+        });
+        let first = within(host.start_session(fake.cwd(), None)).await.unwrap();
+        until(|| find(&host, &first.session_id).is_some_and(|s| s.busy)).await;
+
+        let (a, b) = within(async {
+            tokio::join!(
+                host.start_session(fake.cwd(), None),
+                host.start_session(fake.cwd(), None)
+            )
+        })
+        .await;
+
+        let results = [a.map(|h| h.session_id), b.map(|h| h.session_id)];
+        assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
+        assert!(
+            results
+                .iter()
+                .any(|r| matches!(r, Err(HostError::TooManyLive)))
+        );
+        assert_eq!(host.live().len(), 2);
+        assert_eq!(fake.spawns().len(), 2);
+        host.shutdown(false).await;
+    }
+
+    #[tokio::test]
+    async fn parking_holds_the_session_until_the_old_process_is_gone() {
+        let fake = Fake::new();
+        // The parked child lingers 300 ms after stdin closes, holding its lease.
+        fake.script_n(
+            0,
+            steps(vec![json!({"expect_eof": true}), json!({"sleep_ms": 300})]),
+        );
+        let host = fake.host(defaults());
+        let id = within(host.start_session(fake.cwd(), None))
+            .await
+            .unwrap()
+            .session_id;
+        fake.script_n(1, opens(&id, 0));
+        fake.put("lease.json", &format!(r#"{{"held_while_alive":["{id}"]}}"#));
+
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(601)).await;
+        tokio::time::resume();
+        until(|| host.live().is_empty()).await;
+        // Parked, but its process is still running.
+        let pid = pid_of(&fake.spawns()[0]);
+        assert!(Path::new(&format!("/proc/{pid}")).exists());
+
+        let again = within(host.resume_session(&id, &fake.cwd(), None)).await;
+        assert!(again.is_ok(), "{:?}", again.err());
+        assert!(!Path::new(&format!("/proc/{pid}")).exists());
+        host.shutdown(false).await;
+    }
+
+    #[tokio::test]
+    async fn dropping_the_open_call_that_evicts_still_stops_the_victim() {
+        let fake = Fake::new();
+        // The victim ignores stdin closing for 1.5 s.
+        fake.script_n(0, steps(vec![json!({"sleep_ms": 1500})]));
+        fake.script(handshake());
+        let host = fake.host(HostLimits {
+            max_live: 1,
+            ..defaults()
+        });
+        let first = within(host.start_session(fake.cwd(), None)).await.unwrap();
+        let pid = pid_of(&fake.spawns()[0]);
+        drop(first);
+
+        let cancelled = tokio::time::timeout(
+            Duration::from_millis(100),
+            host.start_session(fake.cwd(), None),
+        )
+        .await;
+        assert!(cancelled.is_err(), "the victim was not waited for");
+        assert!(host.live().is_empty());
+
+        assert_gone(pid).await;
+        // The abandoned call left no slot or gate behind.
+        let next = within(host.start_session(fake.cwd(), None)).await.unwrap();
+        assert_eq!(host.live().len(), 1);
+        assert!(find(&host, &next.session_id).is_some());
+        assert_eq!(fake.spawns().len(), 2);
+        host.shutdown(false).await;
     }
 
     #[tokio::test]
     async fn a_crashed_child_leaves_the_live_table() {
         let fake = Fake::new();
-        fake.script(steps(vec![json!({"sleep_ms": 100}), json!({"exit": 3})]));
+        fake.script(steps(vec![json!({"sleep_ms": 200}), json!({"exit": 3})]));
         let host = fake.host(defaults());
-        within(host.start_session(fake.cwd(), None)).await.unwrap();
+        let id = within(host.start_session(fake.cwd(), None))
+            .await
+            .unwrap()
+            .session_id;
+        let mut events = host.take_events(&id).unwrap();
         until(|| host.live().is_empty()).await;
+        let all = finish(&mut events).await;
+        assert_eq!(reason(&all), EndReason::Crashed);
+        assert!(matches!(all.last(),
+            Some(HostEvent::Ended { info, .. }) if info.status == Some(3)));
     }
 }

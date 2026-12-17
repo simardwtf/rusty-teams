@@ -10,5 +10,7 @@ pub use binary::{BinaryError, MIN_OMP_VERSION, OmpBinary, Version, locate};
 pub use client::{MAX_PROMPT_BYTES, RpcClient, RpcError, SpawnConfig, StreamingBehavior};
 pub use event::{Event, ExitInfo, PromptStatus, UiAnswer, UiRequest};
 pub use history::{SessionSummary, scan_sessions};
-pub use host::{HostError, HostLimits, LiveSession, ModelRef, OmpHost, SessionHandle};
+pub use host::{
+    EndReason, HostError, HostEvent, HostLimits, LiveSession, ModelRef, OmpHost, SessionHandle,
+};
 pub use profile::{ProfileDir, SAFE_APPROVAL_MODE};

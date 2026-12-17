@@ -17,18 +17,32 @@
 //!
 //! One pump task per child reads its events. It keeps the table's `settled`
 //! and `last_activity` current (`agent_start` unsettles a session,
-//! `session_settled` settles it), forwards every event to the stream
-//! [`OmpHost::take_events`] hands out, and parks the child when it has been
-//! settled and quiet for [`HostLimits::idle_park`]. Parking and eviction close
-//! stdin, so a request that reaches a child at that very moment fails with
-//! [`RpcError::Exited`]; a caller gets that answer and resumes the session.
+//! `session_settled` settles it) and parks the child when it has been settled
+//! and quiet for [`HostLimits::idle_park`]. Until [`OmpHost::take_events`] is
+//! called the pump keeps nothing else: events are discarded (the transcript
+//! is available through `RpcClient::messages`). After it, events go through a
+//! bounded channel; while the consumer lags the pump queues them in the same
+//! [`Backlog`] the client uses (consecutive deltas merge), and a consumer that
+//! falls [`HostLimits::max_event_backlog_bytes`] behind gets its child
+//! stopped, with an error `Notice` and [`EndReason::Overflow`].
+//!
+//! Parking and eviction close stdin, so a request that reaches a child at that
+//! very moment fails with [`RpcError::Exited`]; a caller gets that answer and
+//! resumes the session. [`SessionHandle::prompt`] and [`OmpHost::touch`] mark a
+//! session active first, so neither parking nor eviction picks it meanwhile.
+//!
+//! `OmpHost` has no `Drop`: call [`OmpHost::shutdown`] before letting go of
+//! it. Without it, children are killed abruptly once their last handle is
+//! dropped.
 //!
 //! Before any child starts, the host checks that the effective
 //! `tools.approvalMode` (`omp config get`, in the session's directory) is not
 //! `yolo`: `ProfileDir::ensure` never rewrites an existing `config.yml`.
 
-use crate::client::{RpcClient, RpcError, SpawnConfig};
-use crate::event::Event;
+use crate::client::{
+    Backlog, MAX_BACKLOG_BYTES, RpcClient, RpcError, SpawnConfig, StreamingBehavior,
+};
+use crate::event::{Event, ExitInfo};
 use crate::{OmpBinary, ProfileDir};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -41,6 +55,9 @@ use std::time::Duration;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep_until, timeout};
+
+/// Events a taken stream holds before the pump's backlog takes over.
+const SINK_CAPACITY: usize = 1024;
 
 /// Time a child gets to exit after its stdin closed before it is killed.
 const CLOSE_GRACE: Duration = Duration::from_secs(5);
@@ -59,6 +76,11 @@ pub struct HostLimits {
     pub max_live: usize,
     /// How long a settled session may stay quiet before its child is parked.
     pub idle_park: Duration,
+    /// Longest `open_session` may take before the child is stopped.
+    pub open_timeout: Duration,
+    /// Undelivered event bytes a taken stream may fall behind before its
+    /// child is stopped.
+    pub max_event_backlog_bytes: usize,
 }
 
 impl Default for HostLimits {
@@ -66,6 +88,8 @@ impl Default for HostLimits {
         Self {
             max_live: 4,
             idle_park: Duration::from_secs(10 * 60),
+            open_timeout: Duration::from_secs(60),
+            max_event_backlog_bytes: MAX_BACKLOG_BYTES,
         }
     }
 }
@@ -83,12 +107,62 @@ impl ModelRef {
     }
 }
 
+/// Why a child's process ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EndReason {
+    /// Nothing asked for it: the child died or exited by itself.
+    Crashed,
+    /// Settled and idle for [`HostLimits::idle_park`]; resume to continue.
+    Parked,
+    /// Closed to make room for another session.
+    Evicted,
+    /// [`OmpHost::shutdown`].
+    Shutdown,
+    /// The consumer of the event stream fell too far behind.
+    Overflow,
+}
+
+/// What [`OmpHost::take_events`] delivers.
+#[derive(Debug, Clone, PartialEq)]
+pub enum HostEvent {
+    Event(Event),
+    /// The child is gone; always the last item.
+    Ended {
+        reason: EndReason,
+        info: ExitInfo,
+    },
+}
+
 /// A session's child. Requests made after the child was parked or evicted
-/// fail with [`RpcError::Exited`]; resume the session then.
+/// fail with [`RpcError::Exited`]; resume the session then. Send prompts
+/// through [`SessionHandle::prompt`] so the host knows the session is active.
 #[derive(Clone)]
 pub struct SessionHandle {
     pub session_id: String,
     pub client: Arc<RpcClient>,
+    inner: Weak<Inner>,
+}
+
+impl SessionHandle {
+    /// [`RpcClient::prompt`], after marking the session busy and active, so
+    /// parking and eviction skip it while the prompt is on its way.
+    pub async fn prompt(
+        &self,
+        message: &str,
+        behavior: Option<StreamingBehavior>,
+    ) -> Result<(), RpcError> {
+        let undo = self
+            .inner
+            .upgrade()
+            .and_then(|inner| begin_prompt(&inner, &self.session_id, &self.client));
+        let result = self.client.prompt(message, behavior).await;
+        if result.is_err()
+            && let (Some(undo), Some(inner)) = (undo, self.inner.upgrade())
+        {
+            undo.roll_back(&inner, &self.session_id);
+        }
+        result
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -118,6 +192,9 @@ pub enum HostError {
     UnsafeApprovalMode { found: String },
     #[error("the host is shutting down")]
     ShuttingDown,
+    /// `open_session` did not answer in time; the child was stopped.
+    #[error("omp did not open the session in time")]
+    OpenTimeout,
     #[error("could not prepare the omp profile: {0}")]
     Profile(io::Error),
     /// `omp config get` or `omp session lease` failed or answered nonsense.
@@ -127,6 +204,8 @@ pub enum HostError {
     Rpc(#[from] RpcError),
 }
 
+/// A child taken out of the table by `shutdown`: whether it is settled, and its client.
+type Drained = (bool, Arc<RpcClient>);
 type Gate = watch::Sender<()>;
 type GateWaiter = watch::Receiver<()>;
 
@@ -136,14 +215,33 @@ struct Entry {
     client: Arc<RpcClient>,
     settled: bool,
     last_activity: Instant,
-    events: Option<mpsc::UnboundedReceiver<Event>>,
+    /// Counts the events seen, so a prompt's rollback can tell whether
+    /// anything happened since.
+    seq: u64,
+    /// Hands the pump the stream [`OmpHost::take_events`] creates; once.
+    attach: Option<mpsc::UnboundedSender<mpsc::Sender<HostEvent>>>,
+}
+
+struct Closing {
+    gate: Gate,
+    reason: EndReason,
+}
+
+fn closing(reason: EndReason) -> Closing {
+    Closing {
+        gate: watch::channel(()).0,
+        reason,
+    }
 }
 
 #[derive(Default)]
 struct State {
     live: HashMap<String, Entry>,
     opening: HashMap<String, Gate>,
-    closing: HashMap<String, Gate>,
+    closing: HashMap<String, Closing>,
+    /// Children spawned whose `open_session` is still running: not live yet,
+    /// but `shutdown` can stop them.
+    starting: HashMap<String, Arc<RpcClient>>,
     /// Openers that passed the capacity check and have not committed yet.
     reserved: usize,
     shutting_down: bool,
@@ -180,6 +278,12 @@ struct Opening {
     done: bool,
 }
 
+/// What a committed child hands the pump.
+struct Committed {
+    serial: u64,
+    attach: mpsc::UnboundedReceiver<mpsc::Sender<HostEvent>>,
+}
+
 impl Opening {
     fn release(&mut self) {
         if self.done {
@@ -193,20 +297,16 @@ impl Opening {
         }
     }
 
-    /// Publishes the child. Fails, handing the client back, when the host
-    /// began shutting down meanwhile.
-    fn commit(
-        mut self,
-        cwd: PathBuf,
-        client: Arc<RpcClient>,
-    ) -> Result<(u64, mpsc::UnboundedSender<Event>), Arc<RpcClient>> {
+    /// Publishes the child. Fails, leaving everything as it was, when the
+    /// host began shutting down meanwhile.
+    fn commit(&mut self, cwd: PathBuf, client: Arc<RpcClient>) -> Result<Committed, ()> {
         let mut state = lock(&self.inner);
         if state.shutting_down {
-            return Err(client);
+            return Err(());
         }
         state.next_serial += 1;
         let serial = state.next_serial;
-        let (tx, rx) = mpsc::unbounded_channel();
+        let (attach_tx, attach) = mpsc::unbounded_channel();
         state.live.insert(
             self.id.clone(),
             Entry {
@@ -215,21 +315,98 @@ impl Opening {
                 client,
                 settled: true,
                 last_activity: Instant::now(),
-                events: Some(rx),
+                seq: 0,
+                attach: Some(attach_tx),
             },
         );
+        state.starting.remove(&self.id);
         state.opening.remove(&self.id);
         if self.reserved {
             state.reserved -= 1;
         }
         self.done = true;
-        Ok((serial, tx))
+        Ok(Committed { serial, attach })
     }
 }
 
 impl Drop for Opening {
     fn drop(&mut self) {
         self.release();
+    }
+}
+
+/// A spawned child whose session is being opened. Until it is committed,
+/// dropping it (an error, a timeout, a cancelled caller) stops the child in
+/// a detached task that keeps the opening gate until the process is gone, so
+/// nothing can start the session again while its lease is still held.
+struct Starting {
+    inner: Arc<Inner>,
+    id: String,
+    client: Arc<RpcClient>,
+    opening: Option<Opening>,
+}
+
+impl Starting {
+    /// Registers the child with the table so `shutdown` can reach it.
+    fn register(
+        inner: &Arc<Inner>,
+        id: &str,
+        client: &Arc<RpcClient>,
+        opening: Opening,
+    ) -> Result<Self, HostError> {
+        let starting = Self {
+            inner: Arc::clone(inner),
+            id: id.to_owned(),
+            client: Arc::clone(client),
+            opening: Some(opening),
+        };
+        let mut state = lock(inner);
+        if state.shutting_down {
+            return Err(HostError::ShuttingDown);
+        }
+        state.starting.insert(id.to_owned(), Arc::clone(client));
+        drop(state);
+        Ok(starting)
+    }
+
+    fn commit(mut self, cwd: PathBuf) -> Result<Committed, HostError> {
+        let opening = self.opening.as_mut().expect("committed once");
+        match opening.commit(cwd, Arc::clone(&self.client)) {
+            Ok(committed) => {
+                self.opening = None;
+                Ok(committed)
+            }
+            Err(()) => Err(HostError::ShuttingDown),
+        }
+    }
+}
+
+impl Drop for Starting {
+    fn drop(&mut self) {
+        let Some(opening) = self.opening.take() else {
+            return;
+        };
+        {
+            let mut state = lock(&self.inner);
+            if state
+                .starting
+                .get(&self.id)
+                .is_some_and(|c| Arc::ptr_eq(c, &self.client))
+            {
+                state.starting.remove(&self.id);
+            }
+        }
+        let client = Arc::clone(&self.client);
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) => {
+                runtime.spawn(async move {
+                    client.close_shared(Duration::ZERO).await;
+                    drop(opening);
+                });
+            }
+            // No runtime to wait in: dropping the last handle kills the child.
+            Err(_) => drop(opening),
+        }
     }
 }
 
@@ -297,33 +474,48 @@ impl OmpHost {
         live
     }
 
-    /// The child's event stream, once per live child: events wait in it from
-    /// the start, and it ends with [`Event::Exited`]. `None` when the session
-    /// is not live or the stream was taken.
-    pub fn take_events(&self, session_id: &str) -> Option<mpsc::UnboundedReceiver<Event>> {
-        lock(&self.inner).live.get_mut(session_id)?.events.take()
+    /// Marks the session active now, which keeps it from being parked for
+    /// another `idle_park`. Does nothing for a session that is not live.
+    pub fn touch(&self, session_id: &str) {
+        if let Some(entry) = lock(&self.inner).live.get_mut(session_id) {
+            entry.last_activity = Instant::now();
+        }
+    }
+
+    /// The child's event stream, once per live child. Events before this call
+    /// are not kept (read the transcript with `RpcClient::messages`); the
+    /// stream ends with [`HostEvent::Ended`]. `None` when the session is not
+    /// live or the stream was taken.
+    pub fn take_events(&self, session_id: &str) -> Option<mpsc::Receiver<HostEvent>> {
+        let mut state = lock(&self.inner);
+        let attach = state.live.get_mut(session_id)?.attach.take()?;
+        let (tx, rx) = mpsc::channel(SINK_CAPACITY);
+        attach.send(tx).ok()?;
+        Some(rx)
     }
 
     /// Stops every child: with `abort_turns` a running turn is aborted first,
-    /// then stdin is closed and a child that does not exit is killed. Returns
-    /// once every process is gone, including children still starting, which
-    /// are closed as soon as they are up. Later starts fail with
+    /// then stdin is closed and a child that does not exit is killed. Children
+    /// still opening their session are killed at once. Returns once every
+    /// process is gone, including children still being spawned, which are
+    /// closed as soon as they are up. Later starts fail with
     /// [`HostError::ShuttingDown`]. Safe to call again, or concurrently.
     pub async fn shutdown(&self, abort_turns: bool) {
-        let entries: Vec<(bool, Arc<RpcClient>)> = {
+        let (entries, starting): (Vec<Drained>, Vec<Arc<RpcClient>>) = {
             let mut state = lock(&self.inner);
             state.shutting_down = true;
             let drained: Vec<(String, Entry)> = state.live.drain().collect();
-            drained
+            let entries = drained
                 .into_iter()
                 .map(|(id, entry)| {
                     state
                         .closing
                         .entry(id)
-                        .or_insert_with(|| watch::channel(()).0);
+                        .or_insert_with(|| closing(EndReason::Shutdown));
                     (entry.settled, entry.client)
                 })
-                .collect()
+                .collect();
+            (entries, state.starting.values().cloned().collect())
         };
         let mut closes = JoinSet::new();
         for (settled, client) in entries {
@@ -334,6 +526,11 @@ impl OmpHost {
                 client.close_shared(CLOSE_GRACE).await;
             });
         }
+        for client in starting {
+            closes.spawn(async move {
+                client.close_shared(Duration::ZERO).await;
+            });
+        }
         while closes.join_next().await.is_some() {}
         loop {
             let waiters: Vec<GateWaiter> = {
@@ -341,7 +538,7 @@ impl OmpHost {
                 state
                     .opening
                     .values()
-                    .chain(state.closing.values())
+                    .chain(state.closing.values().map(|c| &c.gate))
                     .map(Gate::subscribe)
                     .collect()
             };
@@ -370,8 +567,10 @@ impl OmpHost {
             Claim::New(opening) => opening,
         };
         self.preflight(&id, resume.is_some(), &cwd).await?;
-        if let Some(victim) = self.make_room(&mut opening)? {
-            victim.close_shared(CLOSE_GRACE).await;
+        if let Some(mut gone) = self.make_room(&mut opening)? {
+            // The victim is being closed by a detached task; wait for its
+            // process to be gone (its closing gate drops).
+            let _ = gone.changed().await;
         }
 
         let inner = &self.inner;
@@ -383,26 +582,27 @@ impl OmpHost {
             ..SpawnConfig::default()
         };
         let (client, events) = RpcClient::spawn(cfg).await?;
-        if let Some(params) = resume
-            && let Err(err) = open_session(&client, params).await
-        {
-            client.close(Duration::ZERO).await;
-            return Err(err);
-        }
         let client = Arc::new(client);
-        match opening.commit(cwd, Arc::clone(&client)) {
-            Ok((serial, out)) => {
-                tokio::spawn(pump(Arc::downgrade(inner), id.clone(), serial, events, out));
-                Ok(SessionHandle {
-                    session_id: id,
-                    client,
-                })
-            }
-            Err(client) => {
-                client.close_shared(Duration::ZERO).await;
-                Err(HostError::ShuttingDown)
+        let starting = Starting::register(inner, &id, &client, opening)?;
+        if let Some(params) = resume {
+            let opened = timeout(inner.limits.open_timeout, open_session(&client, params)).await;
+            match opened {
+                Err(_) => return Err(HostError::OpenTimeout),
+                Ok(Err(err)) if lock(inner).shutting_down => {
+                    drop(err);
+                    return Err(HostError::ShuttingDown);
+                }
+                Ok(Err(err)) => return Err(err),
+                Ok(Ok(())) => {}
             }
         }
+        let committed = starting.commit(cwd)?;
+        tokio::spawn(pump(Arc::downgrade(inner), id.clone(), committed, events));
+        Ok(SessionHandle {
+            session_id: id,
+            client,
+            inner: Arc::downgrade(inner),
+        })
     }
 
     /// Takes the session's opening gate, or returns its live child. Waits
@@ -419,9 +619,14 @@ impl OmpHost {
                     return Ok(Claim::Existing(SessionHandle {
                         session_id: id.to_owned(),
                         client: Arc::clone(&entry.client),
+                        inner: Arc::downgrade(&self.inner),
                     }));
                 }
-                match state.opening.get(id).or_else(|| state.closing.get(id)) {
+                match state
+                    .opening
+                    .get(id)
+                    .or_else(|| state.closing.get(id).map(|c| &c.gate))
+                {
                     Some(gate) => gate.subscribe(),
                     None => {
                         state.opening.insert(id.to_owned(), watch::channel(()).0);
@@ -440,14 +645,14 @@ impl OmpHost {
     }
 
     /// Reserves one of the `max_live` slots. When none is free, the oldest
-    /// settled child gives its up: it leaves the table at once and is
-    /// returned to be closed before the new child starts.
-    fn make_room(&self, opening: &mut Opening) -> Result<Option<Arc<RpcClient>>, HostError> {
+    /// settled child gives its up: it leaves the table at once and a detached
+    /// task closes it; the returned waiter wakes when its process is gone.
+    fn make_room(&self, opening: &mut Opening) -> Result<Option<GateWaiter>, HostError> {
         let mut state = lock(&self.inner);
         if state.shutting_down {
             return Err(HostError::ShuttingDown);
         }
-        let mut victim = None;
+        let mut waiter = None;
         if state.live.len() + state.reserved >= self.inner.limits.max_live {
             let oldest = state
                 .live
@@ -459,12 +664,17 @@ impl OmpHost {
                 return Err(HostError::TooManyLive);
             };
             let entry = state.live.remove(&oldest).expect("picked from the table");
-            state.closing.insert(oldest, watch::channel(()).0);
-            victim = Some(entry.client);
+            let gate = closing(EndReason::Evicted);
+            waiter = Some(gate.gate.subscribe());
+            state.closing.insert(oldest, gate);
+            let client = entry.client;
+            tokio::spawn(async move {
+                client.close_shared(CLOSE_GRACE).await;
+            });
         }
         state.reserved += 1;
         opening.reserved = true;
-        Ok(victim)
+        Ok(waiter)
     }
 
     /// Checks everything that must hold before a child starts: the profile
@@ -573,21 +783,105 @@ fn restore_failure(message: &str) -> Option<String> {
     (!model.is_empty()).then(|| model.to_owned())
 }
 
-/// Serves one child: tracks its state in the table, forwards its events,
-/// parks it when settled and quiet, and clears it from the table when it is
-/// gone. Holds the host weakly, so a dropped host does not keep it alive.
+/// What [`SessionHandle::prompt`] changed, to put back if the prompt fails.
+struct PromptUndo {
+    serial: u64,
+    seq: u64,
+    was_settled: bool,
+}
+
+impl PromptUndo {
+    /// Restores `settled` unless the child said anything since.
+    fn roll_back(self, inner: &Inner, id: &str) {
+        let mut state = lock(inner);
+        if let Some(entry) = state.live.get_mut(id)
+            && entry.serial == self.serial
+            && entry.seq == self.seq
+            && self.was_settled
+        {
+            entry.settled = true;
+        }
+    }
+}
+
+fn begin_prompt(inner: &Inner, id: &str, client: &Arc<RpcClient>) -> Option<PromptUndo> {
+    let mut state = lock(inner);
+    let entry = state
+        .live
+        .get_mut(id)
+        .filter(|e| Arc::ptr_eq(&e.client, client))?;
+    let undo = PromptUndo {
+        serial: entry.serial,
+        seq: entry.seq,
+        was_settled: entry.settled,
+    };
+    entry.settled = false;
+    entry.last_activity = Instant::now();
+    Some(undo)
+}
+
+/// The consumer of a taken stream: the channel and what did not fit yet.
+struct Sink {
+    tx: mpsc::Sender<HostEvent>,
+    backlog: Backlog,
+    /// Set once the child was stopped for overflowing the backlog.
+    overflowed: bool,
+}
+
+/// Serves one child: tracks its state in the table, forwards its events once
+/// a consumer took the stream, parks it when settled and quiet, and clears it
+/// from the table when it is gone. Holds the host weakly, so a dropped host
+/// does not keep it alive.
 async fn pump(
     inner: Weak<Inner>,
     id: String,
-    serial: u64,
+    committed: Committed,
     mut events: mpsc::Receiver<Event>,
-    out: mpsc::UnboundedSender<Event>,
 ) {
+    let Committed {
+        serial,
+        attach: mut attach_rx,
+    } = committed;
+    let mut attach_open = true;
+    let mut sink: Option<Sink> = None;
+    let mut reason = None;
     loop {
         let deadline = inner
             .upgrade()
             .and_then(|inner| park_deadline(&inner, &id, serial));
+        let backlogged = sink.as_ref().is_some_and(|s| !s.backlog.is_empty());
+        let reserve = {
+            let tx = sink.as_ref().map(|s| s.tx.clone());
+            async move {
+                match tx {
+                    Some(tx) => tx.reserve_owned().await,
+                    None => std::future::pending().await,
+                }
+            }
+        };
         let event = tokio::select! {
+            biased;
+            permit = reserve, if backlogged => {
+                let consumer = sink.as_mut().expect("backlogged implies a sink");
+                match permit {
+                    Ok(permit) => {
+                        if let Some(event) = consumer.backlog.pop_front() {
+                            permit.send(to_host(event, reason));
+                        }
+                    }
+                    Err(_) => sink = None,
+                }
+                continue;
+            }
+            attached = attach_rx.recv(), if attach_open => {
+                match attached {
+                    Some(tx) => {
+                        sink = Some(Sink { tx, backlog: Backlog::default(), overflowed: false });
+                    }
+                    None => attach_open = false,
+                }
+                continue;
+            }
             event = events.recv() => event,
             () = sleep_until(deadline.unwrap_or_else(Instant::now)), if deadline.is_some() => {
                 if let Some(inner) = inner.upgrade() {
@@ -598,17 +892,94 @@ async fn pump(
         };
         let Some(event) = event else { break };
         let exited = matches!(event, Event::Exited(_));
-        if let Some(inner) = inner.upgrade() {
-            observe(&inner, &id, serial, &event);
+        if exited {
+            reason = Some(match (sink.as_ref(), inner.upgrade()) {
+                (Some(s), _) if s.overflowed => EndReason::Overflow,
+                (_, Some(inner)) => lock(&inner)
+                    .closing
+                    .get(&id)
+                    .map_or(EndReason::Crashed, |c| c.reason),
+                _ => EndReason::Crashed,
+            });
         }
-        // Nobody listening is not an error: the child still has to be served.
-        let _ = out.send(event);
+        let limit = match inner.upgrade() {
+            Some(inner) => {
+                observe(&inner, &id, serial, &event);
+                inner.limits.max_event_backlog_bytes
+            }
+            None => MAX_BACKLOG_BYTES,
+        };
+        if let Some(consumer) = sink.as_mut() {
+            if deliver(consumer, event, reason, limit) {
+                consumer.overflowed = true;
+                if let Some(inner) = inner.upgrade() {
+                    stop(&inner, &id, serial);
+                }
+                let notice = Event::Notice {
+                    level: "error".to_owned(),
+                    message: format!(
+                        "the event consumer fell more than {limit} bytes behind; stopped omp"
+                    ),
+                };
+                consumer.backlog.push_capped(notice, 0, usize::MAX);
+            }
+            if consumer.tx.is_closed() {
+                sink = None;
+            }
+        }
         if exited {
             break;
         }
     }
     if let Some(inner) = inner.upgrade() {
         gone(&inner, &id, serial);
+    }
+    // The consumer gets what is left, then the end.
+    if let Some(mut consumer) = sink {
+        while let Some(event) = consumer.backlog.pop_front() {
+            if consumer.tx.send(to_host(event, reason)).await.is_err() {
+                break;
+            }
+        }
+    }
+}
+
+fn to_host(event: Event, reason: Option<EndReason>) -> HostEvent {
+    match event {
+        Event::Exited(info) => HostEvent::Ended {
+            reason: reason.unwrap_or(EndReason::Crashed),
+            info,
+        },
+        event => HostEvent::Event(event),
+    }
+}
+
+/// Sends `event` if the channel has room and nothing is queued ahead of it,
+/// else queues it. True when the queue went over `limit` bytes.
+fn deliver(sink: &mut Sink, event: Event, reason: Option<EndReason>, limit: usize) -> bool {
+    if sink.backlog.is_empty()
+        && let Ok(permit) = sink.tx.try_reserve()
+    {
+        permit.send(to_host(event, reason));
+        return false;
+    }
+    if sink.overflowed {
+        // Already being stopped; whatever the child still says is dropped,
+        // except its end.
+        if matches!(event, Event::Exited(_)) {
+            sink.backlog.push_capped(event, 0, usize::MAX);
+        }
+        return false;
+    }
+    let bytes = approx_bytes(&event);
+    sink.backlog.push_capped(event, bytes, limit)
+}
+
+/// Approximate memory an event holds: its frame's size.
+fn approx_bytes(event: &Event) -> usize {
+    match event {
+        Event::Agent { raw, .. } | Event::Unknown(raw) => raw.to_string().len(),
+        _ => 256,
     }
 }
 
@@ -626,6 +997,7 @@ fn observe(inner: &Inner, id: &str, serial: u64, event: &Event) {
         return;
     };
     entry.last_activity = Instant::now();
+    entry.seq += 1;
     match event {
         Event::Agent { kind, .. } if kind == "agent_start" => entry.settled = false,
         Event::SessionSettled => entry.settled = true,
@@ -647,12 +1019,28 @@ fn park(inner: &Inner, id: &str, serial: u64) {
             return;
         }
         let entry = state.live.remove(id).expect("checked above");
-        state.closing.insert(id.to_owned(), watch::channel(()).0);
+        state
+            .closing
+            .insert(id.to_owned(), closing(EndReason::Parked));
         entry.client
     };
     tokio::spawn(async move {
         client.close_shared(CLOSE_GRACE).await;
     });
+}
+
+/// Kills a child whose event consumer fell too far behind.
+fn stop(inner: &Inner, id: &str, serial: u64) {
+    let client = lock(inner)
+        .live
+        .get(id)
+        .filter(|e| e.serial == serial)
+        .map(|e| Arc::clone(&e.client));
+    if let Some(client) = client {
+        tokio::spawn(async move {
+            client.close_shared(Duration::ZERO).await;
+        });
+    }
 }
 
 /// The child's process is gone: forget it and wake whoever waits for that.

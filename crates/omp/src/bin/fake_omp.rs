@@ -6,6 +6,8 @@
 //! - `{"send": <frame>}` writes `<frame>` as one stdout line. A string value
 //!   `"$name"` anywhere inside it is replaced by the `id` of the command bound
 //!   to `name` (see `expect`).
+//! - `{"send_many": {"frame": <frame>, "count": <n>}}` writes `<frame>` `<n>`
+//!   times, each with a `seq` field counting from 0.
 //! - `{"send_raw": "<text>"}` writes `<text>` to stdout exactly as given.
 //! - `{"expect": <pattern>, "as": "<name>"}` waits for the next stdin line and
 //!   checks that it contains `<pattern>` (objects match key by key,
@@ -31,7 +33,9 @@
 //! `omp session lease ...` prints `lease.json` (default nothing held); any
 //! other invocation is a child and runs `script.<n>.jsonl`, `<n>` counting the
 //! children started so far (`script.jsonl` when that file does not exist),
-//! capturing to `capture.jsonl`. Every config and lease call appends its argv
+//! capturing to `capture.jsonl`. `lease.json` may also be
+//! `{"held_while_alive": [<id>...]}`: those ids are held for as long as the
+//! first child started is still running (Linux). Every config and lease call appends its argv
 //! to `calls.jsonl`.
 //!
 //! `FAKE_OMP_CAPTURE`, when set, names a JSONL file that receives one
@@ -73,7 +77,8 @@ fn answer_cli(dir: &Path) -> bool {
             json!({"key": "tools.approvalMode", "value": value.trim(), "type": "enum"}).to_string()
         }
         Some("session") if argv.iter().any(|a| a == "lease") => {
-            read_or(dir, "lease.json", r#"{"held":[],"unknown":[]}"#)
+            let lease = read_or(dir, "lease.json", r#"{"held":[],"unknown":[]}"#);
+            resolve_lease(dir, &lease)
         }
         _ => return false,
     };
@@ -85,6 +90,21 @@ fn answer_cli(dir: &Path) -> bool {
     record(&calls, &json!({"argv": argv}));
     println!("{}", answer.trim());
     true
+}
+
+fn resolve_lease(dir: &Path, lease: &str) -> String {
+    let Ok(Value::Object(spec)) = serde_json::from_str::<Value>(lease) else {
+        return lease.to_owned();
+    };
+    let Some(ids) = spec.get("held_while_alive") else {
+        return lease.to_owned();
+    };
+    let first_pid = read_or(dir, "capture.jsonl", "")
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .find_map(|r| r.get("pid").and_then(Value::as_u64));
+    let alive = first_pid.is_some_and(|pid| Path::new(&format!("/proc/{pid}")).exists());
+    json!({"held": if alive { ids.clone() } else { json!([]) }, "unknown": []}).to_string()
 }
 
 /// Picks the script of this child and claims its index, atomically.
@@ -172,6 +192,15 @@ fn run(
     if let Some(frame) = step.get("send") {
         let line = format!("{}\n", substitute(frame, bound));
         write_stdout(sent, line.as_bytes());
+    } else if let Some(many) = step.get("send_many") {
+        let count = many["count"].as_u64().unwrap_or(0);
+        let mut out = Vec::new();
+        for seq in 0..count {
+            let mut frame = many["frame"].clone();
+            frame["seq"] = json!(seq);
+            out.extend_from_slice(format!("{frame}\n").as_bytes());
+        }
+        write_stdout(sent, &out);
     } else if let Some(raw) = step.get("send_raw").and_then(Value::as_str) {
         write_stdout(sent, raw.as_bytes());
     } else if let Some(pattern) = step.get("expect") {
