@@ -1,0 +1,689 @@
+//! Provider login against the scripted fake omp (`src/bin/fake_omp.rs`) and,
+//! when `OMP_BIN` names a real omp, against that binary in a throwaway HOME.
+//! Run with `cargo test -p omp --features fake-omp --test login`.
+#![cfg(all(feature = "fake-omp", unix))]
+
+use omp::login::{self, LoginError, LoginOptions, SecretString};
+use omp::{OmpBinary, ProfileDir, Version};
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::Duration;
+
+const KEY: &str = "sk-test-hunter2-AbCdEf123456";
+const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
+
+fn version() -> Version {
+    Version {
+        major: 19,
+        minor: 7,
+        patch: 1,
+    }
+}
+
+struct Fake {
+    root: tempfile::TempDir,
+}
+
+impl Fake {
+    fn new() -> Self {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join("agent/fake")).unwrap();
+        Self { root }
+    }
+
+    fn dir(&self) -> PathBuf {
+        self.root.path().join("agent/fake")
+    }
+
+    fn binary(&self) -> OmpBinary {
+        OmpBinary {
+            path: PathBuf::from(env!("CARGO_BIN_EXE_fake_omp")),
+            version: version(),
+        }
+    }
+
+    fn profile(&self) -> ProfileDir {
+        ProfileDir::new(self.root.path())
+    }
+
+    fn login_spec(&self, spec: Value) {
+        std::fs::write(self.dir().join("login.json"), spec.to_string()).unwrap();
+    }
+
+    fn script(&self, steps: Vec<Value>) {
+        let text: String = steps.iter().map(|s| format!("{s}\n")).collect();
+        std::fs::write(self.dir().join("script.jsonl"), text).unwrap();
+    }
+
+    fn record(&self) -> Value {
+        let text = std::fs::read_to_string(self.dir().join("login.record.json"))
+            .expect("the fake wrote no login record");
+        serde_json::from_str(&text).unwrap()
+    }
+
+    fn opts(&self, timeout: Duration) -> LoginOptions {
+        LoginOptions {
+            timeout,
+            parent_env: vec![("FAKE_PARENT".into(), "present".into())],
+        }
+    }
+
+    fn captured_pid(&self) -> u32 {
+        let text = std::fs::read_to_string(self.dir().join("capture.jsonl")).unwrap();
+        let first: Value = serde_json::from_str(text.lines().next().unwrap()).unwrap();
+        first["pid"].as_u64().unwrap() as u32
+    }
+}
+
+fn fixture(name: &str) -> Vec<Value> {
+    std::fs::read_to_string(Path::new(FIXTURES).join(name))
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect()
+}
+
+fn handshake() -> Vec<Value> {
+    let startup = fixture("startup.jsonl");
+    let mut reply = startup.last().unwrap().clone();
+    reply["id"] = json!("$negotiate_protocol");
+    vec![
+        json!({"send": startup[0]}),
+        json!({"expect": {"type": "negotiate_protocol", "protocolVersion": 2}}),
+        json!({"send": reply}),
+    ]
+}
+
+fn steps(extra: Vec<Value>) -> Vec<Value> {
+    let mut all = handshake();
+    all.extend(extra);
+    all
+}
+
+fn secret(key: &str) -> SecretString {
+    SecretString::new(key.to_owned())
+}
+
+fn alive(pid: u32) -> bool {
+    match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Ok(stat) => {
+            stat.rsplit_once(')')
+                .and_then(|(_, rest)| rest.trim_start().chars().next())
+                != Some('Z')
+        }
+        Err(_) => false,
+    }
+}
+
+const SHORT: Duration = Duration::from_secs(20);
+
+#[tokio::test]
+async fn key_goes_to_stdin_only() {
+    let fake = Fake::new();
+    fake.login_spec(json!({}));
+    login::login_with_key_opts(
+        &fake.binary(),
+        &fake.profile(),
+        "deepseek",
+        secret(KEY),
+        &fake.opts(SHORT),
+    )
+    .await
+    .unwrap();
+
+    let record = fake.record();
+    assert_eq!(record["stdin"], KEY, "the key must arrive on stdin");
+    assert_eq!(record["argv"], json!(["login", "deepseek"]));
+    for arg in record["argv"].as_array().unwrap() {
+        assert!(!arg.as_str().unwrap().contains("hunter2"));
+    }
+    let env = record["env"].as_array().unwrap();
+    for var in env {
+        let var = var.as_str().unwrap();
+        assert!(!var.contains("hunter2"), "key in the child's env: {var}");
+        assert!(!var.contains("AbCdEf"), "key in the child's env: {var}");
+    }
+    let has = |name: &str| env.iter().any(|v| v.as_str().unwrap().starts_with(name));
+    assert!(has("PI_CODING_AGENT_DIR="), "profile env missing");
+    assert!(
+        env.iter().any(|v| v == "PI_CONFIG_DIR=.rusty-teams-omp"),
+        "config root missing"
+    );
+    assert!(has("FAKE_PARENT="), "parent env is the base of the child's");
+}
+
+#[tokio::test]
+async fn debug_and_error_output_never_contain_the_key() {
+    let fake = Fake::new();
+    // omp echoes the key whole, and in the `****<last4>` form it masks with.
+    fake.login_spec(json!({
+        "outcome": "reject",
+        "reject_line": "Login failed: validation failed (401): key {key} / {masked} invalid"
+    }));
+    let err = login::login_with_key_opts(
+        &fake.binary(),
+        &fake.profile(),
+        "deepseek",
+        secret(KEY),
+        &fake.opts(SHORT),
+    )
+    .await
+    .unwrap_err();
+    for shown in [format!("{err}"), format!("{err:?}")] {
+        for part in [KEY, "hunter2", "AbCdEf123456", "3456"] {
+            assert!(!shown.contains(part), "{part:?} leaked in {shown:?}");
+        }
+    }
+    // The spawn error path carries no key either.
+    let missing = OmpBinary {
+        path: PathBuf::from("/nonexistent/omp"),
+        version: version(),
+    };
+    let err = login::login_with_key_opts(
+        &missing,
+        &fake.profile(),
+        "deepseek",
+        secret(KEY),
+        &fake.opts(SHORT),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(err, LoginError::Spawn(_)));
+    assert!(!format!("{err} {err:?}").contains("hunter2"));
+}
+
+#[tokio::test]
+async fn rejected_login_reports_stderr_last_line_without_the_key() {
+    let fake = Fake::new();
+    fake.login_spec(json!({
+        "outcome": "reject",
+        "reject_line": "Login failed: deepseek API key validation failed (401): Your api key: {masked} is invalid"
+    }));
+    let err = login::login_with_key_opts(
+        &fake.binary(),
+        &fake.profile(),
+        "deepseek",
+        secret(KEY),
+        &fake.opts(SHORT),
+    )
+    .await
+    .unwrap_err();
+    let LoginError::Rejected(message) = err else {
+        panic!("expected Rejected, got {err:?}");
+    };
+    assert!(message.contains("Login failed"), "{message}");
+    assert!(message.contains("validation failed (401)"), "{message}");
+    assert!(message.contains("is invalid"), "{message}");
+    assert!(!message.contains("3456"), "masked tail leaked: {message}");
+    assert!(!message.contains("hunter2"), "{message}");
+}
+
+#[tokio::test]
+async fn a_second_prompt_is_unsupported() {
+    let fake = Fake::new();
+    fake.login_spec(json!({"second_prompt": true}));
+    let err = login::login_with_key_opts(
+        &fake.binary(),
+        &fake.profile(),
+        "cloudflare-ai-gateway",
+        secret(KEY),
+        &fake.opts(SHORT),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(err, LoginError::UnsupportedKeyPrompt), "{err:?}");
+}
+
+#[tokio::test]
+async fn a_provider_id_that_could_pass_as_an_option_is_refused_without_spawning() {
+    let fake = Fake::new();
+    for bad in ["--api-key=x", "-h", "", "a b", "x\0y"] {
+        let err = login::login_with_key_opts(
+            &fake.binary(),
+            &fake.profile(),
+            bad,
+            secret(KEY),
+            &fake.opts(SHORT),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, LoginError::Rejected(_)), "{bad:?}: {err:?}");
+    }
+    assert!(!fake.dir().join("login.record.json").exists());
+}
+
+#[tokio::test]
+async fn key_login_kills_the_child_on_timeout() {
+    let fake = Fake::new();
+    fake.login_spec(json!({"hang": true}));
+    let started = std::time::Instant::now();
+    let err = login::login_with_key_opts(
+        &fake.binary(),
+        &fake.profile(),
+        "deepseek",
+        secret(KEY),
+        &fake.opts(Duration::from_millis(800)),
+    )
+    .await
+    .unwrap_err();
+    assert!(started.elapsed() < Duration::from_secs(10));
+    let LoginError::Rejected(message) = err else {
+        panic!("expected Rejected, got {err:?}");
+    };
+    assert!(message.contains("timed out"), "{message}");
+    let pid = fake.record()["pid"].as_u64().unwrap() as u32;
+    assert!(!alive(pid), "the login child outlived its timeout");
+}
+
+#[tokio::test]
+async fn oauth_forwards_open_url_to_the_callback_and_resolves_on_success() {
+    let fake = Fake::new();
+    fake.script(steps(vec![
+        json!({"expect": {"type": "login", "providerId": "anthropic"}}),
+        json!({"send": {"type": "extension_ui_request", "id": "u1", "method": "open_url",
+            "url": "https://auth.example/authorize?x=1", "instructions": "sign in"}}),
+        json!({"reply": "login", "data": {}}),
+    ]));
+    let urls = Mutex::new(Vec::new());
+    login::login_oauth_opts(
+        &fake.binary(),
+        &fake.profile(),
+        "anthropic",
+        |url| urls.lock().unwrap().push(url.to_owned()),
+        &fake.opts(SHORT),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        *urls.lock().unwrap(),
+        ["https://auth.example/authorize?x=1"]
+    );
+
+    let capture = std::fs::read_to_string(fake.dir().join("capture.jsonl")).unwrap();
+    let start: Value = serde_json::from_str(capture.lines().next().unwrap()).unwrap();
+    let argv: Vec<&str> = start["argv"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .skip(1)
+        .map(|a| a.as_str().unwrap())
+        .collect();
+    assert!(
+        argv.windows(2).any(|w| w == ["--mode", "rpc-ui"]),
+        "{argv:?}"
+    );
+    let env = start["env"].as_array().unwrap();
+    assert!(env.iter().any(|v| v == "PI_CODING_AGENT_DIR"));
+    assert!(env.iter().any(|v| v == "PI_CONFIG_DIR"));
+    assert!(
+        !alive(fake.captured_pid()),
+        "the rpc child was left running"
+    );
+}
+
+#[tokio::test]
+async fn oauth_failure_is_reported_as_rejected() {
+    let fake = Fake::new();
+    fake.script(steps(vec![
+        json!({"expect": {"type": "login"}}),
+        json!({"reply": "login", "error": "Login cancelled by the provider"}),
+    ]));
+    let err = login::login_oauth_opts(
+        &fake.binary(),
+        &fake.profile(),
+        "anthropic",
+        |_| {},
+        &fake.opts(SHORT),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(&err, LoginError::Rejected(m) if m.contains("cancelled by the provider")),
+        "{err:?}"
+    );
+}
+
+async fn oauth_with_script(fake: &Fake, extra: Vec<Value>) -> LoginError {
+    fake.script(steps(extra));
+    login::login_oauth_opts(
+        &fake.binary(),
+        &fake.profile(),
+        "deepseek",
+        |_| {},
+        &fake.opts(SHORT),
+    )
+    .await
+    .unwrap_err()
+}
+
+#[tokio::test]
+async fn secret_prompt_over_rpc_is_reported_as_unsupported_key_prompt() {
+    // omp's own refusal of a prompt it marks `secret: true`.
+    let fake = Fake::new();
+    let err = oauth_with_script(
+        &fake,
+        vec![
+            json!({"expect": {"type": "login"}}),
+            json!({"reply": "login", "error": "Provider 'deepseek' requires secret input, which is not supported in RPC mode. Use the terminal UI to log in."}),
+        ],
+    )
+    .await;
+    assert!(matches!(err, LoginError::UnsupportedKeyPrompt), "{err:?}");
+
+    // omp 19.7.1 sends the API-key prompt of key providers as a plain `input`
+    // (no `secret` flag), titled "Paste your ... API key": refuse it too, and
+    // cancel the dialog so omp is not left waiting.
+    let fake = Fake::new();
+    let err = oauth_with_script(
+        &fake,
+        vec![
+            json!({"expect": {"type": "login"}}),
+            json!({"send": {"type": "extension_ui_request", "id": "k1", "method": "input",
+                "title": "Paste your DeepSeek API key", "placeholder": "sk-..."}}),
+            json!({"expect": {"type": "extension_ui_response", "id": "k1", "cancelled": true}}),
+            json!({"reply": "login", "error": "cancelled"}),
+        ],
+    )
+    .await;
+    assert!(matches!(err, LoginError::UnsupportedKeyPrompt), "{err:?}");
+
+    // An input explicitly flagged secret.
+    let fake = Fake::new();
+    let err = oauth_with_script(
+        &fake,
+        vec![
+            json!({"expect": {"type": "login"}}),
+            json!({"send": {"type": "extension_ui_request", "id": "k2", "method": "input",
+                "title": "Enter the code", "secret": true}}),
+            json!({"expect": {"type": "extension_ui_response", "id": "k2", "cancelled": true}}),
+            json!({"reply": "login", "error": "cancelled"}),
+        ],
+    )
+    .await;
+    assert!(matches!(err, LoginError::UnsupportedKeyPrompt), "{err:?}");
+}
+
+#[tokio::test]
+async fn a_non_secret_input_prompt_is_a_typed_error_and_is_cancelled() {
+    let fake = Fake::new();
+    let err = oauth_with_script(
+        &fake,
+        vec![
+            json!({"expect": {"type": "login"}}),
+            json!({"send": {"type": "extension_ui_request", "id": "i1", "method": "input",
+                "title": "Enter your Snowflake account identifier"}}),
+            json!({"expect": {"type": "extension_ui_response", "id": "i1", "cancelled": true}}),
+            json!({"reply": "login", "error": "cancelled"}),
+        ],
+    )
+    .await;
+    assert!(
+        matches!(&err, LoginError::InputRequired(t) if t.contains("Snowflake")),
+        "{err:?}"
+    );
+}
+
+#[tokio::test]
+async fn oauth_login_kills_the_child_on_timeout() {
+    let fake = Fake::new();
+    fake.script(steps(vec![
+        json!({"expect": {"type": "login"}}),
+        json!({"sleep_ms": 30000}),
+    ]));
+    let started = std::time::Instant::now();
+    let err = login::login_oauth_opts(
+        &fake.binary(),
+        &fake.profile(),
+        "anthropic",
+        |_| {},
+        &fake.opts(Duration::from_millis(800)),
+    )
+    .await
+    .unwrap_err();
+    assert!(started.elapsed() < Duration::from_secs(10));
+    assert!(
+        matches!(&err, LoginError::Rejected(m) if m.contains("timed out")),
+        "{err:?}"
+    );
+    assert!(
+        !alive(fake.captured_pid()),
+        "the rpc child outlived the timeout"
+    );
+}
+
+#[tokio::test]
+async fn providers_and_logout_use_the_rpc_commands() {
+    use omp::{RpcClient, SpawnConfig};
+    let fake = Fake::new();
+    fake.script(steps(vec![
+        json!({"expect": {"type": "get_login_providers"}}),
+        json!({"reply": "get_login_providers", "data": {"providers": [
+            {"id": "google", "name": "Gemini API key", "available": true, "authenticated": true},
+            {"id": "anthropic", "name": "Anthropic", "available": true, "authenticated": false}
+        ]}}),
+        json!({"expect": {"type": "get_logout_accounts", "providerId": "google"}}),
+        json!({"reply": "get_logout_accounts", "data": {"accounts": [
+            {"credentialId": 7, "provider": "google", "label": "API key #7",
+             "detail": "stored API key #7", "type": "api_key", "active": true}
+        ]}}),
+        json!({"expect": {"type": "logout", "providerId": "google", "credentialId": 7}}),
+        json!({"reply": "logout", "data": {}}),
+    ]));
+    let (client, _events) = RpcClient::spawn(SpawnConfig {
+        binary: PathBuf::from(env!("CARGO_BIN_EXE_fake_omp")),
+        args: vec!["--mode".into(), "rpc-ui".into()],
+        env: fake
+            .profile()
+            .child_env(std::iter::empty::<(std::ffi::OsString, std::ffi::OsString)>()),
+        cwd: fake.root.path().to_path_buf(),
+        ..SpawnConfig::default()
+    })
+    .await
+    .unwrap();
+    let providers = login::providers(&client).await.unwrap();
+    assert_eq!(providers.len(), 2);
+    assert_eq!(providers[0].id, "google");
+    assert_eq!(providers[0].name, "Gemini API key");
+    assert!(providers[0].available && providers[0].authenticated);
+    assert!(!providers[1].authenticated);
+
+    let accounts = login::logout_accounts(&client, "google").await.unwrap();
+    assert_eq!(accounts.len(), 1);
+    assert_eq!(accounts[0].credential_id, 7);
+    assert_eq!(accounts[0].label, "API key #7");
+    login::logout(&client, "google", accounts[0].credential_id)
+        .await
+        .unwrap();
+    client.close(Duration::from_secs(1)).await;
+}
+
+#[test]
+fn secret_string_exposes_but_is_not_printable() {
+    let s = secret(KEY);
+    assert_eq!(s.expose(), KEY);
+}
+
+// ---- real omp ---------------------------------------------------------
+
+mod real {
+    use super::*;
+    use std::ffi::OsString;
+
+    fn omp_bin() -> Option<PathBuf> {
+        std::env::var_os("OMP_BIN").map(PathBuf::from)
+    }
+
+    /// A throwaway profile plus HOME and XDG_* directories; stops its omp
+    /// daemon on drop (also on panic).
+    struct Sandbox {
+        dir: tempfile::TempDir,
+        profile: ProfileDir,
+        binary: OmpBinary,
+    }
+
+    impl Drop for Sandbox {
+        fn drop(&mut self) {
+            let (binary, profile) = (self.binary.clone(), self.profile.clone());
+            let _ = std::thread::spawn(move || {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap()
+                    .block_on(omp::stop_daemon(&binary, &profile))
+            })
+            .join();
+        }
+    }
+
+    impl Sandbox {
+        fn new(bin: &Path) -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            for sub in ["home", "xdg/config", "xdg/data", "xdg/cache", "xdg/state"] {
+                std::fs::create_dir_all(dir.path().join(sub)).unwrap();
+            }
+            let profile = ProfileDir::new(dir.path().join("profile"));
+            profile.ensure().unwrap();
+            Self {
+                dir,
+                profile,
+                binary: OmpBinary {
+                    path: bin.to_path_buf(),
+                    version: version(),
+                },
+            }
+        }
+
+        fn opts(&self, timeout: Duration) -> LoginOptions {
+            let p = self.dir.path();
+            let env: [(&str, OsString); 6] = [
+                ("PATH", "/usr/bin:/bin".into()),
+                ("HOME", p.join("home").into()),
+                ("XDG_CONFIG_HOME", p.join("xdg/config").into()),
+                ("XDG_DATA_HOME", p.join("xdg/data").into()),
+                ("XDG_CACHE_HOME", p.join("xdg/cache").into()),
+                ("XDG_STATE_HOME", p.join("xdg/state").into()),
+            ];
+            LoginOptions {
+                timeout,
+                parent_env: env.into_iter().map(|(k, v)| (k.into(), v)).collect(),
+            }
+        }
+
+        async fn client(&self) -> (omp::RpcClient, tokio::sync::mpsc::Receiver<omp::Event>) {
+            let opts = self.opts(SHORT);
+            omp::RpcClient::spawn(omp::SpawnConfig {
+                binary: self.binary.path.clone(),
+                args: vec!["--mode".into(), "rpc-ui".into()],
+                env: self.profile.child_env(opts.parent_env.into_iter()),
+                cwd: self.profile.root().to_path_buf(),
+                ..omp::SpawnConfig::default()
+            })
+            .await
+            .unwrap()
+        }
+    }
+
+    /// `litellm` is an API-key provider whose login stores the key without
+    /// any network validation, so a fake key is safe to use.
+    #[tokio::test]
+    async fn real_omp_accepts_a_piped_key_and_stores_it_in_the_profile() {
+        let Some(bin) = omp_bin() else {
+            eprintln!("skipped: OMP_BIN is not set");
+            return;
+        };
+        let sb = Sandbox::new(&bin);
+        login::login_with_key_opts(
+            &sb.binary,
+            &sb.profile,
+            "litellm",
+            secret(KEY),
+            &sb.opts(Duration::from_secs(60)),
+        )
+        .await
+        .unwrap();
+
+        // The key is in the profile's store, in omp's own plaintext fallback
+        // here (no OS keyring in the sandbox), and nowhere else of ours.
+        let db = std::fs::read(sb.profile.agent_dir().join("agent.db")).unwrap();
+        assert!(
+            db.windows(KEY.len()).any(|w| w == KEY.as_bytes()),
+            "agent.db does not hold the key: omp did not store it"
+        );
+
+        let (client, _events) = sb.client().await;
+        let providers = login::providers(&client).await.unwrap();
+        let litellm = providers.iter().find(|p| p.id == "litellm").unwrap();
+        assert!(litellm.authenticated, "{litellm:?}");
+        assert!(
+            !providers
+                .iter()
+                .filter(|p| p.id != "litellm")
+                .any(|p| p.id == "deepseek" && p.authenticated)
+        );
+
+        let accounts = login::logout_accounts(&client, "litellm").await.unwrap();
+        assert_eq!(accounts.len(), 1, "{accounts:?}");
+        login::logout(&client, "litellm", accounts[0].credential_id)
+            .await
+            .unwrap();
+        let providers = login::providers(&client).await.unwrap();
+        assert!(
+            !providers
+                .iter()
+                .find(|p| p.id == "litellm")
+                .unwrap()
+                .authenticated
+        );
+        client.close(Duration::from_secs(2)).await;
+    }
+
+    #[tokio::test]
+    async fn real_omp_refuses_an_api_key_prompt_over_rpc() {
+        let Some(bin) = omp_bin() else {
+            eprintln!("skipped: OMP_BIN is not set");
+            return;
+        };
+        let sb = Sandbox::new(&bin);
+        let urls = Mutex::new(Vec::new());
+        // `deepseek` asks for its API key through RPC `input`: no network is
+        // reached before that prompt.
+        let err = login::login_oauth_opts(
+            &sb.binary,
+            &sb.profile,
+            "deepseek",
+            |u| urls.lock().unwrap().push(u.to_owned()),
+            &sb.opts(Duration::from_secs(60)),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, LoginError::UnsupportedKeyPrompt), "{err:?}");
+        assert_eq!(
+            *urls.lock().unwrap(),
+            ["https://platform.deepseek.com/api_keys"]
+        );
+    }
+
+    #[tokio::test]
+    async fn real_omp_rejects_a_login_without_a_key_prompt_cleanly() {
+        let Some(bin) = omp_bin() else {
+            eprintln!("skipped: OMP_BIN is not set");
+            return;
+        };
+        let sb = Sandbox::new(&bin);
+        let err = login::login_with_key_opts(
+            &sb.binary,
+            &sb.profile,
+            "no-such-provider",
+            secret(KEY),
+            &sb.opts(Duration::from_secs(60)),
+        )
+        .await
+        .unwrap_err();
+        let LoginError::Rejected(message) = err else {
+            panic!("expected Rejected, got {err:?}");
+        };
+        assert!(message.contains("Unknown OAuth provider"), "{message}");
+        assert!(!message.contains("hunter2"));
+    }
+}

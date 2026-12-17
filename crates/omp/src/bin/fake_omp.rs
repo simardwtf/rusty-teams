@@ -38,6 +38,17 @@
 //! first child started is still running (Linux). Every config and lease call appends its argv
 //! to `calls.jsonl`.
 //!
+//! `omp login <provider>` (profile mode) behaves as omp 19.7.1 does for an
+//! API-key provider, scripted by `login.json`: it prints a banner, then the
+//! prompt without a newline, reads one line from stdin (end of input first:
+//! `Login failed: Login cancelled: stdin closed`, exit 1) and records
+//! `{"pid", "argv", "env", "stdin"}` (`env` holds `NAME=value`) to
+//! `login.record.json`. Keys, all optional: `prompt` (text), `outcome`
+//! (`ok`, the default, or `reject`), `reject_line` (stderr line on `reject`;
+//! `{key}` is replaced by the line read, `{masked}` by `****` and its last
+//! four characters), `second_prompt` (print another prompt after the first
+//! line and read again), `hang` (sleep after reading instead of finishing).
+//!
 //! `FAKE_OMP_CAPTURE`, when set, names a JSONL file that receives one
 //! `{"pid", "argv", "cwd", "env"}` record at start (`env` holds the sorted
 //! variable names), then one `{"sent": <n>, "frame": <command>}` record per
@@ -92,6 +103,74 @@ fn answer_cli(dir: &Path) -> bool {
     true
 }
 
+/// `omp login <provider>`; `false` for any other invocation.
+fn answer_login(dir: &Path) -> bool {
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    if argv.first().map(String::as_str) != Some("login") {
+        return false;
+    }
+    let spec: Value = serde_json::from_str(&read_or(dir, "login.json", "{}"))
+        .unwrap_or_else(|e| fail(&format!("bad login.json: {e}")));
+    let text = |k: &str, d: &str| spec.get(k).and_then(Value::as_str).unwrap_or(d).to_owned();
+    let flag = |k: &str| spec.get(k).and_then(Value::as_bool).unwrap_or(false);
+    let prompt = text("prompt", "Paste your Fake API key (sk-...): ");
+    let mut out = std::io::stdout().lock();
+    let say = |out: &mut std::io::StdoutLock<'_>, s: &str| {
+        let _ = out.write_all(s.as_bytes());
+        let _ = out.flush();
+    };
+    say(
+        &mut out,
+        "\nOpen this URL in your browser:\nhttps://example.invalid/keys\n\n",
+    );
+    say(&mut out, &prompt);
+    let mut stdin = std::io::stdin().lock();
+    let mut line = String::new();
+    let read = |stdin: &mut std::io::StdinLock<'_>, line: &mut String| {
+        line.clear();
+        matches!(stdin.read_line(line), Ok(n) if n > 0) && line.ends_with('\n')
+    };
+    if !read(&mut stdin, &mut line) {
+        eprintln!("Login failed: Login cancelled: stdin closed");
+        std::process::exit(1);
+    }
+    let key = line.trim_end_matches(['\n', '\r']).to_owned();
+    let env: Vec<String> = std::env::vars_os()
+        .map(|(k, v)| format!("{}={}", k.to_string_lossy(), v.to_string_lossy()))
+        .collect();
+    let record_path = dir.join("login.record.json");
+    let record = json!({"pid": std::process::id(), "argv": argv, "env": env, "stdin": key});
+    std::fs::write(&record_path, record.to_string())
+        .unwrap_or_else(|e| fail(&format!("cannot write the login record: {e}")));
+    if flag("second_prompt") {
+        say(&mut out, "\nPaste your Account ID: ");
+        if !read(&mut stdin, &mut line) {
+            eprintln!("Login failed: Login cancelled: stdin closed");
+            std::process::exit(1);
+        }
+    }
+    if flag("hang") {
+        std::thread::sleep(Duration::from_secs(600));
+    }
+    if text("outcome", "ok") == "reject" {
+        let last4: String = key
+            .chars()
+            .rev()
+            .take(4)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        let line = text("reject_line", "Login failed: key rejected")
+            .replace("{key}", &key)
+            .replace("{masked}", &format!("****{last4}"));
+        eprintln!("{line}");
+        std::process::exit(1);
+    }
+    say(&mut out, "\nLogged in to Fake\n");
+    true
+}
+
 fn resolve_lease(dir: &Path, lease: &str) -> String {
     let Ok(Value::Object(spec)) = serde_json::from_str::<Value>(lease) else {
         return lease.to_owned();
@@ -139,7 +218,7 @@ fn main() {
     }
     let dir = profile_dir();
     if let Some(dir) = &dir
-        && answer_cli(dir)
+        && (answer_cli(dir) || answer_login(dir))
     {
         return;
     }

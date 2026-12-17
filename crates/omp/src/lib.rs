@@ -6,6 +6,7 @@ pub mod event;
 pub mod frame;
 pub mod history;
 pub mod host;
+pub mod login;
 pub mod profile;
 
 pub use binary::{BinaryError, MIN_OMP_VERSION, OmpBinary, Version, locate};
@@ -16,5 +17,9 @@ pub use event::{Event, ExitInfo, PromptStatus, UiAnswer, UiRequest};
 pub use history::{SessionSummary, scan_sessions};
 pub use host::{
     EndReason, HostError, HostEvent, HostLimits, LiveSession, ModelRef, OmpHost, SessionHandle,
+};
+pub use login::{
+    LoginError, LoginOptions, LogoutAccount, ProviderInfo, SecretString, login_oauth,
+    login_with_key, logout, logout_accounts, providers,
 };
 pub use profile::{OMP_CONFIG_DIRNAME, ProfileDir, SAFE_APPROVAL_MODE};
