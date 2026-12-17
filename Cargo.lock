@@ -7049,6 +7049,9 @@ dependencies = [
 name = "omp"
 version = "0.10.1"
 dependencies = [
+ "base64 0.22.1",
+ "serde",
+ "serde_json",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
