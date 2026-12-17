@@ -282,7 +282,8 @@ async fn oauth_forwards_open_url_to_the_callback_and_resolves_on_success() {
     fake.script(steps(vec![
         json!({"expect": {"type": "login", "providerId": "anthropic"}}),
         json!({"send": {"type": "extension_ui_request", "id": "u1", "method": "open_url",
-            "url": "https://auth.example/authorize?x=1", "instructions": "sign in"}}),
+            "url": "https://auth.example/authorize?x=1", "launchUrl": "http://localhost:54545/launch",
+            "instructions": "sign in"}}),
         json!({"reply": "login", "data": {}}),
     ]));
     let urls = Mutex::new(Vec::new());
@@ -290,14 +291,21 @@ async fn oauth_forwards_open_url_to_the_callback_and_resolves_on_success() {
         &fake.binary(),
         &fake.profile(),
         "anthropic",
-        |url| urls.lock().unwrap().push(url.to_owned()),
+        |url, launch| {
+            urls.lock()
+                .unwrap()
+                .push((url.to_owned(), launch.map(str::to_owned)))
+        },
         &fake.opts(SHORT),
     )
     .await
     .unwrap();
     assert_eq!(
         *urls.lock().unwrap(),
-        ["https://auth.example/authorize?x=1"]
+        [(
+            "https://auth.example/authorize?x=1".to_owned(),
+            Some("http://localhost:54545/launch".to_owned())
+        )]
     );
 
     let capture = std::fs::read_to_string(fake.dir().join("capture.jsonl")).unwrap();
@@ -333,7 +341,7 @@ async fn oauth_failure_is_reported_as_rejected() {
         &fake.binary(),
         &fake.profile(),
         "anthropic",
-        |_| {},
+        |_, _| {},
         &fake.opts(SHORT),
     )
     .await
@@ -350,7 +358,7 @@ async fn oauth_with_script(fake: &Fake, extra: Vec<Value>) -> LoginError {
         &fake.binary(),
         &fake.profile(),
         "deepseek",
-        |_| {},
+        |_, _| {},
         &fake.opts(SHORT),
     )
     .await
@@ -436,7 +444,7 @@ async fn oauth_login_kills_the_child_on_timeout() {
         &fake.binary(),
         &fake.profile(),
         "anthropic",
-        |_| {},
+        |_, _| {},
         &fake.opts(Duration::from_millis(800)),
     )
     .await
@@ -499,9 +507,109 @@ async fn providers_and_logout_use_the_rpc_commands() {
 }
 
 #[test]
-fn secret_string_exposes_but_is_not_printable() {
-    let s = secret(KEY);
-    assert_eq!(s.expose(), KEY);
+fn secret_string_exposes_its_value() {
+    assert_eq!(secret(KEY).expose(), KEY);
+}
+
+/// What the fake wrote to `login.record.json`: `None` when it never read a
+/// line (no record, or a null `stdin`).
+fn stdin_seen(fake: &Fake) -> Option<String> {
+    let text = std::fs::read_to_string(fake.dir().join("login.record.json")).ok()?;
+    let record: Value = serde_json::from_str(&text).unwrap();
+    record["stdin"].as_str().map(str::to_owned)
+}
+
+async fn key_login(fake: &Fake, provider: &str) -> Result<(), LoginError> {
+    login::login_with_key_opts(
+        &fake.binary(),
+        &fake.profile(),
+        provider,
+        secret(KEY),
+        &fake.opts(SHORT),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn the_key_is_written_only_after_the_prompt_is_up() {
+    // The fake drops whatever reaches stdin before it prints its prompt, as
+    // omp does, so an early write would end in "stdin closed".
+    let fake = Fake::new();
+    fake.login_spec(json!({}));
+    key_login(&fake, "deepseek").await.unwrap();
+    assert_eq!(stdin_seen(&fake).as_deref(), Some(KEY));
+}
+
+#[tokio::test]
+async fn a_prompt_for_another_field_never_receives_the_key() {
+    for prompt in [
+        "Paste your Account ID: ",
+        "Enter your Snowflake account identifier or URL (myorg-myaccount): ",
+        "Paste the authorization code: ",
+    ] {
+        let fake = Fake::new();
+        fake.login_spec(json!({ "prompt": prompt }));
+        let err = key_login(&fake, "cloudflare-ai-gateway").await.unwrap_err();
+        assert!(
+            matches!(err, LoginError::UnsupportedKeyPrompt),
+            "{prompt}: {err:?}"
+        );
+        assert_eq!(stdin_seen(&fake), None, "the key reached {prompt:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_banner_ending_in_a_colon_is_not_the_prompt() {
+    let fake = Fake::new();
+    fake.login_spec(json!({"split_banner": true}));
+    key_login(&fake, "deepseek").await.unwrap();
+    let record: Value = serde_json::from_str(
+        &std::fs::read_to_string(fake.dir().join("login.record.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(record["stdin"], KEY);
+    assert!(record["prompt"].as_str().unwrap().starts_with("Paste your"));
+}
+
+#[tokio::test]
+async fn a_mixed_case_key_prompt_is_accepted() {
+    let fake = Fake::new();
+    fake.login_spec(json!({"prompt": "PASTE your Gemini Api Key (AIza...): "}));
+    key_login(&fake, "google").await.unwrap();
+    assert_eq!(stdin_seen(&fake).as_deref(), Some(KEY));
+}
+
+#[tokio::test]
+async fn oauth_passes_only_web_urls_to_the_callback() {
+    let fake = Fake::new();
+    fake.script(steps(vec![
+        json!({"expect": {"type": "login"}}),
+        json!({"send": {"type": "extension_ui_request", "id": "u1", "method": "open_url",
+            "url": "javascript:alert(1)"}}),
+        json!({"send": {"type": "extension_ui_request", "id": "u2", "method": "open_url",
+            "url": "file:///etc/passwd", "launchUrl": "http://localhost:1/launch"}}),
+        json!({"send": {"type": "extension_ui_request", "id": "u3", "method": "open_url",
+            "url": "HTTPS://auth.example/a", "launchUrl": "ms-settings:x"}}),
+        json!({"reply": "login", "data": {}}),
+    ]));
+    let urls = Mutex::new(Vec::new());
+    login::login_oauth_opts(
+        &fake.binary(),
+        &fake.profile(),
+        "anthropic",
+        |url, launch| {
+            urls.lock()
+                .unwrap()
+                .push((url.to_owned(), launch.map(str::to_owned)))
+        },
+        &fake.opts(SHORT),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        *urls.lock().unwrap(),
+        [("HTTPS://auth.example/a".to_owned(), None)]
+    );
 }
 
 // ---- real omp ---------------------------------------------------------
@@ -652,7 +760,7 @@ mod real {
             &sb.binary,
             &sb.profile,
             "deepseek",
-            |u| urls.lock().unwrap().push(u.to_owned()),
+            |u, _| urls.lock().unwrap().push(u.to_owned()),
             &sb.opts(Duration::from_secs(60)),
         )
         .await

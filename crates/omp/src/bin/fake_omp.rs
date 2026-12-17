@@ -40,14 +40,17 @@
 //!
 //! `omp login <provider>` (profile mode) behaves as omp 19.7.1 does for an
 //! API-key provider, scripted by `login.json`: it prints a banner, then the
-//! prompt without a newline, reads one line from stdin (end of input first:
-//! `Login failed: Login cancelled: stdin closed`, exit 1) and records
-//! `{"pid", "argv", "env", "stdin"}` (`env` holds `NAME=value`) to
+//! prompt without a newline and reads one line from stdin. Input that arrived
+//! before the prompt is dropped (as omp does), and end of input before it or
+//! before the line is `Login failed: Login cancelled: stdin closed`, exit 1.
+//! It records `{"pid", "argv", "env", "prompt", "stdin"}` (`env` holds
+//! `NAME=value`; `stdin` is the line read, null when none) to
 //! `login.record.json`. Keys, all optional: `prompt` (text), `outcome`
 //! (`ok`, the default, or `reject`), `reject_line` (stderr line on `reject`;
 //! `{key}` is replaced by the line read, `{masked}` by `****` and its last
 //! four characters), `second_prompt` (print another prompt after the first
-//! line and read again), `hang` (sleep after reading instead of finishing).
+//! line and read again), `split_banner` (the banner ends in `: ` and arrives
+//! in two writes), `hang` (sleep after reading instead of finishing).
 //!
 //! `FAKE_OMP_CAPTURE`, when set, names a JSONL file that receives one
 //! `{"pid", "argv", "cwd", "env"}` record at start (`env` holds the sorted
@@ -114,40 +117,78 @@ fn answer_login(dir: &Path) -> bool {
     let text = |k: &str, d: &str| spec.get(k).and_then(Value::as_str).unwrap_or(d).to_owned();
     let flag = |k: &str| spec.get(k).and_then(Value::as_bool).unwrap_or(false);
     let prompt = text("prompt", "Paste your Fake API key (sk-...): ");
+    // Stdin is read from the start, as the pipe fills, but omp reads its line
+    // only once it has printed the prompt: what arrived before is dropped, and
+    // end of input before the prompt cancels the login.
+    let (tx, lines) = mpsc::channel::<Option<String>>();
+    std::thread::spawn(move || {
+        let mut stdin = std::io::stdin().lock();
+        loop {
+            let mut line = String::new();
+            match stdin.read_line(&mut line) {
+                Ok(n) if n > 0 && line.ends_with('\n') => {
+                    let _ = tx.send(Some(line));
+                }
+                _ => {
+                    let _ = tx.send(None);
+                    return;
+                }
+            }
+        }
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    let mut eof_before_prompt = false;
+    while let Ok(early) = lines.try_recv() {
+        eof_before_prompt |= early.is_none();
+    }
     let mut out = std::io::stdout().lock();
     let say = |out: &mut std::io::StdoutLock<'_>, s: &str| {
         let _ = out.write_all(s.as_bytes());
         let _ = out.flush();
     };
-    say(
-        &mut out,
-        "\nOpen this URL in your browser:\nhttps://example.invalid/keys\n\n",
-    );
-    say(&mut out, &prompt);
-    let mut stdin = std::io::stdin().lock();
-    let mut line = String::new();
-    let read = |stdin: &mut std::io::StdinLock<'_>, line: &mut String| {
-        line.clear();
-        matches!(stdin.read_line(line), Ok(n) if n > 0) && line.ends_with('\n')
-    };
-    if !read(&mut stdin, &mut line) {
-        eprintln!("Login failed: Login cancelled: stdin closed");
-        std::process::exit(1);
+    if flag("split_banner") {
+        say(&mut out, "\nGet your key at: ");
+        std::thread::sleep(Duration::from_millis(50));
+        say(&mut out, "https://example.invalid/keys\n\n");
+    } else {
+        say(
+            &mut out,
+            "\nOpen this URL in your browser:\nhttps://example.invalid/keys\n\n",
+        );
     }
-    let key = line.trim_end_matches(['\n', '\r']).to_owned();
+    say(&mut out, &prompt);
+    let record_path = dir.join("login.record.json");
     let env: Vec<String> = std::env::vars_os()
         .map(|(k, v)| format!("{}={}", k.to_string_lossy(), v.to_string_lossy()))
         .collect();
-    let record_path = dir.join("login.record.json");
-    let record = json!({"pid": std::process::id(), "argv": argv, "env": env, "stdin": key});
-    std::fs::write(&record_path, record.to_string())
-        .unwrap_or_else(|e| fail(&format!("cannot write the login record: {e}")));
+    let write_record = |stdin: Option<&str>| {
+        let record = json!({"pid": std::process::id(), "argv": argv, "env": env,
+            "prompt": prompt, "stdin": stdin});
+        std::fs::write(&record_path, record.to_string())
+            .unwrap_or_else(|e| fail(&format!("cannot write the login record: {e}")));
+    };
+    fn cancelled(reason: &str) -> ! {
+        eprintln!("Login failed: Login cancelled: {reason}");
+        std::process::exit(1)
+    }
+    let read = |what: &str| -> String {
+        if eof_before_prompt {
+            write_record(None);
+            cancelled("stdin closed");
+        }
+        match lines.recv_timeout(WAIT) {
+            Ok(Some(line)) => line.trim_end_matches(['\n', '\r']).to_owned(),
+            Ok(None) | Err(_) => {
+                write_record(None);
+                cancelled(&format!("stdin closed ({what})"));
+            }
+        }
+    };
+    let key = read("key");
+    write_record(Some(&key));
     if flag("second_prompt") {
         say(&mut out, "\nPaste your Account ID: ");
-        if !read(&mut stdin, &mut line) {
-            eprintln!("Login failed: Login cancelled: stdin closed");
-            std::process::exit(1);
-        }
+        read("second");
     }
     if flag("hang") {
         std::thread::sleep(Duration::from_secs(600));
