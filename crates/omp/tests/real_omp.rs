@@ -246,33 +246,79 @@ async fn approval_blocks_bash_until_answered() {
     assert!(!run_bash_prompt(&bin, false).await, "deny ran the command");
 }
 
-/// Paths a traced omp opened, with the syscall and result.
-struct Trace(Vec<String>);
+/// Strace lines whose first quoted path is `home` or below it, minus lines
+/// naming exactly one of the `allowed` paths.
+fn real_home_accesses<'a>(trace: &'a [String], home: &str, allowed: &[&str]) -> Vec<&'a str> {
+    let below = format!("{home}/");
+    trace
+        .iter()
+        .filter_map(|l| {
+            let start = l.find('"')? + 1;
+            let end = start + l[start..].find('"')?;
+            let path = &l[start..end];
+            ((path == home || path.starts_with(&below)) && !allowed.contains(&path))
+                .then_some(l.as_str())
+        })
+        .collect()
+}
 
-impl Trace {
-    /// Quoted first path argument of every line, minus failed lookups that
-    /// are only unresolved process exits.
-    fn paths(&self) -> Vec<(String, &str)> {
-        self.0
-            .iter()
-            .filter_map(|l| {
-                let start = l.find('"')? + 1;
-                let end = start + l[start..].find('"')?;
-                Some((l[start..end].to_owned(), l.as_str()))
-            })
-            .collect()
+fn strace_available() -> bool {
+    Command::new("strace").arg("-V").output().is_ok()
+}
+
+fn isolation_enabled() -> bool {
+    if std::env::var_os("OMP_ISOLATION").is_none_or(|v| v != "1") {
+        eprintln!("skipped: OMP_ISOLATION=1 is not set");
+        return false;
     }
+    if !strace_available() {
+        eprintln!("skipped: strace is not on PATH");
+        return false;
+    }
+    true
+}
+
+const STRACE_SYSCALLS: &str = "trace=openat,open,stat,statx,access,connect";
+
+/// Negative control: a command that opens a file under the real home must be
+/// reported by the same filter the isolation test uses.
+#[test]
+fn isolation_checker_catches_a_real_home_open() {
+    if !isolation_enabled() {
+        return;
+    }
+    let home = std::env::var("HOME").expect("HOME");
+    let target = format!("{home}/.profile");
+    if !Path::new(&target).exists() {
+        eprintln!("skipped: {target} does not exist");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("strace.txt");
+    let status = Command::new("strace")
+        .args(["-f", "-qq", "-s", "300", "-e", STRACE_SYSCALLS, "-o"])
+        .arg(&out)
+        .args(["head", "-c1", &target])
+        .stdout(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let trace: Vec<String> = std::fs::read_to_string(&out)
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    let hits = real_home_accesses(&trace, &home, &[]);
+    assert!(
+        hits.iter().any(|l| l.contains(&target)),
+        "the checker did not report {target}: {hits:?}"
+    );
 }
 
 #[test]
 fn isolation_reads_nothing_from_real_home() {
     let bin = require_omp!();
-    if std::env::var_os("OMP_ISOLATION").is_none_or(|v| v != "1") {
-        eprintln!("skipped: OMP_ISOLATION=1 is not set");
-        return;
-    }
-    if Command::new("strace").arg("-V").output().is_err() {
-        eprintln!("skipped: strace is not on PATH");
+    if !isolation_enabled() {
         return;
     }
     let real_home = std::env::var("HOME").expect("HOME");
@@ -281,24 +327,16 @@ fn isolation_reads_nothing_from_real_home() {
     let strace_out = sb.dir.path().join("strace.txt");
 
     let mut cmd = Command::new("strace");
-    cmd.args([
-        "-f",
-        "-qq",
-        "-s",
-        "300",
-        "-e",
-        "trace=openat,open,stat,statx,access,connect",
-        "-o",
-    ])
-    .arg(&strace_out)
-    .arg(&bin)
-    .args(["--mode", "rpc-ui"])
-    .env_clear()
-    .envs(sb.env())
-    .current_dir(sb.work())
-    .stdin(Stdio::piped())
-    .stdout(Stdio::piped())
-    .stderr(Stdio::null());
+    cmd.args(["-f", "-qq", "-s", "300", "-e", STRACE_SYSCALLS, "-o"])
+        .arg(&strace_out)
+        .arg(&bin)
+        .args(["--mode", "rpc-ui"])
+        .env_clear()
+        .envs(sb.env())
+        .current_dir(sb.work())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
     let mut child = cmd.spawn().unwrap();
     {
         use std::io::Write;
@@ -329,15 +367,12 @@ fn isolation_reads_nothing_from_real_home() {
     assert_eq!(frame["success"], true, "{response}");
 
     let model = &frame["data"]["model"];
-    let trace = Trace(
-        std::fs::read_to_string(&strace_out)
-            .unwrap()
-            .lines()
-            .map(str::to_owned)
-            .collect(),
-    );
+    let trace: Vec<String> = std::fs::read_to_string(&strace_out)
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect();
     let loopback: Vec<&str> = trace
-        .0
         .iter()
         .filter(|l| l.contains("connect(") && l.contains("127.0.0.1"))
         .map(String::as_str)
@@ -354,13 +389,7 @@ fn isolation_reads_nothing_from_real_home() {
     }
 
     let omp_path = bin.to_string_lossy().into_owned();
-    let offenders: Vec<&str> = trace
-        .paths()
-        .into_iter()
-        .filter(|(p, _)| p == &real_home || p.starts_with(&format!("{real_home}/")))
-        .filter(|(p, _)| *p != omp_path)
-        .map(|(_, line)| line)
-        .collect();
+    let offenders = real_home_accesses(&trace, &real_home, &[&omp_path]);
     assert!(
         offenders.is_empty(),
         "omp touched the real home ({} accesses, binary {omp_path} excluded):\n{}",
