@@ -65,3 +65,31 @@ fn omp_reads_the_written_config() {
         .unwrap();
     assert!(String::from_utf8_lossy(&out.stdout).contains(SAFE_APPROVAL_MODE));
 }
+
+#[cfg(unix)]
+#[test]
+fn dirs_are_private_and_failed_write_leaves_no_config() {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("root");
+    let p = ProfileDir::new(&root);
+    p.ensure().unwrap();
+    assert_eq!(mode(&root), 0o700);
+    assert_eq!(mode(&p.agent_dir()), 0o700);
+
+    // Failed write: unwritable agent dir must not leave config.yml or temp files.
+    let root2 = tmp.path().join("root2");
+    let p2 = ProfileDir::new(&root2);
+    std::fs::create_dir_all(p2.agent_dir()).unwrap();
+    std::fs::set_permissions(p2.agent_dir(), std::fs::Permissions::from_mode(0o500)).unwrap();
+    let res = p2.ensure();
+    let leftovers = std::fs::read_dir(p2.agent_dir()).unwrap().count();
+    std::fs::set_permissions(p2.agent_dir(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    if res.is_ok() {
+        return; // running as a user that ignores permissions (root)
+    }
+    assert_eq!(leftovers, 0);
+    p2.ensure().unwrap();
+    assert!(p2.agent_dir().join("config.yml").exists());
+}

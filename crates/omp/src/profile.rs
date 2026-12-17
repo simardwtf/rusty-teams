@@ -31,26 +31,34 @@ impl ProfileDir {
         &self.root
     }
 
-    /// Creates the agent directory and writes `config.yml` with the safe
-    /// approval mode, only if no config exists yet.
+    /// Creates the agent directory (0700 on Unix) and publishes `config.yml`
+    /// with the safe approval mode, only if no config exists yet. The file
+    /// is written to a temp file, fsynced, then hard-linked into place, so a
+    /// failed or killed write never leaves a partial `config.yml` behind.
     pub fn ensure(&self) -> io::Result<()> {
         let agent = self.agent_dir();
-        std::fs::create_dir_all(&agent)?;
-        let mut opts = std::fs::OpenOptions::new();
-        opts.write(true).create_new(true);
+        let mut db = std::fs::DirBuilder::new();
+        db.recursive(true);
         #[cfg(unix)]
         {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
+            use std::os::unix::fs::DirBuilderExt;
+            db.mode(0o700);
         }
-        match opts.open(agent.join("config.yml")) {
-            Ok(mut f) => {
-                write!(f, "tools:\n  approvalMode: {SAFE_APPROVAL_MODE}\n")?;
-                f.sync_all()
+        db.create(&agent)?;
+        let target = agent.join("config.yml");
+        if target.exists() {
+            return Ok(());
+        }
+        let tmp = agent.join(format!(".config.yml.{}.tmp", std::process::id()));
+        let content = format!("tools:\n  approvalMode: {SAFE_APPROVAL_MODE}\n");
+        let result = write_temp(&tmp, content.as_bytes()).and_then(|()| {
+            match std::fs::hard_link(&tmp, &target) {
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+                other => other,
             }
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(()),
-            Err(e) => Err(e),
-        }
+        });
+        let _ = std::fs::remove_file(&tmp);
+        result
     }
 
     /// Child environment: the parent's variables minus `TEAMS_*` and any
@@ -62,7 +70,8 @@ impl ProfileDir {
         let mut env: Vec<_> = parent
             .filter(|(k, _)| {
                 let k = k.to_string_lossy();
-                !k.starts_with("TEAMS_") && k != "PI_CODING_AGENT_DIR"
+                !k.get(..6).is_some_and(|p| p.eq_ignore_ascii_case("TEAMS_"))
+                    && k != "PI_CODING_AGENT_DIR"
             })
             .collect();
         env.push((
@@ -71,4 +80,17 @@ impl ProfileDir {
         ));
         env
     }
+}
+
+fn write_temp(path: &Path, content: &[u8]) -> io::Result<()> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut f = opts.open(path)?;
+    f.write_all(content)?;
+    f.sync_all()
 }
