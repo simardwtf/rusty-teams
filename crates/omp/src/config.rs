@@ -1,0 +1,338 @@
+//! Settings through the `omp config` CLI. The app never edits `config.yml`;
+//! every read and write is one `omp config <verb> --json` child, run with the
+//! profile's environment ([`ProfileDir::child_env`]) and an argv vector.
+//!
+//! Credential-typed settings come back from `list` with `redacted: true` and
+//! no value. [`SettingEntry`] and [`SetOutcome`] never print a secret in
+//! `Debug`, and parse errors never echo omp's output.
+
+use std::ffi::OsString;
+use std::fmt;
+use std::io;
+use std::process::Stdio;
+use std::time::Duration;
+
+use serde::Deserialize;
+use serde::de::{MapAccess, Visitor};
+use serde_json::Value;
+use tokio::process::Command;
+
+use crate::binary::OmpBinary;
+use crate::profile::ProfileDir;
+
+const TIMEOUT: Duration = Duration::from_secs(10);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SettingType {
+    Boolean,
+    Number,
+    Enum,
+    String,
+    Array,
+    Record,
+}
+
+#[derive(Clone, PartialEq)]
+pub struct SettingEntry {
+    pub key: String,
+    /// The effective value; `None` when unset, or when `redacted`.
+    pub value: Option<Value>,
+    pub ty: SettingType,
+    pub description: String,
+    /// A configured credential: omp withholds the value.
+    pub redacted: bool,
+}
+
+impl fmt::Debug for SettingEntry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut d = f.debug_struct("SettingEntry");
+        d.field("key", &self.key);
+        if self.redacted {
+            d.field("value", &format_args!("<redacted>"));
+        } else {
+            d.field("value", &self.value);
+        }
+        d.field("ty", &self.ty)
+            .field("description", &self.description)
+            .field("redacted", &self.redacted)
+            .finish()
+    }
+}
+
+#[derive(Clone, PartialEq)]
+pub struct SetOutcome {
+    /// The value omp reports it wrote (it may differ from the input, e.g. trimmed).
+    pub written: Value,
+    /// The source that still supplies the effective value: an env var name,
+    /// or `project`, `overlay`, `runtime`.
+    pub overridden_by: Option<String>,
+}
+
+impl fmt::Debug for SetOutcome {
+    /// `written` can be a credential; it is never printed.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SetOutcome")
+            .field("written", &format_args!("<hidden>"))
+            .field("overridden_by", &self.overridden_by)
+            .finish()
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    /// omp refused (unknown key, invalid value); `valid_values` is filled for
+    /// enums from omp's error text.
+    #[error("{message}")]
+    Rejected {
+        message: String,
+        valid_values: Vec<String>,
+    },
+    #[error("could not run omp: {0}")]
+    Spawn(#[from] io::Error),
+    /// omp's output was not what `config --json` documents. Holds a position
+    /// only, never the text.
+    #[error("unexpected omp config output: {0}")]
+    Parse(String),
+}
+
+fn parse_error(e: &serde_json::Error) -> ConfigError {
+    ConfigError::Parse(format!(
+        "{:?} at line {} column {}",
+        e.classify(),
+        e.line(),
+        e.column()
+    ))
+}
+
+#[derive(Deserialize)]
+struct Raw {
+    /// Present in `get` output only; `list` keys the object instead.
+    #[serde(default)]
+    key: Option<String>,
+    #[serde(default)]
+    value: Option<Value>,
+    #[serde(rename = "type")]
+    ty: SettingType,
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    redacted: bool,
+}
+
+impl Raw {
+    fn into_entry(self, key: String) -> SettingEntry {
+        SettingEntry {
+            key,
+            // A redacted entry never carries a value, whatever omp sent.
+            value: if self.redacted { None } else { self.value },
+            ty: self.ty,
+            description: self.description,
+            redacted: self.redacted,
+        }
+    }
+}
+
+/// `list --json` is an object keyed by setting path; keep omp's key order.
+struct Listing(Vec<SettingEntry>);
+
+impl<'de> Deserialize<'de> for Listing {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = Listing;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("an object of settings")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut m: A) -> Result<Listing, A::Error> {
+                let mut out = Vec::with_capacity(m.size_hint().unwrap_or(0));
+                while let Some((k, raw)) = m.next_entry::<String, Raw>()? {
+                    out.push(raw.into_entry(k));
+                }
+                Ok(Listing(out))
+            }
+        }
+        d.deserialize_map(V)
+    }
+}
+
+/// Parses the output of `omp config list --json`.
+pub fn parse_list(json: &str) -> Result<Vec<SettingEntry>, ConfigError> {
+    serde_json::from_str::<Listing>(json)
+        .map(|l| l.0)
+        .map_err(|e| parse_error(&e))
+}
+
+#[derive(Deserialize)]
+struct SetOut {
+    #[serde(default)]
+    value: Option<Value>,
+    #[serde(default, rename = "overriddenBy")]
+    overridden_by: Option<String>,
+    #[serde(default, rename = "fallbackEnv")]
+    fallback_env: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ResetOut {
+    #[serde(default)]
+    value: Option<Value>,
+    #[serde(default)]
+    redacted: bool,
+}
+
+fn parse_json<T: for<'de> Deserialize<'de>>(bytes: &[u8]) -> Result<T, ConfigError> {
+    serde_json::from_slice(bytes).map_err(|e| parse_error(&e))
+}
+
+pub struct ConfigStore {
+    binary: OmpBinary,
+    profile: ProfileDir,
+    env: Vec<(OsString, OsString)>,
+}
+
+impl fmt::Debug for ConfigStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ConfigStore")
+            .field("binary", &self.binary)
+            .field("profile", &self.profile)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ConfigStore {
+    /// Children inherit this process's environment, as [`ProfileDir::child_env`] filters it.
+    pub fn new(binary: OmpBinary, profile: ProfileDir) -> Self {
+        Self::with_env(binary, profile, std::env::vars_os())
+    }
+
+    /// As [`ConfigStore::new`], but over an explicit parent environment.
+    pub fn with_env(
+        binary: OmpBinary,
+        profile: ProfileDir,
+        parent_env: impl Iterator<Item = (OsString, OsString)>,
+    ) -> Self {
+        let env = profile.child_env(parent_env);
+        Self {
+            binary,
+            profile,
+            env,
+        }
+    }
+
+    pub async fn list(&self) -> Result<Vec<SettingEntry>, ConfigError> {
+        let out = self.run(&["config", "list", "--json"]).await?;
+        parse_list(&String::from_utf8_lossy(&out))
+    }
+
+    /// One setting. omp's `get` returns credentials unmasked, so a set string
+    /// setting (the only type a credential has) is checked against `list`, which marks configured credentials;
+    /// those come back `redacted` with no value.
+    pub async fn get(&self, key: &str) -> Result<SettingEntry, ConfigError> {
+        let mut entry = self.get_raw(key).await?;
+        if entry.ty == SettingType::String && entry.value.is_some() {
+            let listed = self.list().await?;
+            if listed.iter().any(|e| e.key == key && e.redacted) {
+                entry.value = None;
+                entry.redacted = true;
+            }
+        }
+        Ok(entry)
+    }
+
+    /// Writes `value` (one argv element, after `--`, so quotes, newlines and
+    /// leading dashes arrive intact; omp trims it and parses it by the key's type).
+    pub async fn set(&self, key: &str, value: &str) -> Result<SetOutcome, ConfigError> {
+        let out = self
+            .run(&["config", "set", "--json", "--", key, value])
+            .await?;
+        let out: SetOut = parse_json(&out)?;
+        Ok(SetOutcome {
+            written: out.value.unwrap_or(Value::Null),
+            overridden_by: out.overridden_by.or(out.fallback_env),
+        })
+    }
+
+    /// Removes the key from the profile's `config.yml`; returns what applies now.
+    pub async fn reset(&self, key: &str) -> Result<SettingEntry, ConfigError> {
+        let out = self.run(&["config", "reset", "--json", "--", key]).await?;
+        let reset: ResetOut = parse_json(&out)?;
+        // `reset` reports neither type nor description.
+        let mut entry = self.get_raw(key).await?;
+        if reset.redacted {
+            entry.value = None;
+            entry.redacted = true;
+        } else {
+            entry.value = reset.value;
+            entry.redacted = false;
+        }
+        Ok(entry)
+    }
+
+    async fn get_raw(&self, key: &str) -> Result<SettingEntry, ConfigError> {
+        let out = self.run(&["config", "get", "--json", "--", key]).await?;
+        let raw: Raw = parse_json(&out)?;
+        let key = raw.key.clone().unwrap_or_else(|| key.to_owned());
+        Ok(raw.into_entry(key))
+    }
+
+    /// Runs `omp <args>` (argv vector, 10 s limit, cwd = profile root so no
+    /// project `.omp/` applies) and returns stdout.
+    async fn run(&self, args: &[&str]) -> Result<Vec<u8>, ConfigError> {
+        let child = Command::new(&self.binary.path)
+            .args(args)
+            .env_clear()
+            .envs(self.env.iter().map(|(k, v)| (k, v)))
+            .current_dir(self.profile.root())
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()?;
+        let out = tokio::time::timeout(TIMEOUT, child.wait_with_output())
+            .await
+            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "omp config timed out"))??;
+        if out.status.success() {
+            Ok(out.stdout)
+        } else {
+            Err(rejection(
+                &String::from_utf8_lossy(&out.stderr),
+                &out.status,
+            ))
+        }
+    }
+}
+
+/// Builds `Rejected` from omp's stderr: the first non-empty line without its
+/// `Error:` prefix, plus the list after `Valid values:` when present.
+fn rejection(stderr: &str, status: &std::process::ExitStatus) -> ConfigError {
+    let line = stderr
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or_default();
+    let message = line
+        .strip_prefix("Error: ")
+        .or_else(|| line.strip_prefix("error: "))
+        .unwrap_or(line);
+    let message = if message.is_empty() {
+        format!("omp config failed ({status})")
+    } else {
+        message.to_owned()
+    };
+    let valid_values = message
+        .split_once("Valid values:")
+        .map(|(_, list)| {
+            list.trim()
+                .trim_end_matches('.')
+                .split(',')
+                .map(|v| v.trim().to_owned())
+                .filter(|v| !v.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    ConfigError::Rejected {
+        message,
+        valid_values,
+    }
+}

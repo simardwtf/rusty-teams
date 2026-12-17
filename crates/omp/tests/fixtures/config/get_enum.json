@@ -1,0 +1,6 @@
+{
+  "key": "tools.approvalMode",
+  "value": "yolo",
+  "type": "enum",
+  "description": "Default approval behavior for tool calls. 'Always ask' auto-approves read-only tools only. 'Ask and remember' also asks before file reads, and can remember a file or folder. 'Write' auto-approves read and workspace-write tools. 'Yolo' auto-approves all tiers; user policy may still prompt or block."
+}

@@ -1,0 +1,6 @@
+{
+  "key": "theme.dark",
+  "value": "titanium",
+  "type": "string",
+  "description": "Theme used when the terminal has a dark background"
+}
