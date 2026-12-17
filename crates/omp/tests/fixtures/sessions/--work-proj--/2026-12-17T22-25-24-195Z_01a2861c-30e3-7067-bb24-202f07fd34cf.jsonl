@@ -1,0 +1,6 @@
+{"type":"title","v":1,"title":"My titled session","source":"user","updatedAt":"2026-12-17T22:25:26.720Z","pad":"                                                                                                                                             "}
+{"type":"session","version":3,"id":"01a2861c-30e3-7067-bb24-202f07fd34cf","timestamp":"2026-12-17T22:25:24.195Z","cwd":"/work/proj"}
+{"type":"custom","customType":"session_activation","id":"3629e601","parentId":null,"timestamp":"2026-12-17T22:25:24.219Z","runtime":{"version":"19.7.1"}}
+{"type":"thinking_level_change","id":"6e696f6c","parentId":"3629e601","timestamp":"2026-12-17T22:25:24.222Z","runtime":{"version":"19.7.1"},"thinkingLevel":"high","configured":"high"}
+{"type":"service_tier_change","id":"b29f4ef9","parentId":"6e696f6c","timestamp":"2026-12-17T22:25:24.222Z","runtime":{"version":"19.7.1"},"serviceTier":null}
+{"type":"title_change","id":"bc6c8a31","parentId":"b29f4ef9","timestamp":"2026-12-17T22:25:26.720Z","runtime":{"version":"19.7.1"},"title":"My titled session","source":"user"}

@@ -2,9 +2,11 @@ pub mod binary;
 pub mod client;
 pub mod event;
 pub mod frame;
+pub mod history;
 pub mod profile;
 
 pub use binary::{BinaryError, MIN_OMP_VERSION, OmpBinary, Version, locate};
 pub use client::{MAX_PROMPT_BYTES, RpcClient, RpcError, SpawnConfig, StreamingBehavior};
 pub use event::{Event, ExitInfo, PromptStatus, UiAnswer, UiRequest};
+pub use history::{SessionSummary, scan_sessions};
 pub use profile::{ProfileDir, SAFE_APPROVAL_MODE};

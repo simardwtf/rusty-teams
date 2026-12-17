@@ -1,0 +1,6 @@
+{"type":"title","v":1,"title":"Été résumé","source":"user","updatedAt":"2026-12-17T22:25:57.390Z","pad":"                                                                                                                                                "}
+{"type":"session","version":3,"id":"01a2861c-a8d3-749c-b701-aefe45882b68","timestamp":"2026-12-17T22:25:54.899Z","cwd":"/work/my proj/été"}
+{"type":"custom","customType":"session_activation","id":"3df94e02","parentId":null,"timestamp":"2026-12-17T22:25:54.920Z","runtime":{"version":"19.7.1"}}
+{"type":"thinking_level_change","id":"a79af618","parentId":"3df94e02","timestamp":"2026-12-17T22:25:54.923Z","runtime":{"version":"19.7.1"},"thinkingLevel":"high","configured":"high"}
+{"type":"service_tier_change","id":"70d8cbfb","parentId":"a79af618","timestamp":"2026-12-17T22:25:54.923Z","runtime":{"version":"19.7.1"},"serviceTier":null}
+{"type":"title_change","id":"3ac081b3","parentId":"70d8cbfb","timestamp":"2026-12-17T22:25:57.390Z","runtime":{"version":"19.7.1"},"title":"Été résumé","source":"user"}
