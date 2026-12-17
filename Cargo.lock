@@ -616,6 +616,7 @@ dependencies = [
  "keyring",
  "log",
  "mcp",
+ "omp",
  "regex",
  "reqwest 0.13.5",
  "serde",
