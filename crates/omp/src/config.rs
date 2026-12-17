@@ -15,12 +15,15 @@ use std::time::Duration;
 use serde::Deserialize;
 use serde::de::{MapAccess, Visitor};
 use serde_json::Value;
+use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
 
 use crate::binary::OmpBinary;
 use crate::profile::ProfileDir;
 
 const TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_STDOUT: usize = 4 << 20;
+const MAX_STDERR: usize = 64 << 10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -62,8 +65,10 @@ impl fmt::Debug for SettingEntry {
 
 #[derive(Clone, PartialEq)]
 pub struct SetOutcome {
-    /// The value omp reports it wrote (it may differ from the input, e.g. trimmed).
-    pub written: Value,
+    /// The value omp reports it wrote (it may differ from the input, e.g.
+    /// trimmed). `None` for a credential, and when that could not be
+    /// determined: a secret is never handed back.
+    pub written: Option<Value>,
     /// The source that still supplies the effective value: an env var name,
     /// or `project`, `overlay`, `runtime`.
     pub overridden_by: Option<String>,
@@ -88,6 +93,9 @@ pub enum ConfigError {
         message: String,
         valid_values: Vec<String>,
     },
+    /// omp printed more than the store reads (stdout 4 MiB, stderr 64 KiB).
+    #[error("omp config output exceeded {0} bytes")]
+    OutputTooLarge(usize),
     #[error("could not run omp: {0}")]
     Spawn(#[from] io::Error),
     /// omp's output was not what `config --json` documents. Holds a position
@@ -225,32 +233,74 @@ impl ConfigStore {
         parse_list(&String::from_utf8_lossy(&out))
     }
 
-    /// One setting. omp's `get` returns credentials unmasked, so a set string
-    /// setting (the only type a credential has) is checked against `list`, which marks configured credentials;
-    /// those come back `redacted` with no value.
+    /// One setting. omp's `get` returns credentials unmasked (of any type,
+    /// e.g. the record `images.urls.credentials`), so an entry with a value
+    /// is checked against `list`, which marks configured credentials; those
+    /// come back `redacted` with no value.
     pub async fn get(&self, key: &str) -> Result<SettingEntry, ConfigError> {
-        let mut entry = self.get_raw(key).await?;
-        if entry.ty == SettingType::String && entry.value.is_some() {
-            let listed = self.list().await?;
-            if listed.iter().any(|e| e.key == key && e.redacted) {
-                entry.value = None;
-                entry.redacted = true;
-            }
+        let entry = self.get_raw(key).await?;
+        self.mask_credential(entry).await
+    }
+
+    async fn mask_credential(&self, mut entry: SettingEntry) -> Result<SettingEntry, ConfigError> {
+        if entry.value.is_some() && self.is_credential(&entry.key).await? {
+            entry.value = None;
+            entry.redacted = true;
         }
         Ok(entry)
+    }
+
+    async fn is_credential(&self, key: &str) -> Result<bool, ConfigError> {
+        Ok(self
+            .list()
+            .await?
+            .iter()
+            .any(|e| e.key == key && e.redacted))
     }
 
     /// Writes `value` (one argv element, after `--`, so quotes, newlines and
     /// leading dashes arrive intact; omp trims it and parses it by the key's type).
     pub async fn set(&self, key: &str, value: &str) -> Result<SetOutcome, ConfigError> {
-        let out = self
+        // argv cannot carry NUL; say so without printing the value.
+        if key.contains('\0') || value.contains('\0') {
+            return Err(ConfigError::Rejected {
+                message: "value contains NUL".into(),
+                valid_values: Vec::new(),
+            });
+        }
+        match self
             .run(&["config", "set", "--json", "--", key, value])
-            .await?;
-        let out: SetOut = parse_json(&out)?;
-        Ok(SetOutcome {
-            written: out.value.unwrap_or(Value::Null),
-            overridden_by: out.overridden_by.or(out.fallback_env),
-        })
+            .await
+        {
+            Ok(out) => {
+                let out: SetOut = parse_json(&out)?;
+                // Unknown credential status (list failed) counts as credential.
+                let secret = self.is_credential(key).await.unwrap_or(true);
+                Ok(SetOutcome {
+                    written: if secret { None } else { out.value },
+                    overridden_by: out.overridden_by.or(out.fallback_env),
+                })
+            }
+            Err(ConfigError::Rejected {
+                message,
+                valid_values,
+            }) => {
+                // omp echoes what it was given; that must not be a typed secret.
+                // (Only a key already configured is known to be one.)
+                if value.is_empty() || !self.is_credential(key).await.unwrap_or(true) {
+                    return Err(ConfigError::Rejected {
+                        message,
+                        valid_values,
+                    });
+                }
+                let scrub = |t: &str| t.replace(value, "<value>").replace(value.trim(), "<value>");
+                Err(ConfigError::Rejected {
+                    message: scrub(&message),
+                    valid_values: valid_values.iter().map(|v| scrub(v)).collect(),
+                })
+            }
+            Err(e) => Err(e),
+        }
     }
 
     /// Removes the key from the profile's `config.yml`; returns what applies now.
@@ -265,6 +315,7 @@ impl ConfigStore {
         } else {
             entry.value = reset.value;
             entry.redacted = false;
+            entry = self.mask_credential(entry).await?;
         }
         Ok(entry)
     }
@@ -279,7 +330,7 @@ impl ConfigStore {
     /// Runs `omp <args>` (argv vector, 10 s limit, cwd = profile root so no
     /// project `.omp/` applies) and returns stdout.
     async fn run(&self, args: &[&str]) -> Result<Vec<u8>, ConfigError> {
-        let child = Command::new(&self.binary.path)
+        let mut child = Command::new(&self.binary.path)
             .args(args)
             .env_clear()
             .envs(self.env.iter().map(|(k, v)| (k, v)))
@@ -289,18 +340,37 @@ impl ConfigStore {
             .stderr(Stdio::piped())
             .kill_on_drop(true)
             .spawn()?;
-        let out = tokio::time::timeout(TIMEOUT, child.wait_with_output())
+        let mut stdout = child.stdout.take().expect("piped");
+        let mut stderr = child.stderr.take().expect("piped");
+        let work = async {
+            let (out, err) = tokio::join!(
+                read_capped(&mut stdout, MAX_STDOUT),
+                read_capped(&mut stderr, MAX_STDERR)
+            );
+            let (out, err) = (out?, err?);
+            let status = child.wait().await?;
+            Ok::<_, ConfigError>((status, out, err))
+        };
+        // Dropping `work` on timeout or overflow kills the child.
+        let (status, out, err) = tokio::time::timeout(TIMEOUT, work)
             .await
             .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "omp config timed out"))??;
-        if out.status.success() {
-            Ok(out.stdout)
+        if status.success() {
+            Ok(out)
         } else {
-            Err(rejection(
-                &String::from_utf8_lossy(&out.stderr),
-                &out.status,
-            ))
+            Err(rejection(&String::from_utf8_lossy(&err), &status))
         }
     }
+}
+
+/// Reads to EOF, failing as soon as more than `max` bytes arrive.
+async fn read_capped(r: &mut (impl AsyncRead + Unpin), max: usize) -> Result<Vec<u8>, ConfigError> {
+    let mut buf = Vec::new();
+    r.take(max as u64 + 1).read_to_end(&mut buf).await?;
+    if buf.len() > max {
+        return Err(ConfigError::OutputTooLarge(max));
+    }
+    Ok(buf)
 }
 
 /// Builds `Rejected` from omp's stderr: the first non-empty line without its

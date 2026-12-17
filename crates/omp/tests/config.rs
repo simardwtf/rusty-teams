@@ -98,6 +98,23 @@ fn cat(name: &str) -> String {
     format!("cat '{}'", fixture(name).display())
 }
 
+/// `set` answers with `set_body`; `list` with the named fixture.
+fn route_set(set_body: &str, list_fixture: &str) -> String {
+    format!(
+        "case \"$2\" in set) {set_body} ;; list) {} ;; esac",
+        cat(list_fixture)
+    )
+}
+
+/// `get` answers with the fixture, `list` with list.json.
+fn route_get(get_fixture: &str) -> String {
+    format!(
+        "case \"$2\" in get) {} ;; list) {} ;; esac",
+        cat(get_fixture),
+        cat("list.json")
+    )
+}
+
 fn fail_with(name: &str) -> String {
     format!("cat '{}' >&2; exit 1", fixture(name).display())
 }
@@ -203,13 +220,36 @@ async fn get_of_a_configured_credential_is_masked() {
 }
 
 #[tokio::test]
-async fn get_of_a_plain_value_takes_one_call() {
-    let stub = Stub::new(&cat("get_enum.json"));
+async fn record_typed_credential_is_masked_by_get_and_reset() {
+    let body = format!(
+        "case \"$2\" in get) {} ;; list) {} ;; reset) {} ;; esac",
+        cat("get_record_cred.json"),
+        cat("list_with_record_credential.json"),
+        // As omp prints it when a value remains after the reset.
+        "printf '{\"key\":\"images.urls.credentials\",\"value\":{\"x\":\"hunter2\"}}'"
+    );
+    let stub = Stub::new(&body);
+    let e = stub.store().get("images.urls.credentials").await.unwrap();
+    assert_eq!(e.ty, SettingType::Record);
+    assert!(e.redacted && e.value.is_none());
+    assert!(!format!("{e:?} {e:#?}").contains("hunter2"));
+    let e = stub.store().reset("images.urls.credentials").await.unwrap();
+    assert!(e.redacted && e.value.is_none());
+    assert!(!format!("{e:?}").contains("hunter2"));
+    // omp's own reset output for it (real recording).
+    let parsed: serde_json::Value =
+        serde_json::from_str(&fixture_text("reset_record_cred.out")).unwrap();
+    assert_eq!(parsed["redacted"], true);
+}
+
+#[tokio::test]
+async fn get_of_a_plain_value_checks_list_for_credentials() {
+    let stub = Stub::new(&route_get("get_enum.json"));
     let e = stub.store().get("tools.approvalMode").await.unwrap();
     assert_eq!(e.ty, SettingType::Enum);
     assert_eq!(e.value, Some(serde_json::json!("yolo")));
     assert!(e.description.starts_with("Default approval behavior"));
-    assert_eq!(stub.calls().len(), 1);
+    assert_eq!(stub.calls().len(), 2);
 }
 
 #[tokio::test]
@@ -229,7 +269,7 @@ async fn get_unknown_key_is_rejected() {
 
 #[tokio::test]
 async fn set_rejection_carries_valid_values() {
-    let stub = Stub::new(&fail_with("set_enum.err"));
+    let stub = Stub::new(&route_set(&fail_with("set_enum.err"), "list.json"));
     match stub.store().set("tools.approvalMode", "bogus").await {
         Err(ConfigError::Rejected {
             message,
@@ -243,7 +283,7 @@ async fn set_rejection_carries_valid_values() {
         }
         other => panic!("{other:?}"),
     }
-    let stub = Stub::new(&fail_with("set_type.err"));
+    let stub = Stub::new(&route_set(&fail_with("set_type.err"), "list.json"));
     match stub.store().set("compaction.enabled", "maybe").await {
         Err(ConfigError::Rejected {
             message,
@@ -258,47 +298,131 @@ async fn set_rejection_carries_valid_values() {
 
 #[tokio::test]
 async fn set_reports_the_written_value() {
-    let stub = Stub::new(&cat("set_ok.out"));
+    let stub = Stub::new(&route_set(&cat("set_ok.out"), "list.json"));
     let out = stub
         .store()
         .set("tools.approvalMode", "write")
         .await
         .unwrap();
-    assert_eq!(out.written, serde_json::json!("write"));
+    assert_eq!(out.written, Some(serde_json::json!("write")));
     assert_eq!(out.overridden_by, None);
 }
 
 #[tokio::test]
 async fn set_reports_override_source() {
-    let stub = Stub::new(&cat("set_project_override.out"));
+    let stub = Stub::new(&route_set(&cat("set_project_override.out"), "list.json"));
     let out = stub.store().set("edit.mode", "patch").await.unwrap();
-    assert_eq!(out.written, serde_json::json!("patch"));
+    assert_eq!(out.written, Some(serde_json::json!("patch")));
     assert_eq!(out.overridden_by.as_deref(), Some("project"));
 
-    let stub = Stub::new(&cat("set_env_override.out"));
+    let stub = Stub::new(&route_set(&cat("set_env_override.out"), "list.json"));
     let out = stub.store().set("edit.mode", "patch").await.unwrap();
     assert_eq!(out.overridden_by.as_deref(), Some("PI_EDIT_VARIANT"));
 
     // `fallbackEnv` (a fallback variable used while the saved value is blank)
     // is reported the same way.
-    let stub = Stub::new(
-        "printf '{\"key\":\"searxng.token\",\"value\":\"\",\"fallbackEnv\":\"SEARXNG_TOKEN\"}'",
-    );
-    let out = stub.store().set("searxng.token", "").await.unwrap();
-    assert_eq!(out.overridden_by.as_deref(), Some("SEARXNG_TOKEN"));
+    let stub = Stub::new(&route_set(
+        "printf '{\"key\":\"searxng.endpoint\",\"value\":\"\",\"fallbackEnv\":\"SEARXNG_ENDPOINT\"}'",
+        "list.json",
+    ));
+    let out = stub.store().set("searxng.endpoint", "").await.unwrap();
+    assert_eq!(out.overridden_by.as_deref(), Some("SEARXNG_ENDPOINT"));
 }
 
 #[tokio::test]
-async fn set_outcome_debug_hides_the_written_value() {
-    let stub = Stub::new("printf '{\"key\":\"searxng.token\",\"value\":\"hunter2\"}'");
+async fn set_of_a_credential_does_not_hand_the_value_back() {
+    let stub = Stub::new(&route_set(
+        "printf '{\"key\":\"searxng.token\",\"value\":\"hunter2\"}'",
+        "list_with_credential.json",
+    ));
     let out = stub.store().set("searxng.token", "hunter2").await.unwrap();
-    assert_eq!(out.written, serde_json::json!("hunter2"));
+    assert_eq!(out.written, None);
     assert!(!format!("{out:?}").contains("hunter2"));
+    // A plain key's value is returned, and Debug still hides it.
+    let stub = Stub::new(&route_set(&cat("set_ok.out"), "list_with_credential.json"));
+    let out = stub
+        .store()
+        .set("tools.approvalMode", "write")
+        .await
+        .unwrap();
+    assert_eq!(out.written, Some(serde_json::json!("write")));
+    assert!(!format!("{out:?}").contains("write"));
+}
+
+#[tokio::test]
+async fn rejection_of_a_credential_does_not_echo_the_typed_value() {
+    let stub = Stub::new(&route_set(
+        "echo 'Error: Invalid value: hunter2' >&2; exit 1",
+        "list_with_credential.json",
+    ));
+    let err = stub
+        .store()
+        .set("searxng.token", "hunter2")
+        .await
+        .unwrap_err();
+    assert!(!format!("{err} {err:?}").contains("hunter2"));
+    assert!(err.to_string().contains("<value>"));
+    // omp trims before echoing.
+    let err = stub
+        .store()
+        .set("searxng.token", "  hunter2 ")
+        .await
+        .unwrap_err();
+    assert!(!format!("{err} {err:?}").contains("hunter2"));
+    // Record-typed credential, real error text.
+    let stub = Stub::new(&route_set(
+        &fail_with("set_record_cred_bad.err"),
+        "list_with_record_credential.json",
+    ));
+    let err = stub
+        .store()
+        .set("images.urls.credentials", "bad hunter2")
+        .await
+        .unwrap_err();
+    assert!(!format!("{err} {err:?}").contains("hunter2"));
+    // If `list` itself fails, the value is scrubbed too.
+    let stub = Stub::new(
+        "case \"$2\" in set) echo 'Error: Invalid value: hunter2' >&2; exit 1 ;; *) exit 1 ;; esac",
+    );
+    let err = stub
+        .store()
+        .set("searxng.token", "hunter2")
+        .await
+        .unwrap_err();
+    assert!(!format!("{err} {err:?}").contains("hunter2"));
+}
+
+#[tokio::test]
+async fn nul_in_key_or_value_is_rejected_without_spawning() {
+    let stub = Stub::new("true");
+    for (k, v) in [("a.b", "x\0hunter2"), ("a\0b", "v")] {
+        match stub.store().set(k, v).await {
+            Err(ConfigError::Rejected { message, .. }) => {
+                assert_eq!(message, "value contains NUL")
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    assert!(!stub.dir.path().join("argv").exists());
+}
+
+#[tokio::test]
+async fn oversized_output_is_a_typed_error() {
+    let stub = Stub::new("head -c 5000000 /dev/zero");
+    assert!(matches!(
+        stub.store().list().await,
+        Err(ConfigError::OutputTooLarge(n)) if n == 4 << 20
+    ));
+    let stub = Stub::new("head -c 100000 /dev/zero >&2; exit 1");
+    assert!(matches!(
+        stub.store().list().await,
+        Err(ConfigError::OutputTooLarge(n)) if n == 64 << 10
+    ));
 }
 
 #[tokio::test]
 async fn commands_run_with_profile_env() {
-    let stub = Stub::new(&cat("get_enum.json"));
+    let stub = Stub::new(&route_get("get_enum.json"));
     stub.store().get("tools.approvalMode").await.unwrap();
     let env = std::fs::read_to_string(stub.dir.path().join("env")).unwrap();
     let agent = stub.profile.agent_dir();
@@ -314,7 +438,7 @@ async fn commands_run_with_profile_env() {
 
 #[tokio::test]
 async fn with_env_replaces_the_parent_environment() {
-    let stub = Stub::new(&cat("get_enum.json"));
+    let stub = Stub::new(&route_get("get_enum.json"));
     let store = ConfigStore::with_env(
         OmpBinary {
             path: stub.bin.clone(),
@@ -339,19 +463,12 @@ async fn with_env_replaces_the_parent_environment() {
 
 #[tokio::test]
 async fn value_with_quotes_and_newline_is_passed_as_one_argument() {
-    let stub = Stub::new(&cat("set_ok.out"));
+    let stub = Stub::new(&route_set(&cat("set_ok.out"), "list.json"));
     let value = "-x \"q\" 'r' $(touch pwned); `id`\nline2 --json  ";
     stub.store().set("searxng.endpoint", value).await.unwrap();
     assert_eq!(
-        stub.calls(),
-        vec![vec![
-            "config",
-            "set",
-            "--json",
-            "--",
-            "searxng.endpoint",
-            value
-        ]]
+        stub.calls()[0],
+        ["config", "set", "--json", "--", "searxng.endpoint", value]
     );
     assert!(!stub.dir.path().join("pwned").exists());
 }
@@ -359,9 +476,10 @@ async fn value_with_quotes_and_newline_is_passed_as_one_argument() {
 #[tokio::test]
 async fn reset_returns_the_effective_entry() {
     let body = format!(
-        "case \"$2\" in reset) {} ;; get) {} ;; esac",
+        "case \"$2\" in reset) {} ;; get) {} ;; list) {} ;; esac",
         cat("reset.out"),
-        cat("get_enum.json")
+        cat("get_enum.json"),
+        cat("list.json")
     );
     let stub = Stub::new(&body);
     let e = stub.store().reset("tools.approvalMode").await.unwrap();
@@ -373,6 +491,7 @@ async fn reset_returns_the_effective_entry() {
         vec![
             vec!["config", "reset", "--json", "--", "tools.approvalMode"],
             vec!["config", "get", "--json", "--", "tools.approvalMode"],
+            vec!["config", "list", "--json"],
         ]
     );
 }
@@ -485,7 +604,7 @@ async fn real_omp_round_trip() {
     ));
 
     let out = store.set("tools.approvalMode", "write").await.unwrap();
-    assert_eq!(out.written, serde_json::json!("write"));
+    assert_eq!(out.written, Some(serde_json::json!("write")));
     assert_eq!(out.overridden_by, None);
     assert_eq!(
         store.get("tools.approvalMode").await.unwrap().value,
@@ -499,6 +618,29 @@ async fn real_omp_round_trip() {
         store.get("searxng.endpoint").await.unwrap().value,
         Some(serde_json::json!(nasty))
     );
+
+    // An empty string is a valid string value and reads back as such.
+    let out = store.set("searxng.endpoint", "").await.unwrap();
+    assert_eq!(out.written, Some(serde_json::json!("")));
+    assert_eq!(
+        store.get("searxng.endpoint").await.unwrap().value,
+        Some(serde_json::json!(""))
+    );
+
+    // A record-typed credential is masked by get and reset, and a rejected
+    // value is not echoed.
+    store
+        .set("images.urls.credentials", "{\"x\":\"hunter2\"}")
+        .await
+        .unwrap();
+    let rec = store.get("images.urls.credentials").await.unwrap();
+    assert!(rec.redacted && rec.value.is_none());
+    match store.set("images.urls.credentials", "bad hunter2").await {
+        Err(e) => assert!(!format!("{e} {e:?}").contains("hunter2")),
+        Ok(_) => panic!("accepted"),
+    }
+    let rec = store.reset("images.urls.credentials").await.unwrap();
+    assert!(rec.value.is_none());
 
     // A credential is masked in list and get.
     store.set("searxng.token", "hunter2").await.unwrap();
