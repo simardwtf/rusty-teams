@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** A panel in the Rusty Teams client that is a complete, independent omp: own profile, own provider logins, every setting editable, sessions listed live and from history.
+**Goal:** A panel in the Rusty Teams client that is a complete, independent omp: own profile, own provider logins, every setting editable, sessions listed live and from history. Two ways to use omp, the user's choice: a lightweight omp agent in the existing Agents section (Task 4A, one-shot `omp -p` jobs on the user's installed omp) and the full independent workspace (all other tasks).
 
 **Architecture:** New crate `crates/omp` (tokio, no GPUI) owns an isolated omp profile and one `omp --mode rpc-ui` child per open session, driven over omp's JSONL protocol. A GPUI-free view model in `crates/app-state/src/omp/` turns events into transcript rows; the UI lives in `crates/app/src/omp/`. Settings go through the `omp config` CLI, credentials through `omp login` on stdin.
 
@@ -23,6 +23,7 @@
 - No real Teams account data, real paths or keys in code, fixtures, logs or screenshots; use `--demo`.
 - v1 verified on Linux; macOS best-effort; Windows code must compile and is not claimed working until built and run on Windows.
 - Minimum omp version constant `MIN_OMP_VERSION = "19.7.1"`.
+- Task 4A runs the user's normal omp (their own profile and approvals); the isolated profile and `PI_CODING_AGENT_DIR` rules apply only to the workspace panel. Delegated runs never use omp's `yolo` default: the omp preset pins an explicit non-yolo `--approval-mode`.
 
 ## Review Focus
 
@@ -125,6 +126,30 @@ This task changes the machine (packages) and creates the owner's fork. Confirm w
 - [ ] **Step 3: Implement.** Reader task: line-read stdout → `FrameDecoder` → route (response → pending map; others → bounded `mpsc` with delta coalescing on overflow). Writer task owns stdin. stderr task keeps the last 20 lines. `kill_on_drop(true)`, `CREATE_NO_WINDOW` on Windows. Pending map is a `Mutex<HashMap<String, oneshot::Sender<_>>>`; drained with `Exited` when stdout closes.
 - [ ] **Step 4: Run** → PASS (also run it 20× in a loop: `for i in $(seq 20); do cargo test -p omp --features fake-omp client || break; done`; expected: no failure).
 - [ ] **Step 5: Commit** `feat(omp): rpc client over a child omp`.
+
+### Task 4A: omp as an agent in the existing Agents section
+
+**Review:** per-task — security (prompt-injected Teams text reaches an agent with tools; approval mode)
+
+**Domain skills:** engineer.
+
+**Files:**
+- Modify: `crates/agents/src/profile.rs` (add `OutputFormat::OmpJson`, `AgentProfile::omp_host()`), `crates/agents/src/catalog.rs` (`scan_clis` template for `omp`), `crates/agents/src/action.rs` (`extra_args_for`: omp gets its own flags; `rejects_claude_flags` must list `omp`), `crates/agents/src/parse/mod.rs` (route `OmpJson`), `crates/agents/src/lib.rs` (re-exports if needed). `AgentSettings::default()` is NOT changed: omp is offered by detection, so existing installs and tests are unchanged.
+- Create: `crates/agents/src/parse/omp.rs`, `crates/agents/tests/fixtures/omp-json.jsonl`
+- Modify (UI, registration only): `crates/app/src/agents/settings_forms.rs` (the output-format dropdown near line 149 gains "omp JSON"), `crates/app-base/locales/en.yml`, `crates/app-base/locales/de.yml`
+- Test: `crates/agents/tests/parsers.rs`; unit tests in `action.rs` and `catalog.rs`
+
+**Interfaces:**
+- Consumes: existing `OutputParser`, `RunEvent` (`Step`, `Text`, `Final`, `SessionId`, `Failed`, `ApiRetry`), `AgentAction::extra_args_for`, `scan_clis`.
+- Produces: `OutputFormat::OmpJson`; `AgentProfile::omp_host() -> AgentProfile` (id `"omp"`, name `"omp"`, command like `omp -p --mode json --session-id {session_id} {prompt}`; verify exact flags and the resume flag against `omp --help` and `omp://cli-reference.md`; `open_session_command` stays empty when no portable terminal launcher exists, as for Codex/Cursor); `parse::omp::parse_line(line: &str) -> Vec<RunEvent>`; `mcp_config_flag` set to omp's way of adding an MCP server for one run if one exists (Step 1), otherwise empty, and the report says the Teams MCP tools are then unavailable to omp runs.
+
+- [ ] **Step 1: Record the real shapes.** With a throwaway `PI_CODING_AGENT_DIR=$(mktemp -d)` (never `~/.omp`) run `omp -p --mode json --session-id <uuid> "reply with the word ok"` against whatever model the isolated profile resolves (a local engine at 127.0.0.1:8080 was observed; if nothing answers, a stub OpenAI-compatible server returning one text message is enough). Save the JSONL as `tests/fixtures/omp-json.jsonl` with real paths and ids replaced by placeholders. Also record one run with a tool call (a `read` of a scratch file) and one failure (bad model or credential). Read `omp -p --help`, `omp --help` and the CLI reference for: the flag that pins the approval mode (`--approval-mode`), the resume flag, and how to pass an MCP server config for one run. Write what you found in the report.
+- [ ] **Step 2: Failing tests.** `parsers.rs`: `omp_fixture` (session id, step labels for tool calls, final text, in order), `omp_failure_becomes_failed` (terminal error or aborted event → `RunEvent::Failed` with the provider message), `omp_streaming_deltas_do_not_duplicate_the_final_text` (incremental `message_update` events must not each become `Text`; only completed messages count), `omp_unknown_and_garbage_lines_are_ignored`. `action.rs`: `omp_gets_its_own_default_flags` (answer-this → read-only-plus-MCP approval mode, build-this → workspace-write mode; never `yolo`, never Claude flags), `omp_is_in_rejects_claude_flags`. `catalog.rs`: `omp_template_is_scanned` (a fake `omp` file on a temp PATH yields a `CliHit` with `profile.id == "omp"`).
+- [ ] **Step 3: Run** `cargo test -p agents` → FAIL (variants and functions missing).
+- [ ] **Step 4: Implement.** Approval: the Teams text in the prompt is untrusted (see `UNTRUSTED_OPEN` in `action.rs`) and omp's default mode is `yolo`, so the omp preset **must** pass an explicit approval mode: Answer = the mode that auto-approves read-only plus MCP tools but fails closed on bash (print mode has no UI, so approval-requiring tools fail closed); Build = the workspace-write mode. Choose the enum members from `omp config set tools.approvalMode bogus` in a throwaway profile and from `omp://approval-mode.md`; MCP tools are declared at the `write` tier. Working dirs stay `ANSWER_WORKING_DIR` / `BUILD_WORKING_DIR` (never `~`).
+- [ ] **Step 5: UI.** Add the dropdown entry and the en/de strings; no other UI change (an omp agent then appears in Settings > Agents like the others). Run `cargo test -p agents`, `cargo build -p app`, `cargo run -p app -- --demo` plus `scripts/headless-shot.sh "$(mktemp --suffix=.png)"` showing the agent settings with the new format; note the screenshot path.
+- [ ] **Step 6: Real check.** With the owner's omp in a scratch directory and no Teams data: run the preset command by hand once (answer-style) and confirm `parse_line` over its real output yields a `Final`; confirm that a bash tool call is refused under the Answer flags. Report what ran.
+- [ ] **Step 7: Commit** `feat(agents): omp as a command agent`.
 
 ### Task 5: History index
 
@@ -281,6 +306,8 @@ All tests here are skipped unless `OMP_BIN` is set.
 **Review:** per-task — security (untrusted chat text into an agent with shell tools)
 
 **Domain skills:** engineer.
+
+Read `crates/agents/src/action.rs` and `crates/mcp/src/policy.rs` first. The existing Agents section already treats Teams text as untrusted data (`<teams_content>` wrapper, fixed scratch working dirs, per-chat access policy, review before send). The bridge reuses that policy and wording unchanged, adds no second policy, and the ADR states how the workspace approval lock relates to Task 4A's pinned approval modes.
 
 **Files:**
 - Create: `crates/omp/src/bridge.rs`, `crates/app/src/omp/bridge_settings.rs`

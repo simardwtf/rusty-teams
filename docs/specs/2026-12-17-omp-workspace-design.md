@@ -23,6 +23,7 @@ Why a client rather than a terminal: the user already lives in Teams for work ch
 4. Provider/login UI: OAuth logins, API keys, custom OpenAI-compatible endpoints, model picker, thinking level, model roles.
 5. Settings UI covering **all** keys omp reports (708 in omp 19.7.1), with curated pages for the common ones.
 6. Optional Teams tools: hand the embedded omp the app's existing MCP server, under the existing policy (review before send, per-chat access).
+7. **Lightweight option (added 2026-12-17 at the owner's request):** omp is also available as an agent in the existing Agents section: select a Teams message, run "Answer this" or "Build this" with the user's installed omp via `omp -p --mode json`, with the existing run chips, toasts and proposals. The user chooses per use between this and the full workspace panel. This path uses the user's normal omp profile and pins a non-yolo approval mode.
 
 ## 3. Non-goals
 
@@ -160,6 +161,7 @@ Fork `danieldaeschle/rusty-teams` to the owner's account (`gh repo fork --clone=
 
 Phases, each ending in something runnable and committed:
 
+0. **Agents section (Task 4A).** `OutputFormat::OmpJson`, an `omp_host` profile, detection in `scan_clis`, output parser and settings-form entry. Runs in parallel with phase 1 (different crates).
 1. **Host and transcript.** `crates/omp` (profile, binary discovery and version check, `RpcClient` with v2 chunking, `OmpHost`, `HistoryIndex`); panel with session list, new/open, transcript, composer, abort/steer, approval cards, safe-mode profile creation. `--demo` data.
 2. **Providers and models.** `Login` (OAuth + stdin API key), custom provider form, model picker and thinking level, roles.
 3. **Settings UI.** Schema-driven generic page, curated pages, per-key layer info, reset.
@@ -193,6 +195,7 @@ Phases, each ending in something runnable and committed:
 13. Bridge approval lock and restore as in section 7.5.
 14. Generic settings page shows all keys with restart hint; `tui.*` collapsed.
 15. If the isolation test fails, escalate to the owner.
+16. Task 4A lives in upstream `crates/agents` and a few registration lines in `crates/app`; this is the only place the plan edits existing agent code, and it is additive (omp is detected, not added to the defaults).
 
 ## 11. Left to the builder
 
