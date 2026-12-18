@@ -31,6 +31,7 @@ use state::omp::{
     ConfigWrite, DISABLED_KEY, ListState, ProviderRow, ProvidersModel, ROLES_KEY, RoleAssignments,
     providers_without_answer,
 };
+use state::omp_provider_keys::{self, KeyringUnavailable};
 
 use super::model_picker::{OmpModelPicker, PickerEvent};
 use super::setting_widgets::{self as widgets, Act};
@@ -88,7 +89,9 @@ struct Form {
     base_url: Entity<InputState>,
     models: Entity<InputState>,
     key_env: Entity<InputState>,
+    key: Entity<InputState>,
     api: &'static str,
+    notice: Option<Notice>,
 }
 
 pub struct OmpProvidersPage {
@@ -153,7 +156,13 @@ impl OmpProvidersPage {
             base_url: line(window, cx, "omp.providers.custom_url_placeholder"),
             models: line(window, cx, "omp.providers.custom_models_placeholder"),
             key_env: line(window, cx, "omp.providers.custom_key_env_placeholder"),
+            key: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .masked(true)
+                    .placeholder(tr("omp.providers.key_placeholder"))
+            }),
             api: models::API_TYPES[0],
+            notice: None,
         };
         let subscriptions = vec![
             cx.observe(&workspace, |this, _, cx| {
@@ -688,9 +697,17 @@ impl OmpProvidersPage {
 
     // ---- custom provider ----
 
-    fn save_custom(&mut self, cx: &mut Context<Self>) {
+    fn say_custom(&mut self, notice: Notice, cx: &mut Context<Self>) {
+        self.form.notice = Some(notice);
+        cx.notify();
+    }
+
+    fn save_custom(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy || self.loading {
+            return;
+        }
         let text = |input: &Entity<InputState>| input.read(cx).value().trim().to_owned();
-        let provider = CustomProvider {
+        let mut provider = CustomProvider {
             name: text(&self.form.name),
             base_url: text(&self.form.base_url),
             api: self.form.api.to_owned(),
@@ -703,24 +720,64 @@ impl OmpProvidersPage {
             key_env: Some(text(&self.form.key_env)).filter(|env| !env.is_empty()),
         };
         if self.demo(cx) {
-            self.say(Notice::Done(tr("omp.providers.custom_saved")), cx);
+            self.form
+                .key
+                .update(cx, |input, cx| input.set_value("", window, cx));
+            self.say_custom(Notice::Done(tr("omp.providers.custom_saved")), cx);
             return;
         }
         let Some(profile) = self.profile(cx) else {
-            self.say(Notice::Failed(tr("omp.error.not_ready")), cx);
+            self.say_custom(Notice::Failed(tr("omp.error.not_ready")), cx);
             return;
         };
-        let done =
-            runtime::spawn(async move { models::write_custom_provider(&profile, &provider) });
+        let raw_key = self.form.key.read(cx).value();
+        let key = (!raw_key.is_empty()).then(|| SecretString::new(raw_key.to_string()));
+        if key.is_some() && provider.key_env.is_none() {
+            let name = format!("RUSTY_TEAMS_OMP_KEY_{}", uuid::Uuid::new_v4().simple())
+                .to_ascii_uppercase();
+            self.form
+                .key_env
+                .update(cx, |input, cx| input.set_value(name.clone(), window, cx));
+            provider.key_env = Some(name);
+        }
+        self.form
+            .key
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.form.notice = None;
+        self.busy = true;
+        cx.notify();
+        let done = runtime::spawn(async move {
+            tokio::task::spawn_blocking(move || omp_provider_keys::save(&profile, &provider, key))
+                .await
+        });
         cx.spawn(async move |this, cx| {
-            let done = done.await;
-            this.update(cx, |this, cx| match done {
-                Ok(Ok(())) => {
-                    this.say(Notice::Done(tr("omp.providers.custom_saved")), cx);
-                    this.refresh(cx);
+            let done = done.await.ok().and_then(Result::ok);
+            this.update(cx, |this, cx| {
+                this.busy = false;
+                match done {
+                    Some(Ok(())) => {
+                        this.say_custom(Notice::Done(tr("omp.providers.custom_saved")), cx);
+                        let (backend, store) = {
+                            let workspace = this.workspace.read(cx);
+                            (workspace.backend(), workspace.config_store())
+                        };
+                        if let (Some(backend), Some(store)) = (backend, store) {
+                            this.reload(backend.without_live_client(), store, cx);
+                        }
+                    }
+                    Some(Err(error))
+                        if error
+                            .get_ref()
+                            .is_some_and(|source| source.is::<KeyringUnavailable>()) =>
+                    {
+                        this.say_custom(
+                            Notice::Failed(tr("omp.providers.custom_keyring_unavailable")),
+                            cx,
+                        );
+                    }
+                    Some(Err(error)) => this.say_custom(Notice::Failed(error.to_string()), cx),
+                    None => this.say_custom(Notice::Failed(tr("omp.error.not_ready")), cx),
                 }
-                Ok(Err(error)) => this.say(Notice::Failed(error.to_string()), cx),
-                Err(_) => this.say(Notice::Failed(tr("omp.error.not_ready")), cx),
             })
             .ok();
         })
@@ -1016,7 +1073,7 @@ impl OmpProvidersPage {
                 })
             }),
         );
-        let save = self.act(cx, |this, _, cx| this.save_custom(cx));
+        let save = self.act(cx, |this, window, cx| this.save_custom(window, cx));
         Self::card()
             .child(field(&tr("omp.providers.custom_name"), &self.form.name, cx))
             .child(field(
@@ -1044,15 +1101,21 @@ impl OmpProvidersPage {
                 &self.form.key_env,
                 cx,
             ))
+            .child(field(&tr("omp.providers.custom_key"), &self.form.key, cx))
             .child(widgets::note(
                 tr("omp.providers.custom_key_hint"),
                 theme::text_faint(),
             ))
+            .children(self.form.notice.as_ref().map(|notice| match notice {
+                Notice::Done(text) => widgets::note(text.clone(), theme::accent_text()),
+                Notice::Failed(text) => widgets::note(text.clone(), theme::red_soft()),
+            }))
             .child(
                 Button::new("omp-custom-save")
                     .small()
                     .primary()
                     .label(tr("omp.providers.custom_save"))
+                    .disabled(self.busy || self.loading)
                     .on_click(move |_, window, cx| save(window, cx)),
             )
     }

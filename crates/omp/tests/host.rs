@@ -244,6 +244,37 @@ mod host {
     }
 
     #[tokio::test]
+    async fn custom_provider_key_reaches_only_the_session_child() {
+        let fake = Fake::new();
+        fake.script(handshake());
+        fake.put(
+            "../models.yml",
+            "providers:\n  lab:\n    apiKey: SOME_NAME\n",
+        );
+        let host = fake
+            .host(defaults())
+            .with_env(Vec::new())
+            .with_provider_keys(|_, provider| {
+                (provider == "lab").then(|| "synthetic-provider-key".into())
+            });
+        within(host.start_session(fake.cwd(), None)).await.unwrap();
+        let spawns = fake.spawns();
+        assert!(
+            spawns[0]["env"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("SOME_NAME"))
+        );
+        assert!(
+            !spawns[0]["argv"]
+                .to_string()
+                .contains("synthetic-provider-key")
+        );
+        assert!(!cli_env(&fake).iter().any(|name| name == "SOME_NAME"));
+        host.shutdown(false).await;
+    }
+
+    #[tokio::test]
     async fn a_host_over_an_explicit_environment_starts_every_child_and_cli_call_in_it() {
         let fake = Fake::new();
         fake.script(handshake());

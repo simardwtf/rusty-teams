@@ -201,6 +201,85 @@ fn write_custom_provider_preserves_existing_entries() {
 }
 
 #[test]
+fn custom_provider_key_is_saved_outside_yaml_and_only_supplies_the_missing_child_variable() {
+    use std::collections::HashMap;
+    use std::ffi::OsString;
+
+    let root = tempfile::tempdir().unwrap();
+    let profile = ProfileDir::new(root.path().join("work"));
+    let other = ProfileDir::new(root.path().join("personal"));
+    let mut p = provider("lab");
+    p.key_env = Some("SOME_NAME".into());
+    let secret = "synthetic-provider-key";
+    let mut stored = HashMap::new();
+    models::write_custom_provider_with_key(&profile, &p, secret, |key| {
+        stored.insert(
+            (profile.root().to_path_buf(), p.name.clone()),
+            key.to_owned(),
+        );
+        Ok(())
+    })
+    .unwrap();
+    let yaml = read(&profile);
+    assert!(yaml.contains("apiKey: SOME_NAME"));
+    assert!(!yaml.contains(secret));
+    models::write_custom_provider(&other, &p).unwrap();
+
+    let env_for = |profile: &ProfileDir| {
+        models::child_env_with_provider_keys(profile, std::iter::empty(), |name| {
+            stored
+                .get(&(profile.root().to_path_buf(), name.to_owned()))
+                .cloned()
+        })
+    };
+    assert!(env_for(&profile).contains(&("SOME_NAME".into(), secret.into())));
+    assert!(!env_for(&other).iter().any(|(name, _)| name == "SOME_NAME"));
+
+    let parent = [(OsString::from("SOME_NAME"), OsString::from("user-key"))];
+    let env = models::child_env_with_provider_keys(&profile, parent.clone().into_iter(), |_| {
+        panic!("a user-set key must not read the key store")
+    });
+    assert_eq!(
+        env.iter()
+            .filter(|(name, _)| name == "SOME_NAME")
+            .collect::<Vec<_>>(),
+        [&parent[0]]
+    );
+}
+
+#[test]
+fn custom_provider_key_cannot_restore_filtered_environment_variables() {
+    let root = tempfile::tempdir().unwrap();
+    let profile = ProfileDir::new(root.path());
+    for name in ["TEAMS_PROFILE_KEY", "OMP_PROFILE", "OMP_AUTH_BROKER_URL"] {
+        let mut p = provider("lab");
+        p.key_env = Some(name.into());
+        models::write_custom_provider(&profile, &p).unwrap();
+        let env = models::child_env_with_provider_keys(
+            &profile,
+            [(name.into(), "inherited".into())].into_iter(),
+            |_| panic!("the key store must not restore filtered variables"),
+        );
+        assert!(!env.iter().any(|(key, _)| key == name));
+    }
+}
+
+#[test]
+fn failing_key_store_does_not_publish_provider_configuration() {
+    let root = tempfile::tempdir().unwrap();
+    let profile = ProfileDir::new(root.path());
+    profile.ensure().unwrap();
+    std::fs::write(profile.agent_dir().join("models.yml"), EXISTING).unwrap();
+    assert!(
+        models::write_custom_provider_with_key(&profile, &provider("lab"), "synthetic-key", |_| {
+            Err(std::io::Error::other("keyring unavailable"))
+        })
+        .is_err()
+    );
+    assert_eq!(read(&profile), EXISTING);
+}
+
+#[test]
 fn write_custom_provider_rejects_api_key_literals() {
     let root = tempfile::tempdir().unwrap();
     let profile = ProfileDir::new(root.path());

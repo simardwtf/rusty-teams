@@ -501,6 +501,7 @@ impl QuitPhase {
 #[derive(Default)]
 pub struct Probes {
     closed: bool,
+    provider_keys: Option<::omp::models::ProviderKeyLookup>,
     running: Vec<Arc<RpcClient>>,
     in_flight: usize,
 }
@@ -788,9 +789,12 @@ impl OmpWorkspace {
             self.bridge_model.set_error(Some(error.to_string()));
         }
         let pin = bridge.pinned_approval_mode().map(str::to_owned);
+        let key_lookup = state::omp_provider_keys::load;
+        probes_lock(&self.probes).provider_keys = Some(key_lookup);
         self.host = Some(Arc::new(
             OmpHost::new(binary.clone(), profile.clone(), HostLimits::default())
                 .with_ask_dialog()
+                .with_provider_keys(key_lookup)
                 .with_approval_pin(pin),
         ));
         self.config = Some(Arc::new(ConfigStore::new(binary.clone(), profile.clone())));
@@ -1684,6 +1688,12 @@ pub struct Backend {
 }
 
 impl Backend {
+    /// Read new provider configuration and credentials in a fresh child.
+    pub(super) fn without_live_client(mut self) -> Self {
+        self.live = None;
+        self
+    }
+
     /// Runs `work` on a live session's client, or on a probe child.
     pub async fn with_client<T, F>(
         self,
@@ -1733,24 +1743,34 @@ pub async fn probe_client<T, F>(
 where
     F: std::future::Future<Output = Result<T, RpcError>>,
 {
-    let _slot = {
+    let (_slot, provider_keys) = {
         let mut state = probes_lock(&probes);
         if state.closed {
             return Err(AskError::failed("omp.error.not_ready"));
         }
         state.in_flight += 1;
-        ProbeSlot(probes.clone())
+        (ProbeSlot(probes.clone()), state.provider_keys)
     };
     let deadline = tokio::time::Instant::now() + limit;
     profile
         .ensure()
         .map_err(|error| AskError::Failed(error.to_string()))?;
+    let mut env = profile.child_env(std::env::vars_os());
+    if let Some(lookup) = provider_keys {
+        env = tokio::time::timeout_at(
+            deadline,
+            ::omp::models::inject_provider_keys(profile.clone(), env, lookup),
+        )
+        .await
+        .map_err(|_| AskError::failed("omp.error.picker_timeout"))?
+        .map_err(|_| AskError::failed("omp.error.not_ready"))?;
+    }
     let config = SpawnConfig {
         binary: binary.path,
         args: PICKER_ARGS.iter().map(Into::into).collect(),
-        env: profile.child_env(std::env::vars_os()),
+        env,
         cwd: profile.root().to_path_buf(),
-        startup_timeout: limit,
+        startup_timeout: deadline.saturating_duration_since(tokio::time::Instant::now()),
     };
     let (client, _events) = RpcClient::spawn(config).await.map_err(AskError::of)?;
     let client = Arc::new(client);

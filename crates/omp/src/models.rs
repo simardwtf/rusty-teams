@@ -4,8 +4,8 @@
 //!
 //! `write_custom_provider` edits the file as text: it replaces the keys it
 //! owns inside one provider's block and leaves every other line (other
-//! providers, unknown keys, comments) as it found it. There is no YAML crate
-//! in the app, and a parse-and-dump would drop whatever it does not model.
+//! providers, unknown keys, comments) as it found it. A parse-and-dump would
+//! drop whatever it does not model.
 //! Only block-style files are edited; an inline `providers: {...}` is refused
 //! rather than rewritten.
 //!
@@ -13,14 +13,16 @@
 //! (`MY_KEY` or `$MY_KEY`), and anything that is not shaped like one is
 //! refused, so a pasted key cannot reach disk through this path.
 
+use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
 use std::path::PathBuf;
 
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::client::{RpcClient, RpcError};
 use crate::host::ModelRef;
-use crate::profile::ProfileDir;
+use crate::profile::{ProfileDir, inheritable_variable};
 
 /// One row of omp's model picker.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -375,6 +377,39 @@ pub fn models_path(profile: &ProfileDir) -> PathBuf {
 /// unknown key and comment. The file is written to a temp file (0600) and
 /// renamed over the old one.
 pub fn write_custom_provider(profile: &ProfileDir, p: &CustomProvider) -> io::Result<()> {
+    write_provider_then(profile, p, || Ok(()))
+}
+
+/// Store a custom key before publishing its variable reference. A failed
+/// store leaves the previous models file unchanged. `store` is the only
+/// recipient of the secret; the models writer receives only the reference.
+pub fn write_custom_provider_with_key(
+    profile: &ProfileDir,
+    p: &CustomProvider,
+    key: &str,
+    store: impl FnOnce(&str) -> io::Result<()>,
+) -> io::Result<()> {
+    let allowed = p
+        .key_env
+        .as_deref()
+        .and_then(env_reference)
+        .is_some_and(|name| name != key && inheritable_variable(name));
+    if !allowed {
+        return Err(invalid(
+            "choose an environment variable name that omp can inherit",
+        ));
+    }
+    if key.is_empty() || key.contains('\0') {
+        return Err(invalid("the provider key is not a valid environment value"));
+    }
+    write_provider_then(profile, p, || store(key))
+}
+
+fn write_provider_then(
+    profile: &ProfileDir,
+    p: &CustomProvider,
+    before_publish: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
     let env = validate(p)?;
     profile.ensure()?;
     let path = models_path(profile);
@@ -395,9 +430,96 @@ pub fn write_custom_provider(profile: &ProfileDir, p: &CustomProvider) -> io::Re
     let result = opts
         .open(&tmp)
         .and_then(|mut f| f.write_all(new.as_bytes()).and_then(|()| f.sync_all()))
+        .and_then(|()| before_publish())
         .and_then(|()| std::fs::rename(&tmp, &path));
     if result.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
     result
+}
+
+#[derive(Deserialize)]
+struct ProviderRefs {
+    #[serde(default)]
+    providers: std::collections::BTreeMap<String, ProviderRef>,
+}
+
+#[derive(Deserialize)]
+struct ProviderRef {
+    #[serde(rename = "apiKey")]
+    api_key: Option<String>,
+    auth: Option<String>,
+}
+
+/// Build one omp process environment, resolving the profile's custom
+/// provider references only when the caller has not set them. Do not copy
+/// credentials into the parent process (or into the filter's input).
+/// The reader runs synchronously; use the blocking pool for an OS keyring.
+pub fn child_env_with_provider_keys(
+    profile: &ProfileDir,
+    parent: impl Iterator<Item = (OsString, OsString)>,
+    load_key: impl FnMut(&str) -> Option<String>,
+) -> Vec<(OsString, OsString)> {
+    let mut env = profile.child_env(parent);
+    add_provider_keys(profile, &mut env, load_key);
+    env
+}
+
+/// Profile-scoped keyring access, called from the blocking pool.
+pub type ProviderKeyLookup = fn(&ProfileDir, &str) -> Option<String>;
+
+/// Resolve keys for an already filtered child environment without blocking
+/// the caller while the OS keyring is locked.
+pub async fn inject_provider_keys(
+    profile: ProfileDir,
+    mut env: Vec<(OsString, OsString)>,
+    lookup: ProviderKeyLookup,
+) -> Result<Vec<(OsString, OsString)>, tokio::task::JoinError> {
+    tokio::task::spawn_blocking(move || {
+        add_provider_keys(&profile, &mut env, |provider| lookup(&profile, provider));
+        env
+    })
+    .await
+}
+
+fn add_provider_keys(
+    profile: &ProfileDir,
+    env: &mut Vec<(OsString, OsString)>,
+    mut load_key: impl FnMut(&str) -> Option<String>,
+) {
+    let Ok(text) = std::fs::read_to_string(models_path(profile)) else {
+        return;
+    };
+    let Ok(config) = serde_saphyr::from_str::<ProviderRefs>(&text) else {
+        return;
+    };
+    for (provider, entry) in config.providers {
+        if entry.auth.as_deref() == Some("none") {
+            continue;
+        }
+        let Some(name) = entry
+            .api_key
+            .as_deref()
+            .and_then(env_reference)
+            .filter(|name| inheritable_variable(name))
+        else {
+            continue;
+        };
+        if env.iter().any(|(key, _)| same_env_name(key, name)) {
+            continue;
+        }
+        if let Some(key) = load_key(&provider).filter(|key| !key.is_empty() && !key.contains('\0'))
+        {
+            env.push((name.into(), key.into()));
+        }
+    }
+}
+
+fn same_env_name(left: &OsStr, right: &str) -> bool {
+    if cfg!(windows) {
+        left.to_str()
+            .is_some_and(|left| left.eq_ignore_ascii_case(right))
+    } else {
+        left == right
+    }
 }

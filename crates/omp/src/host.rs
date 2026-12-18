@@ -314,6 +314,7 @@ struct Inner {
     /// read at each start.
     parent_env: Option<Vec<(OsString, OsString)>>,
     ask_dialog: bool,
+    provider_keys: Option<crate::models::ProviderKeyLookup>,
     limits: HostLimits,
     /// See [`OmpHost::repin`].
     approval_pin: tokio::sync::RwLock<Option<String>>,
@@ -505,6 +506,7 @@ impl OmpHost {
                 profile,
                 parent_env: None,
                 ask_dialog: false,
+                provider_keys: None,
                 limits,
                 approval_pin: tokio::sync::RwLock::new(None),
                 state: Mutex::default(),
@@ -518,6 +520,15 @@ impl OmpHost {
         Arc::get_mut(&mut self.inner)
             .expect("the host is configured before it starts children")
             .ask_dialog = true;
+        self
+    }
+
+    /// Resolve custom provider keys for session children only. Settings
+    /// commands and daemon control do not need provider credentials.
+    pub fn with_provider_keys(mut self, lookup: crate::models::ProviderKeyLookup) -> Self {
+        Arc::get_mut(&mut self.inner)
+            .expect("the host is configured before it starts children")
+            .provider_keys = Some(lookup);
         self
     }
 
@@ -744,10 +755,24 @@ impl OmpHost {
         if let Some(mode) = &approval_pin {
             args.extend(["--approval-mode".into(), mode.into()]);
         }
+        let mut env = inner.child_env();
+        if let Some(lookup) = inner.provider_keys {
+            env = timeout(
+                inner.limits.open_timeout,
+                crate::models::inject_provider_keys(inner.profile.clone(), env, lookup),
+            )
+            .await
+            .map_err(|_| HostError::OpenTimeout)?
+            .map_err(|_| {
+                HostError::Profile(std::io::Error::other(
+                    "could not read custom provider credentials",
+                ))
+            })?;
+        }
         let cfg = SpawnConfig {
             binary: inner.binary.path.clone(),
             args,
-            env: inner.child_env(),
+            env,
             cwd: cwd.clone(),
             ..SpawnConfig::default()
         };

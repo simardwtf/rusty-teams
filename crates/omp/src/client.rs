@@ -73,7 +73,7 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// [`crate::ProfileDir::child_env`]) but for the variable that marks its
 /// processes (module `tree`); nothing else is inherited. Take the remaining
 /// fields from [`Default`] (`..Default::default()`).
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct SpawnConfig {
     pub binary: PathBuf,
     pub args: Vec<OsString>,
@@ -82,6 +82,17 @@ pub struct SpawnConfig {
     /// Longest [`RpcClient::spawn`] waits for `ready` and the answer to
     /// `negotiate_protocol`, together.
     pub startup_timeout: Duration,
+}
+
+impl std::fmt::Debug for SpawnConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SpawnConfig")
+            .field("binary", &self.binary)
+            .field("args", &self.args)
+            .field("cwd", &self.cwd)
+            .field("startup_timeout", &self.startup_timeout)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Default for SpawnConfig {

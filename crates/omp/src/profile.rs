@@ -99,17 +99,8 @@ impl ProfileDir {
         &self,
         parent: impl Iterator<Item = (OsString, OsString)>,
     ) -> Vec<(OsString, OsString)> {
-        let starts = |name: &str, prefix: &str| {
-            name.get(..prefix.len())
-                .is_some_and(|p| p.eq_ignore_ascii_case(prefix))
-        };
         let mut env: Vec<_> = parent
-            .filter(|(k, _)| {
-                let k = k.to_string_lossy();
-                !starts(&k, "TEAMS_")
-                    && !starts(&k, AUTH_BROKER_PREFIX)
-                    && !PROFILE_VARIABLES.iter().any(|v| k.eq_ignore_ascii_case(v))
-            })
+            .filter(|(name, _)| inheritable_variable(&name.to_string_lossy()))
             .collect();
         env.push((
             OsString::from("PI_CODING_AGENT_DIR"),
@@ -121,6 +112,18 @@ impl ProfileDir {
         ));
         env
     }
+}
+
+pub(crate) fn inheritable_variable(name: &str) -> bool {
+    let starts = |prefix: &str| {
+        name.get(..prefix.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+    };
+    !starts("TEAMS_")
+        && !starts(AUTH_BROKER_PREFIX)
+        && !PROFILE_VARIABLES
+            .iter()
+            .any(|var| name.eq_ignore_ascii_case(var))
 }
 
 fn write_temp(path: &Path, content: &[u8]) -> io::Result<()> {
