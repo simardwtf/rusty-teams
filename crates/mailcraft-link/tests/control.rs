@@ -332,6 +332,38 @@ async fn attach_error_returns_attach_failed_with_compose_id() {
 }
 
 #[tokio::test]
+async fn dropped_connection_during_attach_carries_the_compose_id() {
+    let fake = Fake::start().await;
+    fake.reply(
+        "mail.new",
+        vec![Reply::Result(json!({"compose": 6, "composing": true}))],
+    );
+    fake.reply("compose.attach", vec![Reply::Close]);
+    let key = fake.key();
+    let err = client(&fake)
+        .compose_with_files("probe.txt", &files())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, ControlError::AttachFailed { compose_id: 6, .. }),
+        "{err:?}"
+    );
+    assert!(!format!("{err:?}").contains(&key) && !err.to_string().contains(&key));
+}
+
+#[tokio::test]
+async fn popout_connection_error_still_succeeds_with_popped_out_false() {
+    let fake = Fake::start().await;
+    fake.reply("compose.popOut", vec![Reply::Close]);
+    let out = client(&fake)
+        .compose_with_files("probe.txt", &files())
+        .await
+        .unwrap();
+    assert!(!out.popped_out);
+    assert_eq!(out.attached, ["probe.txt"]);
+}
+
+#[tokio::test]
 async fn popout_refused_still_succeeds_with_popped_out_false() {
     let fake = Fake::start().await;
     fake.reply("compose.popOut", vec![Reply::Error("no window".into())]);

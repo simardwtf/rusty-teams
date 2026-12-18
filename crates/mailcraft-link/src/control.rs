@@ -359,49 +359,7 @@ impl ControlClient {
                     .ok_or_else(|| ControlError::Refused("a file path is not valid UTF-8".into()))
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let mut conn = self.session().await?;
-        let new = conn.call("mail.new", json!({ "subject": subject })).await?;
-        let compose_id = new["compose"]
-            .as_u64()
-            .ok_or_else(|| ControlError::Protocol("mail.new gave no compose id".into()))?;
-        let mut attached = Vec::new();
-        for (path, file) in paths.iter().zip(files) {
-            let params = json!({ "compose": compose_id, "path": path });
-            match conn.call("compose.attach", params).await {
-                Ok(reply) => attached.push(match reply["name"].as_str() {
-                    Some(name) => name.to_owned(),
-                    None => file
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_default(),
-                }),
-                Err(ControlError::Refused(message)) => {
-                    return Err(ControlError::AttachFailed {
-                        compose_id,
-                        message,
-                    });
-                }
-                Err(e) => return Err(e),
-            }
-        }
-        let popped_out = match conn
-            .call("compose.popOut", json!({ "compose": compose_id }))
-            .await
-        {
-            Ok(_) => true,
-            Err(ControlError::Refused(_)) => false,
-            Err(e) => return Err(e),
-        };
-        // Bringing the window forward is a courtesy; the window manager decides.
-        match conn.call("ui.focus", json!({})).await {
-            Ok(_) | Err(ControlError::Refused(_)) => {}
-            Err(e) => return Err(e),
-        }
-        Ok(ComposeOutcome {
-            compose_id,
-            attached,
-            popped_out,
-        })
+        compose_flow(&mut self.session().await?, subject, files, &paths).await
     }
 
     /// Unread messages in the Inbox folders of the owner's own accounts.
@@ -448,6 +406,57 @@ impl ControlClient {
     }
 }
 
+/// `mail.new`, the attaches, the pop-out and the focus on one connection.
+/// Once the draft exists, every attach error carries its id (the draft stays
+/// open in MailCraft); a pop-out or focus error leaves the file attached.
+async fn compose_flow<S: AsyncRead + AsyncWrite + Unpin>(
+    conn: &mut Conn<S>,
+    subject: &str,
+    files: &[PathBuf],
+    paths: &[&str],
+) -> Result<ComposeOutcome, ControlError> {
+    let new = conn.call("mail.new", json!({ "subject": subject })).await?;
+    let compose_id = new["compose"]
+        .as_u64()
+        .ok_or_else(|| ControlError::Protocol("mail.new gave no compose id".into()))?;
+    let mut attached = Vec::new();
+    for (path, file) in paths.iter().zip(files) {
+        let params = json!({ "compose": compose_id, "path": path });
+        match conn.call("compose.attach", params).await {
+            Ok(reply) => attached.push(match reply["name"].as_str() {
+                Some(name) => name.to_owned(),
+                None => file
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+            }),
+            Err(ControlError::Refused(message)) => {
+                return Err(ControlError::AttachFailed {
+                    compose_id,
+                    message,
+                });
+            }
+            Err(e) => {
+                return Err(ControlError::AttachFailed {
+                    compose_id,
+                    message: e.to_string(),
+                });
+            }
+        }
+    }
+    let popped_out = conn
+        .call("compose.popOut", json!({ "compose": compose_id }))
+        .await
+        .is_ok();
+    // Bringing the window forward is a courtesy; the window manager decides.
+    let _ = conn.call("ui.focus", json!({})).await;
+    Ok(ComposeOutcome {
+        compose_id,
+        attached,
+        popped_out,
+    })
+}
+
 fn inbox_unread_in(folders: &Value) -> Result<u64, ControlError> {
     let mut total = 0;
     for folder in folders.as_array().into_iter().flatten() {
@@ -487,6 +496,41 @@ mod tests {
         let err = conn.call("app.status", json!({})).await.unwrap_err();
         assert!(matches!(err, ControlError::Timeout), "{err:?}");
         assert_eq!(started.elapsed(), Duration::from_secs(10));
+    }
+
+    /// MailCraft takes `mail.new`, then says nothing to `compose.attach`.
+    #[tokio::test(start_paused = true)]
+    async fn attach_timeout_carries_the_compose_id() {
+        let (client, server) = tokio::io::duplex(4096);
+        let mut server = BufReader::new(server);
+        let script = tokio::spawn(async move {
+            let mut line = String::new();
+            server.read_line(&mut line).await.unwrap();
+            server
+                .write_all(b"{\"id\":0,\"ok\":true,\"result\":{\"compose\":7}}\n")
+                .await
+                .unwrap();
+            line.clear();
+            server.read_line(&mut line).await.unwrap();
+            assert!(line.contains("compose.attach"));
+            server // kept open and silent
+        });
+        let mut conn = Conn::new(client);
+        let files = [PathBuf::from("/staging/a.txt")];
+        let err = compose_flow(&mut conn, "a.txt", &files, &["/staging/a.txt"])
+            .await
+            .unwrap_err();
+        match err {
+            ControlError::AttachFailed {
+                compose_id,
+                message,
+            } => {
+                assert_eq!(compose_id, 7);
+                assert!(!message.is_empty());
+            }
+            other => panic!("{other:?}"),
+        }
+        drop(script.await.unwrap());
     }
 
     #[test]

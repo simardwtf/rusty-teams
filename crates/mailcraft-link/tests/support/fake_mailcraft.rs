@@ -58,6 +58,8 @@ pub enum Reply {
     Raw(Vec<u8>),
     /// No reply at all.
     Silent,
+    /// Closes the connection without a reply.
+    Close,
 }
 
 struct State {
@@ -265,6 +267,7 @@ async fn serve(stream: tokio::net::TcpStream, state: Arc<Mutex<State>>, key_file
                                 Reply::Error(e) => Reply::Error(e.clone()),
                                 Reply::Raw(b) => Reply::Raw(b.clone()),
                                 Reply::Silent => Reply::Silent,
+                                Reply::Close => Reply::Close,
                             })
                         }
                     })
@@ -277,6 +280,7 @@ async fn serve(stream: tokio::net::TcpStream, state: Arc<Mutex<State>>, key_file
                         b
                     }
                     Some(Reply::Silent) => continue,
+                    Some(Reply::Close) => return,
                     None => ok(&id, default_result(&method)),
                 }
             }
