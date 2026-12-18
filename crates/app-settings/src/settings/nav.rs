@@ -19,7 +19,11 @@ pub const TEAMS_GROUP: [SettingsSection; 8] = [
     SettingsSection::CalendarAccounts,
     SettingsSection::Devices,
 ];
-pub const RUSTY_GROUP: [SettingsSection; 2] = [SettingsSection::Agents, SettingsSection::Mcp];
+pub const RUSTY_GROUP: [SettingsSection; 3] = [
+    SettingsSection::Agents,
+    SettingsSection::Mcp,
+    SettingsSection::MailCraft,
+];
 const ITEM_MIN_HEIGHT: f32 = 32.;
 const ITEM_PADDING_Y: f32 = 6.;
 const ITEM_LINE_HEIGHT: f32 = 20.;
@@ -149,6 +153,13 @@ fn search_terms(section: SettingsSection) -> Vec<String> {
             tr("settings.mcp.meetings"),
             tr("settings.mcp.transcripts"),
         ],
+        SettingsSection::MailCraft => vec![
+            tr("mailcraft.path_label"),
+            tr("mailcraft.port_label"),
+            tr("mailcraft.launch_with_control"),
+            tr("mailcraft.show_badge"),
+            tr("mailcraft.show_in_rail"),
+        ],
         SettingsSection::Help => vec![
             tr("settings.help.create_bundle"),
             tr("settings.help.open_issue"),
@@ -189,6 +200,7 @@ pub fn label(section: SettingsSection) -> String {
         SettingsSection::Devices => tr("settings.nav.devices"),
         SettingsSection::Agents => tr("settings.nav.agents"),
         SettingsSection::Mcp => tr("settings.nav.mcp"),
+        SettingsSection::MailCraft => tr("mailcraft.settings_title"),
         SettingsSection::Help => tr("settings.nav.help"),
         SettingsSection::About => tr("settings.nav.about"),
     }
@@ -206,6 +218,7 @@ fn icon_name(section: SettingsSection) -> IconName {
         SettingsSection::Devices => IconName::Headphones,
         SettingsSection::Agents => IconName::Bot,
         SettingsSection::Mcp => IconName::Plug,
+        SettingsSection::MailCraft => IconName::Mail,
         SettingsSection::Help => IconName::BookOpen,
         SettingsSection::About => IconName::Info,
     }
@@ -231,6 +244,7 @@ fn element_id(section: SettingsSection) -> &'static str {
         SettingsSection::Devices => "settings-nav-devices",
         SettingsSection::Agents => "settings-nav-agents",
         SettingsSection::Mcp => "settings-nav-mcp",
+        SettingsSection::MailCraft => "settings-nav-mailcraft",
         SettingsSection::Help => "settings-nav-help",
         SettingsSection::About => "settings-nav-about",
     }

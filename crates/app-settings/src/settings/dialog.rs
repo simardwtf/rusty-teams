@@ -12,7 +12,7 @@ use super::google_client_form::GoogleClientForm;
 use super::help::HelpView;
 use super::mcp::McpView;
 use super::nav::{NavLayout, NavSearch, first_match, label, matches, render_nav};
-use super::{about, appearance, calendar, calls, chats, general, notifications};
+use super::{about, appearance, calendar, calls, chats, general, mailcraft, notifications};
 use crate::agents::AgentsSettings;
 use crate::app_state::AppState;
 use crate::i18n::tr;
@@ -248,6 +248,7 @@ impl SettingsDialog {
                 .mcp
                 .clone()
                 .map_or_else(|| div().into_any_element(), |view| view.into_any_element()),
+            SettingsSection::MailCraft => mailcraft::render().into_any_element(),
             SettingsSection::Help => self
                 .help
                 .clone()

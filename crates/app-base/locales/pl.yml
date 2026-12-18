@@ -2797,3 +2797,29 @@ errors:
     devtools: "devtools: %{error}"
     parse: "nieoczekiwana odpowiedź: %{error}"
     launch: "uruchomienie nie powiodło się: %{error}"
+# untranslated: the mailcraft block is the English text of en.yml until it is translated
+mailcraft:
+  rail_label: MailCraft
+  tooltip_open: Open MailCraft
+  tooltip_unread: "Open MailCraft · %{count} unread"
+  tooltip_no_count: Open MailCraft (unread count needs MailCraft started from Teams)
+  tooltip_missing: MailCraft is not installed
+  setup_title: MailCraft is a separate program
+  setup_body: Teams does not install MailCraft. Get it from its release page or the ArtCraft Launcher, then choose Check again.
+  setup_too_old: "MailCraft %{found} is installed; Teams needs %{need} or newer."
+  setup_control_hint: "To attach files from Teams, start MailCraft from Teams or set MAILCRAFT_CONTROL_PORT=%{port} in your desktop session."
+  check_again: Check again
+  open_releases: Open release page
+  settings_title: MailCraft
+  path_label: Program path (empty = find automatically)
+  port_label: Control port
+  launch_with_control: Start MailCraft with its control channel
+  show_badge: Show unread count
+  show_in_rail: Show in rail
+  rail_auto: When installed
+  rail_always: Always
+  rail_never: Never
+  status_connected: Connected; files can be attached
+  status_connected_no_attach: Connected; files cannot be attached
+  status_no_control: Running without its control channel; files cannot be attached
+  status_port_taken: "Port %{port} is used by another program"

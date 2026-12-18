@@ -302,6 +302,7 @@ impl Render for RailView {
             .gap(px(2.))
             .pt(px(0.))
             .children(items.iter().map(|item| self.item(item, item.tab == active)))
+            .child(crate::mailcraft::launcher::rail_launcher(cx))
     }
 }
 

@@ -2797,3 +2797,28 @@ errors:
     devtools: "DevTools: %{error}"
     parse: "unerwartete Antwort: %{error}"
     launch: "Start fehlgeschlagen: %{error}"
+mailcraft:
+  rail_label: MailCraft
+  tooltip_open: MailCraft öffnen
+  tooltip_unread: "MailCraft öffnen · %{count} ungelesen"
+  tooltip_no_count: MailCraft öffnen (ungelesene Mails nur, wenn MailCraft aus Teams gestartet wurde)
+  tooltip_missing: MailCraft ist nicht installiert
+  setup_title: MailCraft ist ein eigenes Programm
+  setup_body: Teams installiert MailCraft nicht. Laden Sie es von der Release-Seite oder über den ArtCraft Launcher und wählen Sie dann „Erneut prüfen“.
+  setup_too_old: "MailCraft %{found} ist installiert; Teams benötigt %{need} oder neuer."
+  setup_control_hint: "Um Dateien aus Teams anzuhängen, starten Sie MailCraft aus Teams oder setzen Sie MAILCRAFT_CONTROL_PORT=%{port} in Ihrer Desktop-Sitzung."
+  check_again: Erneut prüfen
+  open_releases: Release-Seite öffnen
+  settings_title: MailCraft
+  path_label: Programmpfad (leer = automatisch suchen)
+  port_label: Steuerungsport
+  launch_with_control: MailCraft mit Steuerungskanal starten
+  show_badge: Anzahl ungelesener Mails anzeigen
+  show_in_rail: In der Leiste anzeigen
+  rail_auto: Wenn installiert
+  rail_always: Immer
+  rail_never: Nie
+  status_connected: Verbunden; Dateien können angehängt werden
+  status_connected_no_attach: Verbunden; Dateien können nicht angehängt werden
+  status_no_control: Läuft ohne Steuerungskanal; Dateien können nicht angehängt werden
+  status_port_taken: "Port %{port} wird von einem anderen Programm verwendet"

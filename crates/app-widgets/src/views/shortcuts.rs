@@ -46,6 +46,7 @@ actions!(
         OpenCalendar,
         OpenCallsTab,
         OpenAgents,
+        OpenMailCraft,
         OpenChatFilter,
         PopOutSelectedChat,
         FindInChat,

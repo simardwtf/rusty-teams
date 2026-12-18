@@ -408,7 +408,7 @@ pub(crate) mod frames {
         SettingsSection::Agents,
         "Agents pages carry their own PAGE_PADDING side inset, the body narrows its side padding to keep the text edge",
     )];
-    const SETTINGS_SECTIONS: [SettingsSection; 12] = [
+    const SETTINGS_SECTIONS: [SettingsSection; 13] = [
         SettingsSection::General,
         SettingsSection::Notifications,
         SettingsSection::Appearance,
@@ -419,6 +419,7 @@ pub(crate) mod frames {
         SettingsSection::Devices,
         SettingsSection::Agents,
         SettingsSection::Mcp,
+        SettingsSection::MailCraft,
         SettingsSection::Help,
         SettingsSection::About,
     ];
@@ -709,6 +710,8 @@ pub(crate) mod frames {
                 &PEOPLE_PANEL,
                 &crate::views::shell::rail_flyout::SHOW_APPS_TAG,
                 &crate::views::shell::rail_flyout::RAIL_FLYOUT_TAG,
+                &crate::mailcraft::launcher::LAUNCHER_TAG,
+                &crate::mailcraft::launcher::BADGE_TAG,
             ])
             .chain(&AGENT_TAGS)
             .chain(SETTINGS_TAGS)
@@ -828,6 +831,7 @@ pub(crate) mod frames {
             };
             let state = cx.new(|_| AppState::new(store, mode));
             install_globals(&state, UserInput::new(), cx);
+            crate::mailcraft::install(&state, cx);
             crate::agents::install(state.clone(), cx);
             demo::start_session(&state, cx);
             prepare(&state, cx);
@@ -2181,6 +2185,151 @@ pub(crate) mod frames {
         collect(&mut visual, None);
         let list = visual.debug_bounds(SIDEBAR).expect("chat list rendered");
         assert_eq!(f32::from(list.size.width), 520.);
+    }
+
+    /// The MailCraft launcher sits under the rail's apps: inside the rail at every size, also
+    /// with its widest unread badge, and inside the folded rail's flyout in a narrow window.
+    #[gpui_kit::test]
+    fn the_mailcraft_launcher_stays_inside_the_rail(cx: &mut TestAppContext) {
+        use crate::mailcraft::launcher::{BADGE_TAG, LAUNCHER_TAG};
+        use crate::mailcraft::service::MailCraftService;
+        use crate::mailcraft::{MailCraftModel, MailCraftSettings};
+        use crate::views::shell::rail_flyout::{RAIL_FLYOUT_TAG, SHOW_APPS_TAG};
+        let (handle, _) = mount(cx);
+        let mut visual = VisualTestContext::from_window(handle, cx);
+        let mailcraft = visual
+            .update(|_, cx| MailCraftService::get(cx))
+            .expect("the demo has MailCraft");
+        // 1234 unread shows as "99+", the widest badge.
+        for (unread, badge) in [(Some(1234), true), (Some(1234), false), (None, true)] {
+            visual.update(|_, cx| {
+                mailcraft.update(cx, |mailcraft, cx| {
+                    let model = MailCraftModel {
+                        unread,
+                        ..mailcraft.model().clone()
+                    };
+                    mailcraft.apply_model(model, cx);
+                    let settings = MailCraftSettings {
+                        badge,
+                        ..mailcraft.settings().clone()
+                    };
+                    mailcraft.set_settings(settings, cx);
+                })
+            });
+            let shows_badge = badge && unread.is_some();
+            for (width, height) in SIZES {
+                visual.simulate_resize(size(px(width), px(height)));
+                let folded = app_ui_kit::layout::rail_collapsed(width);
+                let mut expected = vec![RAIL_TAG, LAUNCHER_TAG];
+                if folded {
+                    collect(&mut visual, Some(SHOW_APPS_TAG));
+                    let button = visual.debug_bounds(SHOW_APPS_TAG).expect("menu button");
+                    visual.simulate_click(button.center(), Default::default());
+                    expected.push(RAIL_FLYOUT_TAG);
+                }
+                if shows_badge {
+                    expected.push(BADGE_TAG);
+                }
+                let tags = collect(&mut visual, Some(LAUNCHER_TAG));
+                let window = rectangle(0., 0., width, height);
+                let found: Vec<String> = violations(&tags, window, &expected)
+                    .into_iter()
+                    .map(|(key, message)| {
+                        format!("{width}x{height}, badge {shows_badge}: {key}: {message}")
+                    })
+                    .collect();
+                assert!(found.is_empty(), "{}", found.join("\n"));
+                assert_eq!(
+                    visual.debug_bounds(BADGE_TAG).is_some(),
+                    shows_badge,
+                    "{width}x{height}: badge shown"
+                );
+                if folded {
+                    visual.simulate_keystrokes("escape");
+                    collect(&mut visual, None);
+                }
+            }
+        }
+    }
+
+    /// While MailCraft is missing, a click on the launcher (which "Always" shows) or
+    /// `OpenMailCraft` in a narrow window opens the setup card, and Settings → MailCraft starts
+    /// with the same card. Both fit the window at every size, and Escape closes them.
+    #[gpui_kit::test]
+    fn the_mailcraft_setup_card_fits_at_every_size(cx: &mut TestAppContext) {
+        use crate::mailcraft::launcher::LAUNCHER_TAG;
+        use crate::mailcraft::service::MailCraftService;
+        use crate::mailcraft::setup_card::SETUP_CARD_TAG;
+        use crate::mailcraft::{Availability, MailCraftModel, MailCraftSettings, RailMode};
+        use crate::views::shortcuts::OpenMailCraft;
+        let (handle, state) = mount(cx);
+        let mut visual = VisualTestContext::from_window(handle, cx);
+        let mailcraft = visual
+            .update(|_, cx| MailCraftService::get(cx))
+            .expect("the demo has MailCraft");
+        visual.update(|_, cx| {
+            mailcraft.update(cx, |mailcraft, cx| {
+                mailcraft.apply_model(
+                    MailCraftModel {
+                        availability: Availability::Missing,
+                        ..MailCraftModel::default()
+                    },
+                    cx,
+                );
+                let settings = MailCraftSettings {
+                    rail: RailMode::Always,
+                    ..mailcraft.settings().clone()
+                };
+                mailcraft.set_settings(settings, cx);
+            })
+        });
+        for (width, height) in SIZES {
+            visual.simulate_resize(size(px(width), px(height)));
+            let window = rectangle(0., 0., width, height);
+            if app_ui_kit::layout::rail_collapsed(width) {
+                visual.dispatch_action(OpenMailCraft);
+            } else {
+                collect(&mut visual, Some(LAUNCHER_TAG));
+                let launcher = visual
+                    .debug_bounds(LAUNCHER_TAG)
+                    .expect("\"Always\" shows the launcher");
+                visual.simulate_click(launcher.center(), Default::default());
+            }
+            collect(&mut visual, Some(SETUP_CARD_TAG));
+            let card = visual
+                .debug_bounds(SETUP_CARD_TAG)
+                .expect("the setup card opens");
+            assert!(
+                contains(window, card),
+                "{width}x{height}: card {} leaves the window",
+                describe(card)
+            );
+            visual.simulate_keystrokes("escape");
+            collect(&mut visual, None);
+            assert!(
+                visual.debug_bounds(SETUP_CARD_TAG).is_none(),
+                "{width}x{height}: Escape closes the card"
+            );
+
+            visual.update(|_, cx| {
+                state.update(cx, |state, cx| {
+                    state.open_settings(SettingsSection::MailCraft, cx)
+                })
+            });
+            collect(&mut visual, Some(SETUP_CARD_TAG));
+            let body = visual.debug_bounds(SETTINGS_BODY).expect("settings body");
+            let card = visual
+                .debug_bounds(SETUP_CARD_TAG)
+                .expect("the settings page starts with the card");
+            assert!(
+                contains(body, card),
+                "{width}x{height}: card {} leaves the settings body {}",
+                describe(card),
+                describe(body)
+            );
+            visual.simulate_keystrokes("escape");
+            collect(&mut visual, None);
+        }
     }
 
     /// Below the fold width the rail leaves the islands; the title bar's menu button opens it over

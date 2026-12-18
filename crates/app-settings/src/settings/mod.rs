@@ -10,6 +10,7 @@ mod dialog;
 mod general;
 mod google_client_form;
 mod help;
+pub(crate) mod mailcraft;
 mod mcp;
 mod nav;
 mod notifications;

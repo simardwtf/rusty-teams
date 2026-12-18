@@ -1,0 +1,709 @@
+//! Finds MailCraft, starts it on a click, and keeps what the rail and the settings show: whether
+//! it is installed, what answers on its control port, and the Inbox unread count.
+//!
+//! Detection runs at start-up and on demand. The unread count is read every 60 s, and only while
+//! the main window has the focus and MailCraft's control key file exists: no key file, no
+//! connection. Nothing here starts MailCraft except a user's click, and the demo neither starts
+//! nor reaches one.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use gpui_kit::*;
+use mailcraft_link::{Capabilities, ControlClient, ControlError, Install, settings_dir};
+use store::Store;
+
+use super::{Availability, MailCraftModel, MailCraftSettings, Reach, demo, setup_card};
+
+const POLL_INTERVAL: Duration = Duration::from_secs(60);
+/// MailCraft writes its key file well within a second of starting.
+const KEY_WAIT: Duration = Duration::from_secs(10);
+const OPEN_WAIT: Duration = Duration::from_secs(60);
+
+pub struct MailCraftService(Entity<MailCraft>);
+
+impl Global for MailCraftService {}
+
+impl MailCraftService {
+    pub fn get(cx: &App) -> Option<Entity<MailCraft>> {
+        cx.try_global::<MailCraftService>()
+            .map(|service| service.0.clone())
+    }
+}
+
+pub fn install(store: Arc<Store>, demo: bool, cx: &mut App) {
+    let mailcraft = cx.new(|cx| MailCraft::new(store, demo, cx));
+    cx.set_global(MailCraftService(mailcraft));
+}
+
+/// What to do once a detection has answered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AfterDetect {
+    Nothing,
+    /// A click came while the first detection was still running.
+    Start,
+    /// A start failed.
+    SetupCard,
+    /// "Check again" on the setup card: show it again while MailCraft is still unusable.
+    SetupCardIfUnusable,
+}
+
+pub struct MailCraft {
+    store: Arc<Store>,
+    demo: bool,
+    settings: MailCraftSettings,
+    model: MailCraftModel,
+    install: Option<Install>,
+    /// A start with the control channel wrote no key file: the evidence for `Reach::NoControl`.
+    started_without_control: bool,
+    /// Bumped by every detection, so an older answer is dropped.
+    detection: u64,
+    /// Bumped by every probe, so only the newest answer counts.
+    probe: u64,
+    after_detect: AfterDetect,
+    _poller: Option<Task<()>>,
+}
+
+impl MailCraft {
+    fn new(store: Arc<Store>, demo: bool, cx: &mut Context<Self>) -> Self {
+        let settings = MailCraftSettings::load(&store);
+        let mut mailcraft = MailCraft {
+            store,
+            demo,
+            settings,
+            model: if demo {
+                demo::model()
+            } else {
+                MailCraftModel::default()
+            },
+            install: None,
+            started_without_control: false,
+            detection: 0,
+            probe: 0,
+            after_detect: AfterDetect::Nothing,
+            _poller: None,
+        };
+        if !demo {
+            mailcraft.detect(AfterDetect::Nothing, cx);
+            mailcraft._poller = Some(cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(POLL_INTERVAL).await;
+                    if this.update(cx, |this, cx| this.poll(cx)).is_err() {
+                        break;
+                    }
+                }
+            }));
+        }
+        mailcraft
+    }
+
+    pub fn model(&self) -> &MailCraftModel {
+        &self.model
+    }
+
+    pub fn settings(&self) -> &MailCraftSettings {
+        &self.settings
+    }
+
+    /// The detected install; `None` while MailCraft is missing, too old or not detected yet.
+    pub fn install(&self) -> Option<&Install> {
+        self.install.as_ref()
+    }
+
+    /// A client for the configured port, when MailCraft is installed and has a settings folder.
+    pub fn client(&self) -> Option<ControlClient> {
+        let folder = settings_dir(&self.install()?.launch)?;
+        Some(ControlClient::new(self.settings.port, &folder))
+    }
+
+    pub fn needs_setup(&self) -> bool {
+        matches!(
+            self.model.availability,
+            Availability::Missing | Availability::TooOld { .. }
+        )
+    }
+
+    /// "Check again": detects MailCraft anew.
+    pub fn check_again(&mut self, cx: &mut Context<Self>) {
+        self.detect(AfterDetect::Nothing, cx);
+    }
+
+    /// "Check again" on the setup card, which closed: it opens again while MailCraft is still
+    /// missing or too old.
+    pub fn check_again_from_card(&mut self, cx: &mut Context<Self>) {
+        self.detect(AfterDetect::SetupCardIfUnusable, cx);
+    }
+
+    pub fn set_settings(&mut self, settings: MailCraftSettings, cx: &mut Context<Self>) {
+        if settings == self.settings {
+            return;
+        }
+        let previous = std::mem::replace(&mut self.settings, settings);
+        self.settings.save(&self.store);
+        cx.notify();
+        cx.refresh_windows();
+        if self.demo {
+            return;
+        }
+        if previous.path != self.settings.path {
+            self.detect(AfterDetect::Nothing, cx);
+            return;
+        }
+        if previous.port != self.settings.port {
+            self.started_without_control = false;
+            self.apply_model(
+                MailCraftModel {
+                    reach: Reach::NotRunning,
+                    unread: None,
+                    ..self.model.clone()
+                },
+                cx,
+            );
+            self.probe(cx);
+        } else if previous.badge != self.settings.badge {
+            if !self.settings.badge {
+                self.apply_model(
+                    MailCraftModel {
+                        unread: None,
+                        ..self.model.clone()
+                    },
+                    cx,
+                );
+            }
+            self.probe(cx);
+        }
+    }
+
+    /// Takes a new state; the rail, the settings page and the setup card draw from it.
+    pub(crate) fn apply_model(&mut self, model: MailCraftModel, cx: &mut Context<Self>) {
+        if model != self.model {
+            self.model = model;
+            cx.notify();
+            cx.refresh_windows();
+        }
+    }
+
+    /// Starts MailCraft with its control channel (unless the setting is off). A MailCraft that
+    /// already runs takes the start over and brings its window forward.
+    pub fn start(&mut self, cx: &mut Context<Self>) {
+        // The demo starts nothing.
+        if self.demo {
+            return;
+        }
+        match self.model.availability {
+            Availability::Unknown => {
+                self.after_detect = AfterDetect::Start;
+                return;
+            }
+            Availability::Missing | Availability::TooOld { .. } => {
+                open_setup_card(cx);
+                return;
+            }
+            Availability::Installed { .. } => {}
+        }
+        let Some(install) = self.install().cloned() else {
+            return;
+        };
+        let control = self
+            .settings
+            .launch_with_control
+            .then_some(self.settings.port);
+        let client = control.and(self.client());
+        self.started_without_control = false;
+        let started = cx.background_spawn(async move { mailcraft_link::launch(&install, control) });
+        cx.spawn(async move |this, cx| {
+            if let Err(error) = started.await {
+                log::warn!("MailCraft did not start: {error}");
+                this.update(cx, |this, cx| this.detect(AfterDetect::SetupCard, cx))
+                    .ok();
+                return;
+            }
+            let Some(client) = client else {
+                return;
+            };
+            let keyed = crate::runtime::spawn(async move {
+                if !client.wait_key(KEY_WAIT).await {
+                    return false;
+                }
+                // The control channel answers "still opening" until the mailbox is read.
+                if let Err(error) = client.wait_open(OPEN_WAIT).await {
+                    log::debug!("MailCraft did not open: {error}");
+                }
+                true
+            })
+            .await
+            .unwrap_or(false);
+            this.update(cx, |this, cx| {
+                this.started_without_control = !keyed;
+                this.probe(cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn detect(&mut self, after: AfterDetect, cx: &mut Context<Self>) {
+        if self.demo {
+            return;
+        }
+        self.detection += 1;
+        let detection = self.detection;
+        if after != AfterDetect::Nothing {
+            self.after_detect = after;
+        }
+        self.started_without_control = false;
+        let path = self.settings.path.clone();
+        let found =
+            crate::runtime::spawn(async move { mailcraft_link::detect(path.as_deref()).await });
+        cx.spawn(async move |this, cx| {
+            let Ok(result) = found.await else {
+                return;
+            };
+            this.update(cx, |this, cx| this.detected(detection, result, cx))
+                .ok();
+        })
+        .detach();
+    }
+
+    fn detected(
+        &mut self,
+        detection: u64,
+        result: Result<Install, mailcraft_link::DetectError>,
+        cx: &mut Context<Self>,
+    ) {
+        if detection != self.detection {
+            return;
+        }
+        if let Err(error) = &result {
+            log::info!("MailCraft: {error}");
+        }
+        let availability = Availability::from_detection(&result);
+        let installed = matches!(availability, Availability::Installed { .. });
+        self.install = result.ok();
+        let (reach, unread) = if installed {
+            (self.model.reach, self.model.unread)
+        } else {
+            (Reach::NotRunning, None)
+        };
+        self.apply_model(
+            MailCraftModel {
+                availability,
+                reach,
+                unread,
+            },
+            cx,
+        );
+        match std::mem::replace(&mut self.after_detect, AfterDetect::Nothing) {
+            AfterDetect::Start if installed => self.start(cx),
+            AfterDetect::Start | AfterDetect::SetupCard => open_setup_card(cx),
+            AfterDetect::SetupCardIfUnusable if !installed => open_setup_card(cx),
+            AfterDetect::SetupCardIfUnusable | AfterDetect::Nothing => {}
+        }
+        if installed {
+            self.probe(cx);
+        }
+    }
+
+    /// Every 60 s while the main window has the focus.
+    fn poll(&mut self, cx: &mut Context<Self>) {
+        let installed = matches!(self.model.availability, Availability::Installed { .. });
+        if installed && main_window_focused(cx) {
+            self.probe(cx);
+        }
+    }
+
+    /// Reads the reach and the unread count again. Connects only when the key file exists.
+    fn probe(&mut self, cx: &mut Context<Self>) {
+        self.probe += 1;
+        let probe = self.probe;
+        let client = self.client();
+        let known = match self.model.reach {
+            Reach::Connected(capabilities) => Some(capabilities),
+            _ => None,
+        };
+        let badge = self.settings.badge;
+        let started_without_control = self.started_without_control;
+        let answer =
+            crate::runtime::spawn(reach_now(client, known, badge, started_without_control));
+        cx.spawn(async move |this, cx| {
+            let Ok((reach, unread)) = answer.await else {
+                return;
+            };
+            this.update(cx, |this, cx| {
+                let installed = matches!(this.model.availability, Availability::Installed { .. });
+                if probe != this.probe || !installed {
+                    return;
+                }
+                let model = MailCraftModel {
+                    reach,
+                    unread,
+                    ..this.model.clone()
+                };
+                this.apply_model(model, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+}
+
+/// What answers on the control port now, and the Inbox unread count when `want_unread`.
+/// Without a key file nothing connects. Capabilities already `known` are not asked again.
+async fn reach_now(
+    client: Option<ControlClient>,
+    known: Option<Capabilities>,
+    want_unread: bool,
+    started_without_control: bool,
+) -> (Reach, Option<u32>) {
+    let Some(client) = client else {
+        return (Reach::NotRunning, None);
+    };
+    if !client.key_present() {
+        let reach = if started_without_control {
+            Reach::NoControl
+        } else {
+            Reach::NotRunning
+        };
+        return (reach, None);
+    }
+    let capabilities = match known {
+        Some(capabilities) => capabilities,
+        None => match client.capabilities().await {
+            Ok(capabilities) => capabilities,
+            Err(error) => return (reach_after(&error), None),
+        },
+    };
+    if !(want_unread && capabilities.unread) {
+        return (Reach::Connected(capabilities), None);
+    }
+    match client.inbox_unread().await {
+        Ok(count) => (Reach::Connected(capabilities), Some(count)),
+        Err(error @ (ControlError::Impostor | ControlError::NotRunning)) => {
+            (reach_after(&error), None)
+        }
+        // No badge until the next poll tries again.
+        Err(error) => {
+            log::debug!("MailCraft unread count: {error}");
+            (Reach::Connected(capabilities), None)
+        }
+    }
+}
+
+fn reach_after(error: &ControlError) -> Reach {
+    log::debug!("MailCraft control channel: {error}");
+    match error {
+        ControlError::Impostor => Reach::PortTaken,
+        _ => Reach::NotRunning,
+    }
+}
+
+fn main_window_focused(cx: &mut App) -> bool {
+    let Some(window) = crate::main_window::current(cx) else {
+        return false;
+    };
+    window
+        .update(cx, |_, window, _| window.is_window_active())
+        .unwrap_or(false)
+}
+
+/// After the current update: the card is a dialog on the main window.
+fn open_setup_card(cx: &mut Context<MailCraft>) {
+    cx.defer(|cx| {
+        if let Some(window) = crate::main_window::current(cx) {
+            window
+                .update(cx, |_, window, cx| setup_card::open(window, cx))
+                .ok();
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use gpui_kit::{AppContext as _, Entity, TestAppContext};
+    use mailcraft_link::{ControlClient, key_path, settings_dir};
+    use store::Store;
+
+    use super::{MailCraft, reach_now};
+    use crate::mailcraft::{Availability, MailCraftSettings, Reach};
+
+    /// The poller's promise: no key file, no connection, whatever the evidence says.
+    #[tokio::test]
+    async fn without_a_key_file_nothing_connects() {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let settings = tempfile::tempdir().unwrap();
+        let client = ControlClient::new(port, settings.path());
+        assert_eq!(
+            reach_now(Some(client.clone()), None, true, false).await,
+            (Reach::NotRunning, None)
+        );
+        assert_eq!(
+            reach_now(Some(client), None, true, true).await,
+            (Reach::NoControl, None)
+        );
+        assert_eq!(
+            reach_now(None, None, true, true).await,
+            (Reach::NotRunning, None)
+        );
+        let accepted = listener.accept().map(|_| ()).map_err(|error| error.kind());
+        assert_eq!(
+            accepted,
+            Err(io::ErrorKind::WouldBlock),
+            "something connected"
+        );
+    }
+
+    /// `HOME` and every XDG folder under the system's temporary folder, no Wayland, no session
+    /// bus and an X display: a MailCraft started here shares nothing with the user's own.
+    fn private_session() -> bool {
+        let Ok(temp) = std::env::temp_dir().canonicalize() else {
+            return false;
+        };
+        let inside = |name: &str| {
+            std::env::var_os(name)
+                .and_then(|value| PathBuf::from(value).canonicalize().ok())
+                .is_some_and(|path| path.starts_with(&temp))
+        };
+        [
+            "HOME",
+            "XDG_CONFIG_HOME",
+            "XDG_DATA_HOME",
+            "XDG_CACHE_HOME",
+            "XDG_STATE_HOME",
+            "XDG_RUNTIME_DIR",
+        ]
+        .into_iter()
+        .all(inside)
+            && std::env::var_os("WAYLAND_DISPLAY").is_none()
+            && std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none()
+            && std::env::var_os("DISPLAY").is_some()
+    }
+
+    fn free_port() -> u16 {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        listener.local_addr().unwrap().port()
+    }
+
+    /// One invented message, so the scratch Inbox has an unread count to show.
+    const INVENTED_MESSAGE: &str = "From: Sample Sender <sender@example.com>\r\n\
+        To: Sample Reader <reader@example.com>\r\n\
+        Subject: Probe for the unread count\r\n\
+        Date: Thu, 17 Dec 2026 12:00:00 +0000\r\n\
+        Message-ID: <probe-1@example.com>\r\n\
+        Content-Type: text/plain; charset=utf-8\r\n\
+        \r\n\
+        An invented message for a private MailCraft check.\r\n";
+
+    fn wait_until(
+        cx: &mut TestAppContext,
+        mailcraft: &Entity<MailCraft>,
+        limit: Duration,
+        done: impl Fn(&MailCraft) -> bool,
+    ) -> bool {
+        let deadline = Instant::now() + limit;
+        loop {
+            cx.run_until_parked();
+            if mailcraft.read_with(cx, |mailcraft, _| done(mailcraft)) {
+                return true;
+            }
+            if Instant::now() > deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    fn started(pids: &Path) -> Vec<i32> {
+        std::fs::read_to_string(pids)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| line.trim().parse().ok())
+            .collect()
+    }
+
+    /// Whether `pid` still runs a MailCraft on this test's scratch mailbox. A finished process
+    /// may have handed its number to another program, which is never touched.
+    fn ours(pid: i32, mailbox: &Path) -> bool {
+        std::fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|cmdline| {
+            let mailbox = mailbox.to_string_lossy();
+            cmdline
+                .split(|byte| *byte == 0)
+                .any(|argument| argument == mailbox.as_bytes())
+        })
+    }
+
+    /// Stops the MailCraft processes this test started, and only those.
+    struct Stop {
+        pids: PathBuf,
+        mailbox: PathBuf,
+    }
+
+    impl Drop for Stop {
+        fn drop(&mut self) {
+            for pid in started(&self.pids) {
+                for signal in [libc::SIGTERM, libc::SIGKILL] {
+                    if !ours(pid, &self.mailbox) {
+                        break;
+                    }
+                    // SAFETY: `kill` only sends a signal; `pid` runs this test's MailCraft.
+                    unsafe { libc::kill(pid, signal) };
+                    // Until it is reaped: an exiting process already shows no command line.
+                    let deadline = Instant::now() + Duration::from_secs(10);
+                    while Path::new(&format!("/proc/{pid}")).exists() && Instant::now() < deadline {
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                }
+            }
+        }
+    }
+
+    /// A click's start through the service against a MailCraft of the test's own: it runs only
+    /// when `MAILCRAFT_BIN` names MailCraft and the session is private (see `private_session`).
+    /// MailCraft gets a scratch mailbox and a port the test picked. The first start connects and
+    /// the unread count arrives; the second start is taken over by the running MailCraft, which
+    /// stays connected.
+    #[gpui_kit::test]
+    fn a_private_mailcraft_connects_after_a_start_and_takes_the_next_one_over(
+        cx: &mut TestAppContext,
+    ) {
+        let Some(bin) = std::env::var_os("MAILCRAFT_BIN") else {
+            eprintln!("MAILCRAFT_BIN is not set: skipped");
+            return;
+        };
+        if !private_session() {
+            eprintln!("MAILCRAFT_BIN is set, but this session is not private: skipped");
+            return;
+        }
+        cx.executor().allow_parking();
+        let scratch = tempfile::tempdir().unwrap();
+        let mailbox = scratch.path().join("probe.mailcraft");
+        let pids = scratch.path().join("pids");
+        let wrapper = scratch.path().join("mailcraft");
+        let bin = PathBuf::from(bin);
+        let message = scratch.path().join("probe.eml");
+        std::fs::write(&message, INVENTED_MESSAGE).unwrap();
+        let imported = std::process::Command::new(bin.with_file_name("mailcraft-cli"))
+            .arg("import")
+            .arg(&mailbox)
+            .arg(&message)
+            .args(["--folder", "inbox"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+        assert!(
+            imported.is_ok_and(|status| status.success()),
+            "mailcraft-cli beside MAILCRAFT_BIN did not make the scratch mailbox"
+        );
+        std::fs::write(
+            &wrapper,
+            format!(
+                "#!/bin/sh\n\
+                 if [ \"$1\" = --version ]; then exec '{bin}' --version; fi\n\
+                 echo $$ >> '{pids}'\n\
+                 exec '{bin}' --mailbox '{mailbox}' \"$@\"\n",
+                bin = bin.display(),
+                pids = pids.display(),
+                mailbox = mailbox.display(),
+            ),
+        )
+        .unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let _stop = Stop {
+            pids: pids.clone(),
+            mailbox: mailbox.clone(),
+        };
+        let port = free_port();
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        MailCraftSettings {
+            path: Some(wrapper),
+            port,
+            ..MailCraftSettings::default()
+        }
+        .save(&store);
+        let mailcraft = cx.new(|cx| MailCraft::new(store, false, cx));
+        assert!(
+            wait_until(cx, &mailcraft, Duration::from_secs(15), |mailcraft| {
+                matches!(
+                    mailcraft.model().availability,
+                    Availability::Installed { .. }
+                )
+            }),
+            "MailCraft was not found"
+        );
+        assert_eq!(
+            mailcraft.read_with(cx, |mailcraft, _| mailcraft.model().reach),
+            Reach::NotRunning
+        );
+        let key_file = mailcraft.read_with(cx, |mailcraft, _| {
+            key_path(
+                &settings_dir(&mailcraft.install().unwrap().launch).unwrap(),
+                port,
+            )
+        });
+        assert!(!key_file.exists());
+
+        mailcraft.update(cx, |mailcraft, cx| mailcraft.start(cx));
+        assert!(
+            wait_until(cx, &mailcraft, Duration::from_secs(90), |mailcraft| {
+                matches!(mailcraft.model().reach, Reach::Connected(_))
+                    && mailcraft.model().unread.is_some()
+            }),
+            "no connection after the start: {:?}",
+            mailcraft.read_with(cx, |mailcraft, _| mailcraft.model().clone())
+        );
+        assert!(key_file.exists(), "no control-key.local-{port}");
+        assert_eq!(
+            mailcraft.read_with(cx, |mailcraft, _| mailcraft
+                .model()
+                .badge(mailcraft.settings())),
+            Some(1),
+            "the invented unread message"
+        );
+        let first = started(&pids);
+        assert_eq!(first.len(), 1);
+        eprintln!("first start: key file present, connected, the badge shows the invented message");
+
+        let probes = mailcraft.read_with(cx, |mailcraft, _| mailcraft.probe);
+        mailcraft.update(cx, |mailcraft, cx| mailcraft.start(cx));
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let second = loop {
+            cx.run_until_parked();
+            if let Some(second) = started(&pids)
+                .get(1)
+                .copied()
+                .filter(|pid| !ours(*pid, &mailbox))
+            {
+                break second;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the second start did not hand over"
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        };
+        // The second start finds the running MailCraft's key and reads again.
+        assert!(
+            wait_until(cx, &mailcraft, Duration::from_secs(15), |mailcraft| {
+                mailcraft.probe > probes
+            }),
+            "the second start did not read the reach again"
+        );
+        wait_until(cx, &mailcraft, Duration::from_secs(2), |_| false);
+        assert!(ours(first[0], &mailbox), "the first MailCraft quit");
+        assert!(key_file.exists());
+        assert!(matches!(
+            mailcraft.read_with(cx, |mailcraft, _| mailcraft.model().reach),
+            Reach::Connected(_)
+        ));
+        eprintln!("second start: process {second} handed over and quit; still connected");
+    }
+}
