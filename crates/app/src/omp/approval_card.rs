@@ -164,6 +164,12 @@ impl OmpPanel {
     }
 }
 
+/// A button id unique to one request and one role, so two pending cards
+/// never share a click target.
+fn button_id(request_id: &str, role: &str) -> SharedString {
+    SharedString::from(format!("omp-dialog-{request_id}-{role}"))
+}
+
 fn card(
     request: &UiRequest,
     key: DialogKey,
@@ -190,8 +196,9 @@ fn card(
         let (submit_fields, submit_key, submit_panel) =
             (fields.clone(), key.clone(), panel.clone());
         let (cancel_key, cancel_panel) = (key, panel.clone());
+        let request_id = request.id.clone();
         vec![
-            Button::new("omp-dialog-submit")
+            Button::new(button_id(&request_id, "submit"))
                 .small()
                 .label(tr("omp.approval.submit"))
                 .on_click(move |_, _, cx| {
@@ -199,7 +206,7 @@ fn card(
                         submit_key.answer(&submit_panel, answer, cx);
                     }
                 }),
-            Button::new("omp-dialog-cancel")
+            Button::new(button_id(&request_id, "cancel"))
                 .small()
                 .label(tr("common.cancel"))
                 .on_click(move |_, _, cx| {
@@ -207,12 +214,13 @@ fn card(
                 }),
         ]
     } else {
+        let request_id = request.id.clone();
         choices(request, pinned)
             .into_iter()
             .enumerate()
             .map(|(index, (label, answer))| {
                 let (answerer, key) = (panel.clone(), key.clone());
-                Button::new(("omp-answer", index))
+                Button::new(button_id(&request_id, &format!("choice-{index}")))
                     .small()
                     .label(label)
                     .on_click(move |_, _, cx| key.answer(&answerer, answer.clone(), cx))
@@ -322,5 +330,173 @@ mod tests {
         assert_eq!(confirm[1].1, UiAnswer::Confirmed(false));
         let empty = choices(&request("select", &[]), true);
         assert_eq!(empty[0].1, UiAnswer::Cancelled);
+    }
+
+    fn pending(id: &str, method: &str, options: &[&str]) -> UiRequest {
+        UiRequest {
+            id: id.into(),
+            method: method.into(),
+            title: Some(id.into()),
+            options: options.iter().map(|option| (*option).to_owned()).collect(),
+            approval: method == "select",
+            tool_call_id: None,
+            raw: json!({}),
+        }
+    }
+
+    struct CardHost {
+        panel: gpui_kit::Entity<super::super::panel::OmpPanel>,
+    }
+
+    impl gpui_kit::Render for CardHost {
+        fn render(
+            &mut self,
+            window: &mut gpui_kit::Window,
+            cx: &mut gpui_kit::Context<Self>,
+        ) -> impl gpui_kit::IntoElement {
+            let panel = self.panel.clone();
+            self.panel.update(cx, |this, cx| {
+                this.prepare_dialog_fields(window, cx);
+                let workspace = this.workspace.clone();
+                let id = workspace
+                    .read(cx)
+                    .selected
+                    .clone()
+                    .expect("selected session");
+                let workspace = workspace.read(cx);
+                this.approvals(&workspace, &id, &panel)
+                    .expect("pending cards")
+            })
+        }
+    }
+
+    #[gpui_kit::test]
+    fn two_pending_cards_have_distinct_button_ids_and_route_clicks(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use std::collections::HashSet;
+        use std::sync::Arc;
+
+        use gpui_kit::test::TestWindowExt as _;
+        use gpui_kit::{AppContext as _, Modifiers, Role};
+        use store::Store;
+
+        use crate::app_state::{AppState, Mode};
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::apply(cx);
+        });
+        let store = Arc::new(Store::open_in_memory().expect("in-memory store"));
+        let mode = Mode {
+            demo: true,
+            ..Default::default()
+        };
+        let (host, cx) = cx.add_window_view(|window, cx| {
+            let app = cx.new(|_| AppState::new(store, mode));
+            let panel = cx.new(|cx| super::super::panel::OmpPanel::new(app, window, cx));
+            panel.update(cx, |panel, cx| {
+                panel.workspace.update(cx, |workspace, cx| {
+                    let id = workspace.selected.clone().expect("selected session");
+                    let session = workspace.session_mut(&id).expect("session");
+                    session
+                        .approvals
+                        .push(pending("req-a", "select", &["Allow A"]));
+                    session
+                        .approvals
+                        .push(pending("req-b", "select", &["Allow B"]));
+                    session.approvals.push(pending("in-a", "input", &[]));
+                    session.approvals.push(pending("in-b", "input", &[]));
+                    cx.notify();
+                });
+            });
+            CardHost { panel }
+        });
+
+        let buttons = cx.update(|window, cx| {
+            window.render_frame(cx);
+            gpui_kit::base::test_support::snapshots(window)
+                .into_iter()
+                .filter(|snap| snap.role() == Some(Role::Button))
+                .collect::<Vec<_>>()
+        });
+        assert!(
+            buttons.len() >= 6,
+            "expected a choice, submit, and cancel on two cards, got {}",
+            buttons.len()
+        );
+        let mut seen = HashSet::new();
+        for button in &buttons {
+            let id = button.path().last().expect("button id").to_string();
+            assert!(seen.insert(id.clone()), "shared button id {id}");
+        }
+        let named = |request_id: &str, role: &str| {
+            buttons.iter().any(|button| {
+                let id = button.path().last().unwrap().to_string();
+                id.contains(request_id) && id.contains(role)
+            })
+        };
+        assert!(
+            named("req-a", "choice-0"),
+            "req-a choice id missing: {seen:?}"
+        );
+        assert!(
+            named("req-b", "choice-0"),
+            "req-b choice id missing: {seen:?}"
+        );
+        assert!(named("in-a", "submit"), "in-a submit id missing: {seen:?}");
+        assert!(named("in-a", "cancel"), "in-a cancel id missing: {seen:?}");
+        assert!(named("in-b", "submit"), "in-b submit id missing: {seen:?}");
+        assert!(named("in-b", "cancel"), "in-b cancel id missing: {seen:?}");
+
+        let click = |cx: &mut gpui_kit::VisualTestContext, request_id: &str, role: &str| {
+            let button = cx.update(|window, app| {
+                window.render_frame(app);
+                gpui_kit::base::test_support::snapshots(window)
+                    .into_iter()
+                    .find(|snap| {
+                        snap.role() == Some(Role::Button)
+                            && snap.path().last().is_some_and(|id| {
+                                let id = id.to_string();
+                                id.contains(request_id) && id.contains(role)
+                            })
+                    })
+                    .unwrap_or_else(|| panic!("no {role} button for {request_id}"))
+            });
+            cx.simulate_click(button.bounds().center(), Modifiers::default());
+            cx.run_until_parked();
+        };
+        click(cx, "req-b", "choice-0");
+        click(cx, "in-b", "cancel");
+        let pending = cx.update(|_, app| {
+            host.read(app)
+                .panel
+                .read(app)
+                .workspace
+                .read(app)
+                .selected_session()
+                .expect("selected session")
+                .approvals
+                .pending()
+                .iter()
+                .map(|request| request.id.clone())
+                .collect::<Vec<_>>()
+        });
+        assert!(
+            !pending.iter().any(|id| id == "req-b"),
+            "click on req-b answered another card: {pending:?}"
+        );
+        assert!(
+            pending.iter().any(|id| id == "req-a"),
+            "click on req-b also answered req-a: {pending:?}"
+        );
+        assert!(
+            !pending.iter().any(|id| id == "in-b"),
+            "cancel on in-b answered another card: {pending:?}"
+        );
+        assert!(
+            pending.iter().any(|id| id == "in-a"),
+            "cancel on in-b also answered in-a: {pending:?}"
+        );
     }
 }
