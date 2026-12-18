@@ -6,7 +6,7 @@
 //! [`PREFIX_BYTES`] of each file are read and transcripts are never parsed.
 
 use std::fs::{self, File};
-use std::io::Read;
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -14,6 +14,12 @@ use serde_json::Value;
 
 /// The title slot (256 bytes) and the header must fit in this prefix.
 const PREFIX_BYTES: u64 = 4096;
+
+/// How far past the header an untitled file is searched for its first message.
+const SCAN_BYTES: u64 = 256 * 1024;
+
+/// Bytes of each entry line inspected to recognise a `message` entry.
+const HEAD_BYTES: usize = 24;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionSummary {
@@ -61,7 +67,7 @@ fn summarize(path: &Path) -> Option<SessionSummary> {
     }
     let modified = meta.modified().ok()?;
     let mut prefix = Vec::new();
-    file.take(PREFIX_BYTES).read_to_end(&mut prefix).ok()?;
+    (&file).take(PREFIX_BYTES).read_to_end(&mut prefix).ok()?;
     let complete = (prefix.len() as u64) < PREFIX_BYTES;
 
     // A line only counts once its newline is inside the prefix, or the file ended.
@@ -91,8 +97,11 @@ fn summarize(path: &Path) -> Option<SessionSummary> {
     let title = slot_title.or_else(|| non_empty(first.get("title")));
     let parent = non_empty(first.get("parentSession"));
 
-    if title.is_none() && !has_message(rest) {
-        return None;
+    if title.is_none() {
+        let offset = (prefix.len() - rest.len()) as u64;
+        if !has_entries(file, offset, meta.len())? {
+            return None;
+        }
     }
     Some(SessionSummary {
         id,
@@ -108,11 +117,51 @@ fn non_empty(v: Option<&Value>) -> Option<String> {
     v?.as_str().filter(|s| !s.is_empty()).map(str::to_owned)
 }
 
-/// An untitled file is an empty stub unless a `message` entry appears after the
-/// header. Matches the line prefix only (the entry may be cut off by the 4 KiB
-/// window), so no transcript JSON is parsed.
-fn has_message(after_header: &[u8]) -> bool {
-    after_header
-        .split(|&b| b == b'\n')
-        .any(|l| l.starts_with(br#"{"type":"message""#))
+/// An untitled file is an empty stub unless a `message` entry follows the
+/// header. Entry lines are walked without buffering them (only the first
+/// [`HEAD_BYTES`] of each are kept), for at most [`SCAN_BYTES`] past the header;
+/// a file that goes on beyond that without a message is treated as non-empty.
+fn has_entries(mut file: File, offset: u64, len: u64) -> Option<bool> {
+    file.seek(SeekFrom::Start(offset)).ok()?;
+    let mut reader = BufReader::new(file);
+    let mut scanned = 0u64;
+    let mut head = [0u8; HEAD_BYTES];
+    let mut head_len = 0;
+    let mut at_line_start = true;
+    while scanned < SCAN_BYTES {
+        let buf = reader.fill_buf().ok()?;
+        if buf.is_empty() {
+            // EOF; an unterminated final line still counts.
+            let last = !at_line_start && head[..head_len].starts_with(br#"{"type":"message""#);
+            return Some(last);
+        }
+        let take = buf.len().min((SCAN_BYTES - scanned) as usize);
+        let mut used = 0;
+        while used < take {
+            if at_line_start {
+                head_len = 0;
+                at_line_start = false;
+            }
+            let chunk = &buf[used..take];
+            let end = chunk.iter().position(|&b| b == b'\n');
+            let line_part = &chunk[..end.unwrap_or(chunk.len())];
+            let room = HEAD_BYTES - head_len;
+            let n = line_part.len().min(room);
+            head[head_len..head_len + n].copy_from_slice(&line_part[..n]);
+            head_len += n;
+            used += line_part.len();
+            if end.is_some() {
+                used += 1;
+                at_line_start = true;
+                if head[..head_len].starts_with(br#"{"type":"message""#) {
+                    return Some(true);
+                }
+            }
+        }
+        reader.consume(take);
+        scanned += take as u64;
+    }
+    // Past the bound with no message seen: more content than boilerplate.
+    // An unterminated final line is still checked above only when it ended.
+    Some(offset + scanned < len || head[..head_len].starts_with(br#"{"type":"message""#))
 }

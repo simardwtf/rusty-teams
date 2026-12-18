@@ -220,3 +220,55 @@ fn parent_session_is_reported() {
     );
     assert_eq!(find_by_id(&all, "202f07fd34cf").parent, None);
 }
+
+/// Real stub fixture (slot + header + real custom entries) with `extra` appended.
+fn stub_with(extra: &[u8]) -> tempfile::TempDir {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("b");
+    fs::create_dir(&dir).unwrap();
+    let real = fixtures().join(
+        "--work-my proj-été--/2026-12-17T22-25-19-819Z_01a2861c-1fcb-715f-b139-86ce9fdba780.jsonl",
+    );
+    let mut bytes = fs::read(real).unwrap();
+    bytes.extend_from_slice(extra);
+    fs::write(dir.join("t_stub.jsonl"), bytes).unwrap();
+    tmp
+}
+
+fn custom_preamble(min_bytes: usize) -> Vec<u8> {
+    let line = format!(
+        "{{\"type\":\"custom\",\"customType\":\"date-cwd-reminder\",\"id\":\"ab12cd34\",\"parentId\":null,\"timestamp\":\"2026-12-17T22:25:19.829Z\",\"data\":{{\"text\":\"{}\"}}}}\n",
+        "r".repeat(1000)
+    );
+    line.as_bytes().repeat(min_bytes / line.len() + 1)
+}
+
+#[test]
+fn untitled_session_with_a_message_after_a_large_custom_preamble_is_listed() {
+    let mut extra = custom_preamble(44_000);
+    extra.extend_from_slice(
+        b"{\"type\":\"message\",\"id\":\"m1\",\"parentId\":null,\"message\":{\"role\":\"user\",\"content\":\"hi\"}}\n",
+    );
+    let tmp = stub_with(&extra);
+    let all = scan_sessions(tmp.path());
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0].title, None);
+    assert_eq!(all[0].id, "01a2861c-1fcb-715f-b139-86ce9fdba780");
+}
+
+#[test]
+fn header_only_stub_with_custom_entries_is_still_skipped() {
+    let tmp = stub_with(&custom_preamble(44_000));
+    assert!(scan_sessions(tmp.path()).is_empty());
+}
+
+#[test]
+fn huge_single_line_does_not_blow_memory_or_panic() {
+    // A 64 MiB line after the header: skipped in bounded memory; the file
+    // exceeds the scan bound without a message, so it counts as non-empty.
+    let mut extra = b"{\"type\":\"custom\",\"data\":\"".to_vec();
+    extra.extend(std::iter::repeat_n(b'x', 64 << 20));
+    extra.extend_from_slice(b"\"}\n");
+    let tmp = stub_with(&extra);
+    assert_eq!(scan_sessions(tmp.path()).len(), 1);
+}
