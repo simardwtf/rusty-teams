@@ -105,7 +105,7 @@ Expect dropped audio or video, failed joins and crashes. For an important call, 
 - omp must be installed on the computer, version 19.7.1 or newer. The app does not include it. Tested with omp 19.7.1 and 19.8.1, on Linux only
 - Uses its own omp profile, separate from the omp in your terminal, and asks before commands and file changes
 - Teams tools for omp are off by default. While they are on, omp asks before every Teams tool call. [ADR 0052](docs/decisions/0052-omp-workspace-sidecar.md) says what this protects and what it does not
-- To hand one message to your normal omp instead, add omp as an agent under Settings > Agents
+- To hand one message to your normal omp instead, add omp as an agent under Settings > Agents. Build with that agent uses `--approval-mode write`: omp can read and write files anywhere you can, not only in the build folder, without asking. The action form says so.
 
 </details>
 

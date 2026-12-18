@@ -150,6 +150,23 @@ impl AgentAction {
         }
     }
 
+    /// omp's Build arguments are `--approval-mode write` with the built-in
+    /// tools kept. That lets write and edit act anywhere the user can, not
+    /// only in the build folder, without asking. Answer drops those tools,
+    /// so it does not.
+    pub fn warns_unscoped_writes(&self, profile: &AgentProfile) -> bool {
+        if !is_omp(profile) {
+            return false;
+        }
+        let args = self.extra_args_for(profile);
+        let parts: Vec<&str> = args.split_whitespace().collect();
+        let write = parts
+            .windows(2)
+            .any(|pair| *pair == ["--approval-mode", "write"]);
+        let tools_dropped = parts.windows(2).any(|pair| pair[0] == "--tools");
+        write && !tools_dropped
+    }
+
     /// Default actions saved before 0.6.2 had web tools, the home folder and auto permissions; untouched ones get the safer defaults.
     pub(crate) fn migrate_defaults(&mut self) {
         let replace = |field: &mut String, legacy: &str, current: &str| {
@@ -355,6 +372,19 @@ mod tests {
         }
     }
 
+    #[test]
+    fn omp_build_warns_that_writes_are_not_limited_to_the_build_folder() {
+        let omp = AgentProfile::omp_host();
+        assert!(AgentAction::build_this("omp").warns_unscoped_writes(&omp));
+        assert!(!AgentAction::answer_this("omp").warns_unscoped_writes(&omp));
+        let claude = AgentProfile::claude_host();
+        assert!(!AgentAction::build_this("claude").warns_unscoped_writes(&claude));
+        let edited = AgentAction {
+            extra_args: "--model x".into(),
+            ..AgentAction::build_this("omp")
+        };
+        assert!(!edited.warns_unscoped_writes(&omp));
+    }
     #[test]
     fn omp_open_session_command_pins_the_approval_mode() {
         let command = AgentProfile::omp_host().open_session_command;

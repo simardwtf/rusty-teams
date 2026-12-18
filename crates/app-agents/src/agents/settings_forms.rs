@@ -624,6 +624,21 @@ impl AgentsSettings {
                     args_problem,
                 )
                 .into_any_element(),
+                {
+                    let warns = settings.agents.iter().any(|agent| {
+                        agent.id == action.agent_id && action.warns_unscoped_writes(agent)
+                    });
+                    if warns {
+                        div()
+                            .w_full()
+                            .text_size(px(12.))
+                            .text_color(theme::red_soft())
+                            .child(tr("agents.settings.omp_build_warning"))
+                            .into_any_element()
+                    } else {
+                        div().into_any_element()
+                    }
+                },
                 h_flex()
                     .w_full()
                     .justify_end()
