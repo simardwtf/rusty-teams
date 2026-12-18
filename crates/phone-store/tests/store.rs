@@ -358,6 +358,40 @@ fn sent_since_counts_sending_sent_unknown_only() {
 }
 
 #[test]
+fn unclaim_returns_only_sending_rows_to_queued() {
+    let store = PhoneStore::open_in_memory().unwrap();
+    let c = conv(&store);
+    let id = store.insert_outgoing(c, "hi").unwrap();
+    assert!(!store.unclaim(id).unwrap(), "a queued row is left alone");
+    assert!(store.claim_for_send(id).unwrap());
+    assert!(store.unclaim(id).unwrap());
+    let row = store.message(id).unwrap().unwrap();
+    assert_eq!((row.status, row.sent_at), (MessageStatus::Queued, None));
+    assert_eq!(
+        store.sent_since(Utc::now() - Duration::hours(24)).unwrap(),
+        0
+    );
+    // The request never left, so the row can be claimed again.
+    assert!(store.claim_for_send(id).unwrap());
+
+    assert!(store.mark_sent(id, "p1").unwrap());
+    let rejected = store.insert_outgoing(c, "r").unwrap();
+    store.claim_for_send(rejected).unwrap();
+    store.mark_rejected(rejected, "invalid_dst").unwrap();
+    let unknown = store.insert_outgoing(c, "u").unwrap();
+    store.claim_for_send(unknown).unwrap();
+    store.mark_unknown(unknown).unwrap();
+    for (id, status) in [
+        (id, MessageStatus::Sent),
+        (rejected, MessageStatus::Rejected),
+        (unknown, MessageStatus::Unknown),
+    ] {
+        assert!(!store.unclaim(id).unwrap(), "{status:?}");
+        assert_eq!(store.message(id).unwrap().unwrap().status, status);
+    }
+}
+
+#[test]
 fn conversations_sort_newest_first_with_alias() {
     let store = PhoneStore::open_in_memory().unwrap();
     store

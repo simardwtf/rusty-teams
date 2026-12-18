@@ -202,6 +202,16 @@ impl PhoneStore {
         )? == 1)
     }
 
+    /// `sending` → `queued` when the provider answered that the message was not sent (the
+    /// request never left); clears the claim time. False, changing nothing, for any other status.
+    pub fn unclaim(&self, id: MessageId) -> Result<bool> {
+        Ok(self.conn().execute(
+            "UPDATE phone_messages SET status = 'queued', sent_at = NULL
+             WHERE id = ?1 AND status = 'sending'",
+            [id.0],
+        )? == 1)
+    }
+
     /// `rejected` or `unknown` → `queued` for a user-requested retry (`sent_at` is kept). The caller must have
     /// the user's confirmation for `unknown` rows (the first send may have gone out).
     pub fn requeue(&self, id: MessageId) -> Result<bool> {
