@@ -731,16 +731,28 @@ fn registration_present(path: &Path) -> bool {
     match read_existing(path) {
         Ok(Existing::Missing | Existing::Folder) => false,
         Ok(Existing::Symlink) | Err(_) => true,
-        Ok(Existing::File(bytes)) => {
-            let Ok(mut doc) = serde_json::from_slice::<Value>(&bytes) else {
-                return false;
-            };
-            let server = doc
-                .get_mut("mcpServers")
-                .and_then(|servers| servers.get_mut(TEAMS_SERVER));
-            server.map(clear_secrets).is_some()
-        }
+        Ok(Existing::File(bytes)) => has_teams_server(&bytes),
     }
+}
+
+/// Whether `bytes` (an `mcp.json`) registers a `teams` server.
+fn has_teams_server(bytes: &[u8]) -> bool {
+    let Ok(mut doc) = serde_json::from_slice::<Value>(bytes) else {
+        return false;
+    };
+    let server = doc
+        .get_mut("mcpServers")
+        .and_then(|servers| servers.get_mut(TEAMS_SERVER));
+    server.map(clear_secrets).is_some()
+}
+
+/// Whether the profile's `mcp.json` is a regular file that registers a
+/// `teams` server: the bridge's token may be on disk. A symlink there is not
+/// the bridge's (it never writes through one), and a file that cannot be
+/// read holds nothing omp could read either.
+pub fn registration_on_disk(profile: &ProfileDir) -> bool {
+    let path = profile.agent_dir().join(MCP_FILE);
+    matches!(read_existing(&path), Ok(Existing::File(bytes)) if has_teams_server(&bytes))
 }
 
 enum Existing {

@@ -1179,6 +1179,18 @@ mod host {
             .unwrap();
         assert!(matches!(err, HostError::ProfileUnprotected), "{err}");
         assert!(fake.spawns().is_empty(), "a child started");
+        // Only an absolute entry is known to cover omp's folder: omp
+        // resolves a relative one against the session's folder, and an
+        // empty one must not count as covering everything.
+        for list in [r#"[""]"#, r#"["."]"#, r#"["relative/dir"]"#, r#"["~"]"#] {
+            fake.put("restricted.project.json", list);
+            let err = pinned.start_session(fake.cwd(), None).await.err().unwrap();
+            assert!(
+                matches!(err, HostError::ProfileUnprotected),
+                "{list}: {err}"
+            );
+        }
+        assert!(fake.spawns().is_empty(), "a child started");
         // Without the bridge nothing is held.
         let plain = fake.host(defaults());
         within(plain.start_session(fake.cwd(), None)).await.unwrap();
@@ -1187,6 +1199,33 @@ mod host {
         // the profile's root alone, next to an entry of the project's own.
         let covering = json!(["/elsewhere", held[0]]);
         fake.put("restricted.project.json", &covering.to_string());
+        within(pinned.start_session(fake.cwd(), None))
+            .await
+            .unwrap();
+        pinned.shutdown(false).await;
+    }
+
+    /// With the bridge's registration on disk, omp's folder must be
+    /// restricted where the session runs whatever the profile's own list
+    /// says: a `config.yml` omp cannot read falls back to no list at all.
+    #[tokio::test]
+    async fn a_pinned_host_requires_the_restriction_while_the_token_is_on_disk() {
+        let fake = Fake::new();
+        fake.script(handshake());
+        std::fs::write(
+            fake.root.path().join("agent/mcp.json"),
+            r#"{"mcpServers": {"teams": {"type": "http", "url": "http://127.0.0.1:1/mcp"}}}"#,
+        )
+        .unwrap();
+        let pinned = fake
+            .host(defaults())
+            .with_approval_pin(Some("always-ask".to_owned()));
+        let err = pinned.start_session(fake.cwd(), None).await.err().unwrap();
+        assert!(matches!(err, HostError::ProfileUnprotected), "{err}");
+        assert!(fake.spawns().is_empty(), "a child started");
+        // Restricted, as the bridge holds it: the session starts.
+        let held = omp::bridge::protected_folders(&ProfileDir::new(fake.root.path())).unwrap();
+        fake.put("restricted.json", &json!(held).to_string());
         within(pinned.start_session(fake.cwd(), None))
             .await
             .unwrap();

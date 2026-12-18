@@ -878,9 +878,12 @@ impl OmpHost {
             let agent = std::fs::canonicalize(profile.agent_dir()).map_err(|e| {
                 HostError::Cli(format!("could not resolve omp's profile folder: {e}"))
             })?;
-            // Where the profile itself restricts it (the bridge set that),
-            // it must still be restricted where the session runs.
-            if !covers(&self.restricted_folders(profile.root()).await?, &agent) {
+            // It must be restricted where the session runs when the token
+            // is on disk (whatever the profile's own list says: a config
+            // omp cannot read falls back to no list at all), and when the
+            // profile itself restricts it (the bridge set that).
+            let token_on_disk = crate::bridge::registration_on_disk(profile);
+            if !token_on_disk && !covers(&self.restricted_folders(profile.root()).await?, &agent) {
                 return Ok(());
             }
             if covers(&self.restricted_folders(cwd).await?, &agent) {
@@ -990,12 +993,16 @@ fn unasked_tools_allowed(policy: Option<&Value>) -> Vec<String> {
 }
 
 /// Whether one of `folders` (a `tools.restrictedFolders` list) is `target`
-/// or a folder above it. An entry that does not resolve (omp would expand
-/// `~`, say) counts only as it is written.
+/// or a folder above it. Only an absolute entry counts: omp resolves a
+/// relative one against the session's folder and expands `~` with its own
+/// home, neither of which this process can stand in for (and an empty entry
+/// would otherwise cover every path).
 fn covers(folders: &[String], target: &Path) -> bool {
     folders.iter().any(|folder| {
-        let folder = std::fs::canonicalize(folder).unwrap_or_else(|_| PathBuf::from(folder));
-        target.starts_with(folder)
+        let folder = Path::new(folder);
+        folder.is_absolute()
+            && target
+                .starts_with(std::fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf()))
     })
 }
 

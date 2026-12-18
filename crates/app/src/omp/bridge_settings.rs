@@ -337,21 +337,22 @@ fn watch(cx: &mut Context<OmpWorkspace>) -> Task<()> {
                 .ok()
                 .map(|meta| (meta.modified().ok(), meta.len()));
             this.update(cx, |ws, cx| {
-                // A hold that failed took the registration away: once the
-                // settings hold again, the endpoint is registered again.
-                if !held.is_registered() {
+                // A hold that failed took the registration away. Once the
+                // settings hold again (the mode may still come from another
+                // layer: sessions are pinned), the endpoint is registered
+                // again. Only then: a registration that could not be written
+                // waits for the endpoint to change.
+                let recovered = !held.is_registered()
+                    && matches!(result, Ok(_) | Err(BridgeError::Overridden(_)));
+                if recovered {
                     ws.bridge_endpoint = None;
+                    ws.bridge_model.set_error(None);
+                    endpoint_changed(ws, cx);
                 }
                 match result {
-                    Ok(changed) => {
-                        if ws.bridge_endpoint.is_none() {
-                            endpoint_changed(ws, cx);
-                        }
-                        if !changed {
-                            return;
-                        }
-                        ws.bridge_model.reasserted();
-                    }
+                    Ok(false) if !recovered => return,
+                    Ok(false) => {}
+                    Ok(true) => ws.bridge_model.reasserted(),
                     Err(BridgeError::Overridden(layer)) => ws.bridge_model.overridden(layer),
                     Err(error) => ws.bridge_model.set_error(Some(error.to_string())),
                 }
