@@ -40,3 +40,9 @@ fn providers_are_object_safe() {
     fn _sms(_: Arc<dyn SmsProvider>) {}
     fn _sip(_: Arc<dyn SipProvider>) {}
 }
+
+#[test]
+fn param_name_is_case_insensitive() {
+    let out = Scrubber::default().scrub("x?API_Password=abc&y=1");
+    assert_eq!(out, "x?API_Password=***&y=1");
+}

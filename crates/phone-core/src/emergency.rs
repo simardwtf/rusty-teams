@@ -1,6 +1,8 @@
 use std::fmt;
 
-use crate::number::{CountryCode, NumberError, PhoneNumber, normalise_dial_digits};
+use crate::number::{
+    CountryCode, NumberError, PhoneNumber, normalise_dial_digits, strip_exit_prefix,
+};
 
 /// Emergency numbers refused for dialling (North America, EU, UK, AU, and common national ones).
 pub const EMERGENCY_NUMBERS: &[&str] = &[
@@ -13,17 +15,28 @@ pub const EMERGENCY_NUMBERS: &[&str] = &[
 /// Fails closed: when the input does not normalise, the match runs on its digits alone
 /// (full-width digits folded to ASCII, everything else dropped).
 pub fn is_emergency(input: &str) -> bool {
-    let digits = match normalise_dial_digits(input) {
-        Ok(n) => n.trim_start_matches('+').to_owned(),
-        Err(_) => input
-            .chars()
-            .filter_map(|c| match c {
-                '0'..='9' => Some(c),
-                '\u{FF10}'..='\u{FF19}' => char::from_u32(c as u32 - 0xFF10 + '0' as u32),
-                _ => None,
-            })
-            .collect(),
+    let (digits, has_plus) = match normalise_dial_digits(input) {
+        Ok(n) => (n.trim_start_matches('+').to_owned(), n.starts_with('+')),
+        Err(_) => (
+            input
+                .chars()
+                .filter_map(|c| match c {
+                    '0'..='9' => Some(c),
+                    '\u{FF10}'..='\u{FF19}' => char::from_u32(c as u32 - 0xFF10 + '0' as u32),
+                    _ => None,
+                })
+                .collect(),
+            false,
+        ),
     };
+    if matches_emergency(&digits) {
+        return true;
+    }
+    // International exit prefix (011, 0011, 00) before a country code.
+    !has_plus && strip_exit_prefix(&digits).is_some_and(matches_emergency)
+}
+
+fn matches_emergency(digits: &str) -> bool {
     EMERGENCY_NUMBERS
         .iter()
         .any(|e| match digits.strip_suffix(e) {

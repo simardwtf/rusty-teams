@@ -28,6 +28,12 @@ pub struct Scrubber {
 const MASK: &str = "***";
 const PARAM: &str = "api_password=";
 
+fn find_param(s: &str) -> Option<usize> {
+    s.as_bytes()
+        .windows(PARAM.len())
+        .position(|w| w.eq_ignore_ascii_case(PARAM.as_bytes()))
+}
+
 impl Scrubber {
     pub fn add(&mut self, secret: &Secret) {
         if secret.expose().is_empty() {
@@ -42,7 +48,7 @@ impl Scrubber {
     pub fn scrub(&self, text: &str) -> String {
         let mut out = String::with_capacity(text.len());
         let mut rest = text;
-        while let Some(i) = rest.find(PARAM) {
+        while let Some(i) = find_param(rest) {
             out.push_str(&rest[..i + PARAM.len()]);
             out.push_str(MASK);
             let after = &rest[i + PARAM.len()..];

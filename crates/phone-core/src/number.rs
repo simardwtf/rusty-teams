@@ -42,6 +42,7 @@ impl PhoneNumber {
         let norm = normalise_dial_digits(input)?;
         let digits = match norm.strip_prefix('+') {
             Some(d) => d.to_owned(),
+            None if let Some(rest) = strip_exit_prefix(&norm) => rest.to_owned(),
             None => {
                 let cc = default_country.0.to_string();
                 if cc == "1" && norm.len() == 11 && norm.starts_with('1') {
@@ -81,6 +82,13 @@ impl fmt::Display for PhoneNumber {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.e164)
     }
+}
+
+/// Strips an international exit prefix (`0011`, `011`, `00`) from a digit string.
+pub(crate) fn strip_exit_prefix(digits: &str) -> Option<&str> {
+    ["0011", "011", "00"]
+        .iter()
+        .find_map(|p| digits.strip_prefix(p))
 }
 
 /// Length (1–3) of the country calling code at the start of `digits`.

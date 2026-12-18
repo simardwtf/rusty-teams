@@ -60,3 +60,20 @@ fn normalise_forms() {
     assert_eq!(normalise_dial_digits("   "), Err(NumberError::Empty));
     assert_eq!(normalise_dial_digits("4+3"), Err(NumberError::InvalidChar));
 }
+
+#[test]
+fn exit_prefix_is_not_a_country_code() {
+    let c = CountryCode::NANP;
+    assert_eq!(
+        PhoneNumber::parse("011 44 20 7946 0000", c)
+            .unwrap()
+            .as_e164(),
+        "+442079460000"
+    );
+    assert_eq!(
+        PhoneNumber::parse("0044 20 7946 0000", c)
+            .unwrap()
+            .as_e164(),
+        "+442079460000"
+    );
+}

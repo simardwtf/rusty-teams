@@ -1,4 +1,4 @@
-use phone_core::{CountryCode, DialError, Dialable, is_emergency};
+use phone_core::{CountryCode, DialError, Dialable, EMERGENCY_NUMBERS, is_emergency};
 
 const TABLE: &[(&str, bool)] = &[
     ("911", true),
@@ -23,6 +23,13 @@ const TABLE: &[(&str, bool)] = &[
     ("９１１", true),
     ("911\u{200b}", true),
     ("19110", true),
+    ("011 1 911", true),
+    ("0111911", true),
+    ("00 44 999", true),
+    ("0044999", true),
+    ("011 33 112", true),
+    ("0011 61 000", true),
+    ("011 44 20 7946 0000", false),
     ("+1 438 555 0199", false),
     ("4385550142", false),
     ("+1 911 555 0100", false),
@@ -52,4 +59,23 @@ fn dialable_refuses_every_blocked_row() {
 fn dialable_exposes_normalised_number() {
     let d = Dialable::new("4385550142", CountryCode::NANP).unwrap();
     assert_eq!(d.number().as_e164(), "+14385550142");
+}
+
+#[test]
+fn every_listed_number_is_blocked_in_all_forms() {
+    for e in EMERGENCY_NUMBERS {
+        for form in [
+            e.to_string(),
+            format!("+1 {e}"),
+            format!("+44 {e}"),
+            format!("tel:{e}"),
+        ] {
+            assert!(is_emergency(&form), "{form}");
+            assert_eq!(
+                Dialable::new(&form, CountryCode::NANP).err(),
+                Some(DialError::Emergency),
+                "{form}"
+            );
+        }
+    }
 }
