@@ -1690,6 +1690,7 @@ pub fn describe(error: &HostError) -> (String, Option<String>) {
             "omp.error.bridge_allowed",
             &[("tools", tools.join(", ").as_str())],
         ),
+        HostError::ProfileUnprotected => tr("omp.error.bridge_unprotected"),
         HostError::TooManyLive => tr("omp.error.too_many"),
         HostError::ModelRestore { saved } => {
             tr_with("omp.error.model_restore", &[("model", saved.as_str())])

@@ -44,7 +44,9 @@
 //! <mode>`, which outranks the profile's, a project's and an overlay's
 //! config. The Teams bridge pins the asking mode while it is on; a pinned
 //! start is also refused where a `tools.approval` rule (which outranks every
-//! mode) lets a Teams tool run without asking. A child
+//! mode) lets a tool outside the read tier run without asking, or where the
+//! folder's config drops the profile's own folders from
+//! `tools.restrictedFolders` (a project's list replaces the profile's). A child
 //! being started holds the pin's read lock until it is committed, and omp
 //! reads its MCP config before `ready`, so a repin (which holds the write
 //! lock while the bridge changes the registration) never meets a child that
@@ -83,8 +85,10 @@ const APPROVAL_KEY: &str = "tools.approvalMode";
 const UNSAFE_APPROVAL_MODE: &str = "yolo";
 /// Per-tool approval rules; `allow` outranks every approval mode.
 const TOOL_POLICY_KEY: &str = "tools.approval";
-/// Tools of the Teams MCP server, as omp names them.
-const TEAMS_TOOL_PREFIX: &str = "mcp__teams_";
+/// Tools omp runs without asking in every approval mode: an `allow` rule on
+/// one of them changes nothing. Every other tool (shell, edits, subagents,
+/// each MCP tool) must ask while Teams text can reach a session.
+const READ_TIER_TOOLS: &[&str] = &["read", "grep", "glob", "find"];
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -212,10 +216,17 @@ pub enum HostError {
     #[error("omp's effective {APPROVAL_KEY} is {found}, which approves every tool call")]
     UnsafeApprovalMode { found: String },
     /// The host is pinned (the Teams bridge is on) and `tools.approval`, as
-    /// it applies in the session's folder, lets these Teams tools run
-    /// without asking.
+    /// it applies in the session's folder, lets these tools (anything
+    /// outside the read tier, or a wildcard rule) run without asking.
     #[error("the Teams bridge is on and tools.approval would run {} without asking", .tools.join(", "))]
     TeamsToolsAllowed { tools: Vec<String> },
+    /// The host is pinned and the session folder's config takes the
+    /// profile's own folders out of `tools.restrictedFolders`: omp would
+    /// read the profile (the bridge's token) without asking there.
+    #[error(
+        "the Teams bridge is on and this folder's omp config does not keep omp's profile in tools.restrictedFolders"
+    )]
+    ProfileUnprotected,
     #[error("the host is shutting down")]
     ShuttingDown,
     /// `open_session` did not answer in time; the child was stopped.
@@ -839,17 +850,58 @@ impl OmpHost {
                 .await?;
             let answer: Value = serde_json::from_slice(&out)
                 .map_err(|e| HostError::Cli(format!("omp config get answered badly: {e}")))?;
-            let tools = teams_tools_allowed(answer.get("value"));
+            let tools = unasked_tools_allowed(answer.get("value"));
             if tools.is_empty() {
                 Ok(())
             } else {
                 Err(HostError::TeamsToolsAllowed { tools })
             }
         };
-        let (approval, policy, lease) = tokio::join!(approval, policy, lease);
+        let folders = async {
+            if !pinned {
+                return Ok(());
+            }
+            let profile = &self.inner.profile;
+            let held = crate::bridge::protected_folders(profile).map_err(|e| {
+                HostError::Cli(format!("could not resolve omp's profile folder: {e}"))
+            })?;
+            // What the profile itself restricts (the bridge set it) must
+            // still be restricted where the session runs.
+            let kept = self.restricted_folders(profile.root()).await?;
+            let required: Vec<&String> = held.iter().filter(|f| kept.contains(f)).collect();
+            if required.is_empty() {
+                return Ok(());
+            }
+            let here = self.restricted_folders(cwd).await?;
+            if required.iter().all(|f| here.contains(f)) {
+                Ok(())
+            } else {
+                Err(HostError::ProfileUnprotected)
+            }
+        };
+        let (approval, policy, folders, lease) = tokio::join!(approval, policy, folders, lease);
         approval?;
         policy?;
+        folders?;
         lease
+    }
+
+    /// `tools.restrictedFolders` as it applies in `cwd`.
+    async fn restricted_folders(&self, cwd: &Path) -> Result<Vec<String>, HostError> {
+        let key = crate::bridge::RESTRICTED_FOLDERS_KEY;
+        let out = self.run_cli(&["config", "get", key, "--json"], cwd).await?;
+        let answer: Value = serde_json::from_slice(&out)
+            .map_err(|e| HostError::Cli(format!("omp config get answered badly: {e}")))?;
+        Ok(answer
+            .get("value")
+            .and_then(Value::as_array)
+            .map(|folders| {
+                folders
+                    .iter()
+                    .filter_map(|f| f.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default())
     }
 
     /// Runs `omp <args>` in the profile's environment; its stdout.
@@ -884,22 +936,26 @@ impl OmpHost {
     }
 }
 
-/// The Teams tools a `tools.approval` record lets run without asking (omp
-/// trims and case-folds the rule).
-fn teams_tools_allowed(policy: Option<&Value>) -> Vec<String> {
+/// The tools a `tools.approval` record lets run without asking (omp trims
+/// and case-folds the rule) that must ask while the host is pinned: every
+/// tool outside the read tier, and every wildcard rule. Sorted.
+fn unasked_tools_allowed(policy: Option<&Value>) -> Vec<String> {
     let Some(Value::Object(policy)) = policy else {
         return Vec::new();
     };
-    policy
+    let mut tools: Vec<String> = policy
         .iter()
         .filter(|(tool, rule)| {
-            tool.starts_with(TEAMS_TOOL_PREFIX)
-                && rule
-                    .as_str()
-                    .is_some_and(|rule| rule.trim().eq_ignore_ascii_case("allow"))
+            let allowed = rule
+                .as_str()
+                .is_some_and(|rule| rule.trim().eq_ignore_ascii_case("allow"));
+            let tool = tool.trim();
+            allowed && (tool.contains(['*', '?']) || !READ_TIER_TOOLS.contains(&tool))
         })
         .map(|(tool, _)| tool.clone())
-        .collect()
+        .collect();
+    tools.sort();
+    tools
 }
 
 /// `open_session` on a fresh child; a saved model that cannot be restored

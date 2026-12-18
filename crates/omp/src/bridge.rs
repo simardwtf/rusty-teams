@@ -35,18 +35,40 @@
 //! - A live RPC child keeps the MCP servers it found at start: a registration
 //!   written 0, 300 or 1000 ms after `ready` never reached it, and one removed
 //!   while it ran (even with `disabledServers`) still served its calls.
+//! - The read tier (19.8.1): under `always-ask` a `read` of the profile's
+//!   `mcp.json` ran with no prompt. With the profile's folders in
+//!   `tools.restrictedFolders` the same read asked (`Allow tool: read`,
+//!   `Reason: Restricted folder`), also under a `tools.approval` rule
+//!   `read: allow`, and the token did not reach the model. `omp config set`
+//!   takes the list as JSON. A project's `tools.restrictedFolders` replaces
+//!   the profile's list (`omp config get` in the project showed only the
+//!   project's entries).
 //! - `omp config get` takes about 130 ms once warm.
 //!
 //! # What the bridge does with that
 //!
 //! - On: `mcpServers.teams` (http, the app's loopback URL, the bearer header)
 //!   in the profile's `mcp.json`: mode 0600 in a 0700 folder, written to a
-//!   new temp file and renamed into place, so a symlink there is replaced,
-//!   never followed. `tools.approvalMode` is set to the asking mode through
+//!   new temp file and renamed into place. A symlink there is refused: it
+//!   is neither followed nor replaced (the user's file behind it stays
+//!   theirs), and an unchanged file is not rewritten. `tools.approvalMode`
+//!   is set to the asking mode through
 //!   `ConfigStore`, held (the settings page shows it locked) and set again
 //!   when something changes it ([`Bridge::reassert`]). The host also starts
 //!   every child with `--approval-mode` ([`Bridge::pinned_approval_mode`],
 //!   `OmpHost::repin`), so no project config or overlay lifts it.
+//! - On, the read tier: under the asking mode omp still reads files and
+//!   fetches public web pages without asking, so an injected instruction
+//!   could read the token out of `mcp.json`. `tools.restrictedFolders` gets
+//!   the profile's root and agent folder added (the user's own entries
+//!   stay) and is held like the mode: omp then asks before every read,
+//!   search, edit or command there, whatever the mode or a remembered
+//!   grant. Nothing on a session's command line stands in for this setting,
+//!   so an overriding layer fails the enable
+//!   ([`BridgeError::FoldersOverridden`]), and since a project's list
+//!   replaces the profile's, the host starts no session where the folder's
+//!   config drops them (`HostError::ProfileUnprotected`). Other files the
+//!   user can read stay readable without asking: the card's warning says so.
 //! - Off: no `teams` server, and `teams` in the profile's `disabledServers`,
 //!   so no other source gives a session Teams access while the bridge is off
 //!   (an Answer run's scratch `.omp/mcp.json` holds the same token).
@@ -62,9 +84,10 @@
 //! # Order, crashes and the next start
 //!
 //! The state (`<profile>/teams-bridge.json`, no secret in it) is written
-//! before each change. On: state, then the asking mode, then the
-//! registration. Off: state (with the mode to give back), then the
-//! registration goes, then the mode comes back, then the state says off. A
+//! before each change. On: state, then the asking mode, then the restricted
+//! folders, then the registration. Off: state (with the mode and the folder
+//! list to give back), then the registration goes, then the mode comes
+//! back, then the bridge's folders leave the list, then the state says off. A
 //! crash in between leaves no registration without the asking mode, and
 //! [`Bridge::sweep`] (at start, before any child) plus [`Bridge::resume`]
 //! finish what was left. A `yolo` mode is never given back: the asking mode
@@ -90,6 +113,11 @@ use crate::profile::{ProfileDir, SAFE_APPROVAL_MODE};
 pub const TEAMS_SERVER: &str = "teams";
 /// The setting the bridge holds while it is on.
 pub const APPROVAL_MODE_KEY: &str = "tools.approvalMode";
+/// The folders omp asks before touching, whatever the mode: held with the
+/// profile's own folders in it while the bridge is on.
+pub const RESTRICTED_FOLDERS_KEY: &str = "tools.restrictedFolders";
+/// The settings the bridge holds while it is on.
+const HELD_KEYS: [&str; 2] = [APPROVAL_MODE_KEY, RESTRICTED_FOLDERS_KEY];
 const UNSAFE_APPROVAL_MODE: &str = "yolo";
 const MCP_FILE: &str = "mcp.json";
 const STATE_FILE: &str = "teams-bridge.json";
@@ -173,6 +201,13 @@ pub enum BridgeError {
     /// config` reports; sessions get the asking mode on their command line.
     #[error("omp's approval mode is also set by {0}")]
     Overridden(String),
+    /// Another layer supplies `tools.restrictedFolders`: omp would read the
+    /// profile (the token) without asking, and nothing on a session's
+    /// command line makes up for it.
+    #[error(
+        "tools.restrictedFolders is also set by {0}, so omp's profile folder would not be protected"
+    )]
+    FoldersOverridden(String),
 }
 
 /// What turning the bridge off gave back.
@@ -194,10 +229,26 @@ enum Persisted {
     #[default]
     Off,
     /// `previous`: the approval mode to give back (`None`: not known).
-    On { previous: Option<String> },
-    /// Turning off, the mode not given back yet.
-    Restoring { previous: Option<String> },
+    /// `folders`: `tools.restrictedFolders` from before the bridge (`None`:
+    /// not known; the bridge's entries then stay in the list).
+    On {
+        previous: Option<String>,
+        #[serde(default)]
+        folders: Option<Vec<String>>,
+    },
+    /// Turning off, the mode and the folders not given back yet.
+    Restoring {
+        previous: Option<String>,
+        #[serde(default)]
+        folders: Option<Vec<String>>,
+    },
 }
+
+/// A state file that cannot be read: turning off, nothing known to give back.
+const UNKNOWN_STATE: Persisted = Persisted::Restoring {
+    previous: None,
+    folders: None,
+};
 
 #[derive(Debug)]
 struct Inner {
@@ -232,10 +283,8 @@ impl Bridge {
     pub fn new(profile: ProfileDir) -> Self {
         let state = match read_existing(&profile.root().join(STATE_FILE)) {
             Ok(Existing::Missing) => Persisted::Off,
-            Ok(Existing::File(bytes)) => {
-                serde_json::from_slice(&bytes).unwrap_or(Persisted::Restoring { previous: None })
-            }
-            _ => Persisted::Restoring { previous: None },
+            Ok(Existing::File(bytes)) => serde_json::from_slice(&bytes).unwrap_or(UNKNOWN_STATE),
+            _ => UNKNOWN_STATE,
         };
         let registered = registration_present(&profile.agent_dir().join(MCP_FILE));
         Self {
@@ -258,17 +307,24 @@ impl Bridge {
         matches!(self.inner().state, Persisted::On { .. })
     }
 
-    /// A setting the bridge holds: the approval mode, while it is on or its
-    /// old value has not been given back yet.
+    /// The turn-off did not finish (the registration, the mode or the
+    /// folders could not be given back): the Teams server may still be
+    /// registered. [`Bridge::disable`] finishes it.
+    pub fn is_turning_off(&self) -> bool {
+        matches!(self.inner().state, Persisted::Restoring { .. })
+    }
+
+    /// A setting the bridge holds: the approval mode and the restricted
+    /// folders, while it is on or their old values have not been given back.
     pub fn is_locked(&self, key: &str) -> bool {
-        key == APPROVAL_MODE_KEY && self.inner().state != Persisted::Off
+        HELD_KEYS.contains(&key) && self.inner().state != Persisted::Off
     }
 
     pub fn locked_keys(&self) -> Vec<String> {
         if self.inner().state == Persisted::Off {
             Vec::new()
         } else {
-            vec![APPROVAL_MODE_KEY.to_owned()]
+            HELD_KEYS.iter().map(|key| (*key).to_owned()).collect()
         }
     }
 
@@ -303,8 +359,9 @@ impl Bridge {
     }
 
     /// Turns the bridge on, or rewrites its registration (a new token, a new
-    /// port): remembers the current approval mode (on the first call only),
-    /// sets the asking mode, then registers `endpoint`.
+    /// port): remembers the current approval mode and restricted folders (on
+    /// the first call only), sets the asking mode, restricts the profile's
+    /// own folders, then registers `endpoint`.
     pub async fn enable(
         &self,
         endpoint: McpEndpoint,
@@ -314,54 +371,76 @@ impl Bridge {
             return Err(BridgeError::NotLocal);
         }
         let _op = self.op.lock().await;
-        let previous = match self.state() {
-            Persisted::On { previous } | Persisted::Restoring { previous } => previous,
+        let state = self.state();
+        let previous = match &state {
+            Persisted::On { previous, .. } | Persisted::Restoring { previous, .. } => {
+                previous.clone()
+            }
             Persisted::Off => mode_of(&store.get(APPROVAL_MODE_KEY).await?),
         };
-        self.persist(Persisted::On { previous })?;
+        let listed = folders_of(&store.get(RESTRICTED_FOLDERS_KEY).await?);
+        let folders = match state {
+            Persisted::On { folders, .. } | Persisted::Restoring { folders, .. } => folders,
+            Persisted::Off => Some(listed.clone()),
+        };
+        self.persist(Persisted::On { previous, folders })?;
         // Sessions get the asking mode on their command line as well, so an
         // overriding layer reported here changes nothing for them.
         store.set(APPROVAL_MODE_KEY, SAFE_APPROVAL_MODE).await?;
+        // Before the token is written: omp must ask before reading it.
+        self.hold_folders(store, listed).await?;
         self.register(Some(&endpoint))
     }
 
     /// Turns the bridge off: the registration goes first, then the approval
-    /// mode from before comes back (the asking mode instead of `yolo`).
+    /// mode from before comes back (the asking mode instead of `yolo`), then
+    /// the bridge's own folders leave `tools.restrictedFolders`.
     pub async fn disable(&self, store: &ConfigStore) -> Result<Restored, BridgeError> {
         let _op = self.op.lock().await;
-        let previous = match self.state() {
+        let (previous, folders) = match self.state() {
             Persisted::Off => {
                 if self.inner().registered {
                     self.register(None)?;
                 }
                 return Ok(Restored::Nothing);
             }
-            Persisted::On { previous } | Persisted::Restoring { previous } => previous,
+            Persisted::On { previous, folders } | Persisted::Restoring { previous, folders } => {
+                (previous, folders)
+            }
         };
         self.persist(Persisted::Restoring {
             previous: previous.clone(),
+            folders: folders.clone(),
         })?;
         self.register(None)?;
         let restored = restore(store, previous).await?;
+        self.release_folders(store, folders).await?;
         self.persist(Persisted::Off)?;
         Ok(restored)
     }
 
-    /// While on: reads the approval mode back and sets the asking mode again
-    /// if something changed it (another `omp config set`, a hand edit).
-    /// Whether it had to.
+    /// While on: reads the approval mode and the restricted folders back and
+    /// sets them again if something changed them (another `omp config set`,
+    /// a hand edit). Whether it had to.
     pub async fn reassert(&self, store: &ConfigStore) -> Result<bool, BridgeError> {
         let _op = self.op.lock().await;
         if !matches!(self.state(), Persisted::On { .. }) {
             return Ok(false);
         }
-        if mode_of(&store.get(APPROVAL_MODE_KEY).await?).as_deref() == Some(SAFE_APPROVAL_MODE) {
-            return Ok(false);
+        let mut changed = false;
+        let mut layer = None;
+        if mode_of(&store.get(APPROVAL_MODE_KEY).await?).as_deref() != Some(SAFE_APPROVAL_MODE) {
+            layer = store
+                .set(APPROVAL_MODE_KEY, SAFE_APPROVAL_MODE)
+                .await?
+                .overridden_by;
+            changed = true;
         }
-        let outcome = store.set(APPROVAL_MODE_KEY, SAFE_APPROVAL_MODE).await?;
-        match outcome.overridden_by {
+        let listed = folders_of(&store.get(RESTRICTED_FOLDERS_KEY).await?);
+        changed |= self.hold_folders(store, listed).await?;
+        match layer {
             Some(layer) => Err(BridgeError::Overridden(layer)),
-            None => Ok(true),
+            None => Ok(changed),
         }
     }
 
@@ -373,6 +452,57 @@ impl Bridge {
             Persisted::On { .. } => self.reassert(store).await.map(|_| None),
             Persisted::Off => Ok(None),
         }
+    }
+
+    /// Adds the profile's own folders to `listed` (omp's
+    /// `tools.restrictedFolders` as it stands) when one is missing. Whether
+    /// it had to.
+    async fn hold_folders(
+        &self,
+        store: &ConfigStore,
+        mut listed: Vec<String>,
+    ) -> Result<bool, BridgeError> {
+        let ours = protected_folders(&self.profile)
+            .map_err(|e| BridgeError::Registration(format!("the profile folder: {e}")))?;
+        let missing: Vec<String> = ours.into_iter().filter(|f| !listed.contains(f)).collect();
+        if missing.is_empty() {
+            return Ok(false);
+        }
+        listed.extend(missing);
+        let outcome = store
+            .set(RESTRICTED_FOLDERS_KEY, &folders_json(&listed))
+            .await?;
+        match outcome.overridden_by {
+            Some(layer) => Err(BridgeError::FoldersOverridden(layer)),
+            None => Ok(true),
+        }
+    }
+
+    /// Takes the profile's own folders back out of `tools.restrictedFolders`,
+    /// except those `before` (the list from before the bridge) had. Not
+    /// known (`None`): they stay.
+    async fn release_folders(
+        &self,
+        store: &ConfigStore,
+        before: Option<Vec<String>>,
+    ) -> Result<(), BridgeError> {
+        let Some(before) = before else {
+            return Ok(());
+        };
+        // A profile folder that is gone has nothing left to protect.
+        let ours = protected_folders(&self.profile).unwrap_or_default();
+        let listed = folders_of(&store.get(RESTRICTED_FOLDERS_KEY).await?);
+        let kept: Vec<String> = listed
+            .iter()
+            .filter(|f| !ours.contains(f) || before.contains(f))
+            .cloned()
+            .collect();
+        if kept != listed {
+            store
+                .set(RESTRICTED_FOLDERS_KEY, &folders_json(&kept))
+                .await?;
+        }
+        Ok(())
     }
 
     fn persist(&self, state: Persisted) -> Result<(), BridgeError> {
@@ -398,6 +528,46 @@ impl Bridge {
 /// The value of a `get` as a mode name.
 fn mode_of(entry: &SettingEntry) -> Option<String> {
     entry.value.as_ref()?.as_str().map(str::to_owned)
+}
+
+/// The folders omp must ask before touching while the bridge is on: the
+/// profile's root (sessions, the bridge's state) and its agent folder
+/// (`mcp.json` holds the token). Each as omp may meet it: resolved, and as
+/// written when a symlink on the way makes that a different path.
+pub fn protected_folders(profile: &ProfileDir) -> io::Result<Vec<String>> {
+    let mut folders = Vec::with_capacity(2);
+    for dir in [profile.root().to_path_buf(), profile.agent_dir()] {
+        for path in [fs::canonicalize(&dir)?, std::path::absolute(&dir)?] {
+            let folder = path
+                .into_os_string()
+                .into_string()
+                .map_err(|_| io::Error::other("the profile path is not valid UTF-8"))?;
+            if !folders.contains(&folder) {
+                folders.push(folder);
+            }
+        }
+    }
+    Ok(folders)
+}
+
+/// The value of a `get` of [`RESTRICTED_FOLDERS_KEY`]; nothing when unset.
+fn folders_of(entry: &SettingEntry) -> Vec<String> {
+    entry
+        .value
+        .as_ref()
+        .and_then(Value::as_array)
+        .map(|folders| {
+            folders
+                .iter()
+                .filter_map(|f| f.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// `folders` as omp's `config set` reads an array: a JSON list.
+fn folders_json(folders: &[String]) -> String {
+    serde_json::to_string(folders).unwrap_or_else(|_| "[]".to_owned())
 }
 
 async fn restore(store: &ConfigStore, previous: Option<String>) -> Result<Restored, BridgeError> {
@@ -426,7 +596,15 @@ fn update_registration(agent: &Path, endpoint: Option<&McpEndpoint>) -> Result<(
     create_private_dir(agent).map_err(|e| error("the profile folder", e))?;
     let path = agent.join(MCP_FILE);
     let mut doc = match read_existing(&path).map_err(|e| error("reading mcp.json", e))? {
-        Existing::Missing | Existing::Symlink => Map::new(),
+        Existing::Missing => Map::new(),
+        // omp would follow the link. The bridge neither follows it (the
+        // target is not its file) nor replaces it (the user's servers
+        // behind it would be gone from the profile).
+        Existing::Symlink => {
+            return Err(BridgeError::Registration(
+                "mcp.json is a symbolic link; make it a regular file".to_owned(),
+            ));
+        }
         Existing::Folder => {
             return Err(BridgeError::Registration("mcp.json is a folder".to_owned()));
         }
@@ -439,6 +617,8 @@ fn update_registration(agent: &Path, endpoint: Option<&McpEndpoint>) -> Result<(
             }
         },
     };
+    // What the file says now: an unchanged file is left alone.
+    let before = Zeroizing::new(serde_json::to_vec_pretty(&doc).unwrap_or_default());
     match (doc.get_mut("mcpServers"), endpoint) {
         (Some(Value::Object(servers)), _) => {
             if let Some(mut old) = servers.remove(TEAMS_SERVER) {
@@ -490,6 +670,10 @@ fn update_registration(agent: &Path, endpoint: Option<&McpEndpoint>) -> Result<(
     {
         clear_secrets(teams);
     }
+    // Nothing to change: no rewrite (at every start, say).
+    if *text == *before && is_private(&path) {
+        return Ok(());
+    }
     write_atomic(&path, &text).map_err(|e| error("writing mcp.json", e))
 }
 
@@ -501,6 +685,20 @@ fn clear_secrets(server: &mut Value) {
                 text.zeroize();
             }
         }
+    }
+}
+
+/// Only the owner can read `path` (always so where there are no Unix modes).
+fn is_private(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::symlink_metadata(path).is_ok_and(|meta| meta.permissions().mode() & 0o077 == 0)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        true
     }
 }
 

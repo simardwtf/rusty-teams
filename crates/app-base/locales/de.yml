@@ -2874,7 +2874,9 @@ omp:
     send: "Senden fehlgeschlagen: %{error}"
     transcript: "Der Verlauf konnte nicht gelesen werden: %{error}"
     picker_timeout: omp hat die Modelle nicht rechtzeitig aufgelistet.
+
     bridge_allowed: "Die Teams-Brücke ist an, und die omp-Konfiguration dieses Ordners führt %{tools} ohne Nachfrage aus. Entferne diese tools.approval-Regel oder schalte die Brücke aus."
+    bridge_unprotected: "Die Teams-Brücke ist an, und die omp-Konfiguration dieses Ordners ersetzt tools.restrictedFolders ohne omps Profilordner; omp könnte das Zugriffstoken der Brücke dann ohne Nachfrage lesen. Nimm den Profilordner in diese Liste auf, entferne die Einstellung aus der Konfiguration des Ordners oder schalte die Brücke aus."
   setup:
     locating: omp wird gesucht...
     not_found: omp ist nicht installiert
@@ -2993,13 +2995,17 @@ omp:
   bridge:
     title: Teams-Werkzeuge für omp
     explain: "Gibt omp den Teams-MCP-Server der App. omp kann dann die unter Einstellungen > MCP freigegebenen Chats und Kanäle lesen und Nachrichten schreiben, die wie bei anderen Agenten auf deine Prüfung warten. Solange dies aus ist, erreicht omp nichts aus Teams."
-    warning: "Teams-Nachrichten schreiben andere Personen: Behandle sie als nicht vertrauenswürdig. Eine Nachricht kann versuchen, omp Befehle ausführen, Dateien ändern oder deine Daten irgendwohin schicken zu lassen (Prompt-Injection). Solange dies an ist, fragt omp vor jedem Werkzeugaufruf, der nicht nur liest, auch vor jedem Teams-Werkzeug, und sein Freigabemodus ist auf always-ask festgesetzt."
+
+    warning: "Teams-Nachrichten schreiben andere Personen: Behandle sie als nicht vertrauenswürdig. Eine Nachricht kann versuchen, omp Befehle ausführen, Dateien ändern oder deine Daten irgendwohin schicken zu lassen (Prompt-Injection). Solange dies an ist, ist omps Freigabemodus auf always-ask festgesetzt: omp fragt vor jedem Aufruf eines Teams-Werkzeugs, vor jedem Befehl und jeder Dateiänderung und bevor es seinen eigenen Profilordner anfasst. Deine übrigen Dateien und öffentliche Webseiten liest es weiterhin ohne Nachfrage, und was es liest, kann in einer Anfrage landen, die du freigibst. Wählst du bei einem Werkzeug die Antwort 'for this session' (für diese Sitzung), fragt omp für dieses Werkzeug nicht mehr, und ein Subagent (task), den du freigibst, kann seine Werkzeuge ohne Nachfrage ausführen."
     status_off: "Aus"
+
     status_on: "An: omp fragt vor jedem Aufruf eines Teams-Werkzeugs."
+    status_stuck: "Noch an: Das Ausschalten wurde nicht fertig. Die App versucht es jede Minute erneut."
     turning_on: Wird eingeschaltet...
     turning_off: Wird ausgeschaltet...
     server_off: Der Teams-MCP-Server läuft nicht. Schalte ihn zuerst unter Einstellungen > MCP ein.
-    lock: tools.approvalMode bleibt auf always-ask, solange dies an ist.
+
+    lock: "tools.approvalMode (always-ask) und tools.restrictedFolders (omps Profilordner) bleiben festgesetzt, solange dies an ist."
     restored: "Aus. Der Freigabemodus ist wieder %{mode}."
     kept_asking: "Aus. Der Freigabemodus bleibt always-ask: Vorher war er %{mode}, womit Werkzeuge ohne Nachfrage laufen."
     kept_asking_unknown: Aus. Der Freigabemodus bleibt always-ask.

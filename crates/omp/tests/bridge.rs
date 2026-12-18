@@ -1,5 +1,6 @@
 //! The Teams MCP bridge. The fake `omp` is a shell stub that keeps
-//! `tools.approvalMode` in a file, answers `config get/set/list` the way omp
+//! `tools.approvalMode` in a file (`mode`) and `tools.restrictedFolders` in
+//! another (`folders`), answers `config get/set/list` the way omp
 //! 19.7.1 does, and records every call's argv and environment. The
 //! `real_bridge_*` tests run only when `OMP_BIN` names a binary, always under
 //! a throwaway HOME and profile.
@@ -49,7 +50,8 @@ impl Stub {
         let bin = dir.path().join("omp");
         // `config get --json -- <key>`, `config set --json -- <key> <value>`,
         // `config list --json`. `fail_set` makes `set` fail; `overlay` makes
-        // it report an overriding layer.
+        // it report an overriding layer for the mode, `overlay_folders` for
+        // the folders.
         let script = format!(
             "#!/bin/sh\n\
              [ \"$1\" = __probe ] && exit 0\n\
@@ -59,8 +61,16 @@ impl Stub {
              env >> \"$D/env\"\n\
              printf '\\n--call--\\n' >> \"$D/env\"\n\
              case \"$2\" in\n\
-             get) printf '{{\"key\":\"%s\",\"value\":\"%s\",\"type\":\"enum\",\"description\":\"\"}}' \"$5\" \"$(cat \"$D/mode\")\" ;;\n\
+             get) if [ \"$5\" = tools.restrictedFolders ]; then\n\
+                    printf '{{\"key\":\"%s\",\"value\":%s,\"type\":\"array\",\"description\":\"\"}}' \"$5\" \"$(cat \"$D/folders\" 2>/dev/null || echo '[]')\"\n\
+                  else printf '{{\"key\":\"%s\",\"value\":\"%s\",\"type\":\"enum\",\"description\":\"\"}}' \"$5\" \"$(cat \"$D/mode\")\"; fi ;;\n\
              set) if [ -f \"$D/fail_set\" ]; then echo 'Error: cannot write config.yml' >&2; exit 1; fi\n\
+                  if [ \"$5\" = tools.restrictedFolders ]; then\n\
+                    printf '%s' \"$6\" > \"$D/folders\"\n\
+                    if [ -f \"$D/overlay_folders\" ]; then printf '{{\"key\":\"%s\",\"value\":%s,\"overriddenBy\":\"overlay\"}}' \"$5\" \"$6\";\n\
+                    else printf '{{\"key\":\"%s\",\"value\":%s}}' \"$5\" \"$6\"; fi\n\
+                    exit 0\n\
+                  fi\n\
                   printf '%s' \"$6\" > \"$D/mode\"\n\
                   if [ -f \"$D/overlay\" ]; then printf '{{\"key\":\"%s\",\"value\":\"%s\",\"overriddenBy\":\"overlay\"}}' \"$5\" \"$6\";\n\
                   else printf '{{\"key\":\"%s\",\"value\":\"%s\"}}' \"$5\" \"$6\"; fi ;;\n\
@@ -225,7 +235,7 @@ async fn enable_stores_previous_mode_sets_asking_mode_and_locks_the_key() {
     assert!(bridge.is_enabled());
     assert!(bridge.is_locked(KEY));
     assert!(!bridge.is_locked("tools.approval"));
-    assert_eq!(bridge.locked_keys(), [KEY]);
+    assert_eq!(bridge.locked_keys(), [KEY, "tools.restrictedFolders"]);
     assert_eq!(bridge.pinned_approval_mode(), Some(SAFE_APPROVAL_MODE));
     assert_eq!(stub.verbs().first().map(String::as_str), Some("get"));
     assert!(stub.verbs().contains(&"set".to_owned()));
@@ -394,28 +404,109 @@ async fn a_symlink_at_the_registration_path_is_not_followed() {
     std::fs::write(&victim, "{\"victim\": true}").unwrap();
     let _ = std::fs::remove_file(stub.mcp_path());
     std::os::unix::fs::symlink(&victim, stub.mcp_path()).unwrap();
-    // A link counts as a possible registration until it is replaced.
     let bridge = Bridge::new(stub.profile.clone());
     assert_eq!(bridge.pinned_approval_mode(), Some(SAFE_APPROVAL_MODE));
-    bridge.sweep().unwrap();
-    let is_link = |p: &Path| {
-        std::fs::symlink_metadata(p)
-            .unwrap()
-            .file_type()
-            .is_symlink()
-    };
-    assert!(!is_link(&stub.mcp_path()));
-    assert_eq!(bridge.pinned_approval_mode(), None);
-    std::fs::remove_file(stub.mcp_path()).unwrap();
-    std::os::unix::fs::symlink(&victim, stub.mcp_path()).unwrap();
-    bridge.enable(endpoint(TOKEN), &stub.store()).await.unwrap();
+    assert!(bridge.sweep().is_err());
+    assert!(bridge.enable(endpoint(TOKEN), &stub.store()).await.is_err());
     assert_eq!(
         std::fs::read_to_string(&victim).unwrap(),
         "{\"victim\": true}"
     );
-    assert!(!is_link(&stub.mcp_path()));
-    assert!(teams(&stub.mcp()).is_some());
-    assert_eq!(stub.mcp().get("victim"), None);
+    assert_eq!(std::fs::read_link(stub.mcp_path()).unwrap(), victim);
+    assert_eq!(bridge.pinned_approval_mode(), Some(SAFE_APPROVAL_MODE));
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unchanged_sweep_keeps_the_registration_file() {
+    use std::os::unix::fs::MetadataExt;
+    let stub = Stub::new(SAFE_APPROVAL_MODE);
+    let bridge = stub.bridge();
+    let inode = std::fs::metadata(stub.mcp_path()).unwrap().ino();
+    bridge.sweep().unwrap();
+    assert_eq!(std::fs::metadata(stub.mcp_path()).unwrap().ino(), inode);
+}
+
+/// omp's `tools.restrictedFolders`, as the stub keeps it.
+fn folders(stub: &Stub) -> Vec<String> {
+    let text = std::fs::read_to_string(stub.dir.path().join("folders"))
+        .unwrap_or_else(|_| "[]".to_owned());
+    serde_json::from_str(&text).unwrap()
+}
+
+/// Under the asking mode omp still reads files without asking, so while the
+/// bridge is on the profile's own folders (the token is in one) are in
+/// `tools.restrictedFolders`, next to what the user listed. Off, only the
+/// bridge's own entries go.
+#[tokio::test]
+async fn the_profile_folders_are_restricted_while_on_and_given_back_after() {
+    let stub = Stub::new("write");
+    let ours = omp::bridge::protected_folders(&stub.profile).unwrap();
+    assert!(ours.len() >= 2, "{ours:?}");
+    // The user's own list: a folder of theirs, and the profile's root.
+    let before = vec!["/mine".to_owned(), ours[0].clone()];
+    std::fs::write(stub.dir.path().join("folders"), json!(before).to_string()).unwrap();
+    let bridge = stub.bridge();
+    let store = stub.store();
+    bridge.enable(endpoint(TOKEN), &store).await.unwrap();
+    let held = folders(&stub);
+    assert_eq!(held[..2], before[..]);
+    assert!(ours.iter().all(|f| held.contains(f)), "{held:?}");
+    assert!(bridge.is_locked("tools.restrictedFolders"));
+    assert!(
+        bridge
+            .locked_keys()
+            .contains(&"tools.restrictedFolders".to_owned())
+    );
+    // Something takes them out: the bridge puts them back, once.
+    std::fs::write(stub.dir.path().join("folders"), "[\"/mine\"]").unwrap();
+    assert!(bridge.reassert(&store).await.unwrap());
+    assert!(ours.iter().all(|f| folders(&stub).contains(f)));
+    assert!(!bridge.reassert(&store).await.unwrap());
+    bridge.disable(&store).await.unwrap();
+    assert_eq!(folders(&stub), before);
+    assert!(!bridge.is_locked("tools.restrictedFolders"));
+}
+
+/// Nothing on a session's command line stands in for the restricted
+/// folders: where another layer supplies them, the token is not written.
+#[tokio::test]
+async fn an_overridden_folder_list_fails_the_enable_before_the_token_is_written() {
+    let stub = Stub::new("write");
+    let bridge = stub.bridge();
+    std::fs::write(stub.dir.path().join("overlay_folders"), "").unwrap();
+    let err = bridge
+        .enable(endpoint(TOKEN), &stub.store())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, BridgeError::FoldersOverridden(layer) if layer == "overlay"),
+        "{err}"
+    );
+    assert!(teams(&stub.mcp()).is_none());
+    let registration = std::fs::read_to_string(stub.mcp_path()).unwrap();
+    assert!(!registration.contains(TOKEN));
+    assert_eq!(bridge.pinned_approval_mode(), Some(SAFE_APPROVAL_MODE));
+}
+
+/// A turn-off that cannot give a setting back stays unfinished (and says
+/// so) with the registration already gone; the next try finishes it.
+#[tokio::test]
+async fn a_turn_off_that_cannot_give_the_settings_back_is_finished_later() {
+    let stub = Stub::new("write");
+    let bridge = stub.bridge();
+    let store = stub.store();
+    bridge.enable(endpoint(TOKEN), &store).await.unwrap();
+    std::fs::write(stub.dir.path().join("fail_set"), "").unwrap();
+    assert!(bridge.disable(&store).await.is_err());
+    assert!(bridge.is_turning_off() && !bridge.is_enabled());
+    assert!(bridge.is_locked(KEY) && bridge.is_locked("tools.restrictedFolders"));
+    assert!(teams(&stub.mcp()).is_none());
+    std::fs::remove_file(stub.dir.path().join("fail_set")).unwrap();
+    let restored = bridge.disable(&store).await.unwrap();
+    assert_eq!(restored, Restored::Previous("write".to_owned()));
+    assert!(!bridge.is_turning_off() && bridge.locked_keys().is_empty());
+    assert_eq!(folders(&stub), Vec::<String>::new());
 }
 
 #[tokio::test]
@@ -809,6 +900,58 @@ mod real {
                 _ => {}
             }
         }
+    }
+
+    #[tokio::test]
+    async fn real_bridge_merges_restores_and_prompts_for_a_profile_read() {
+        let Some(bin) = omp_bin() else {
+            eprintln!("skipped: OMP_BIN is not set");
+            return;
+        };
+        let token = "tok-local-profile-read-stub";
+        let sb = Sandbox::new(&bin);
+        let mcp = StubMcp::start(token, "untrusted test content");
+        let bridge = Bridge::new(sb.profile.clone());
+        let provider =
+            StubProvider::start_tool("read", json!({"path": bridge.registration_path()}));
+        sb.write_stub_models(&provider.base_url());
+        let store = sb.store();
+        let key = "tools.restrictedFolders";
+        store
+            .set(key, r#"["/previously-restricted"]"#)
+            .await
+            .unwrap();
+        bridge
+            .enable(McpEndpoint::new(mcp.url(), token.to_owned()), &store)
+            .await
+            .unwrap();
+
+        let (client, mut events) = RpcClient::spawn(sb.spawn_config(bridge.pinned_approval_mode()))
+            .await
+            .unwrap();
+        let dialogs = prompt_and_answer(&client, &mut events, |_| None).await;
+        client.close(Duration::from_secs(2)).await;
+        assert!(
+            dialogs
+                .iter()
+                .any(|req| req.title.as_deref().is_some_and(|t| t.contains("read"))),
+            "{dialogs:?}"
+        );
+        assert!(provider.bodies().iter().all(|body| !body.contains(token)));
+        let scoped = store.get(key).await.unwrap().value.unwrap();
+        let scoped = scoped.as_array().unwrap();
+        for entry in [
+            json!("/previously-restricted"),
+            json!(sb.profile.root().canonicalize().unwrap()),
+            json!(sb.profile.agent_dir().canonicalize().unwrap()),
+        ] {
+            assert!(scoped.contains(&entry));
+        }
+        bridge.disable(&store).await.unwrap();
+        assert_eq!(
+            store.get(key).await.unwrap().value,
+            Some(json!(["/previously-restricted"]))
+        );
     }
 
     /// With the bridge on, a Teams MCP tool call asks first, even where the

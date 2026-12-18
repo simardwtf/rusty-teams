@@ -2,7 +2,9 @@
 //! with the choices omp offers (Allow once / Always for session / Deny, by
 //! their labels in the request), other choices and confirms. A click answers
 //! once; the card goes when it is answered, when omp cancels it (timeout) or
-//! when the child ends.
+//! when the child ends. An approval that names a Teams tool comes without
+//! omp's "for this session" answer: chat text is untrusted, so each of those
+//! calls asks.
 
 use ::omp::{UiAnswer, UiRequest};
 use gpui_kit::assets::IconName;
@@ -17,8 +19,25 @@ use crate::i18n::tr;
 use crate::theme;
 use crate::views::widgets::icon;
 
+/// omp's name prefix for the tools of the Teams MCP server.
+const TEAMS_TOOL_PREFIX: &str = "mcp__teams_";
+
+/// omp's "Approve <tool> for this session" answer to an approval that names
+/// a Teams tool (the tool itself, or a command line that runs one). It would
+/// stop omp asking for the rest of the session.
+fn is_teams_session_grant(request: &UiRequest, option: &str) -> bool {
+    request.approval
+        && option.to_ascii_lowercase().contains("session")
+        && (option.contains(TEAMS_TOOL_PREFIX)
+            || request
+                .title
+                .as_deref()
+                .is_some_and(|title| title.contains(TEAMS_TOOL_PREFIX)))
+}
+
 /// The buttons of a request: its options as omp labels them, Yes/No for a
-/// confirm, and Cancel for an approval that offers nothing to choose.
+/// confirm, and Cancel for an approval that offers nothing to choose. A
+/// Teams tool approval is offered without its "for this session" answer.
 pub fn choices(request: &UiRequest) -> Vec<(String, UiAnswer)> {
     match request.method.as_str() {
         "confirm" => vec![
@@ -29,6 +48,7 @@ pub fn choices(request: &UiRequest) -> Vec<(String, UiAnswer)> {
         _ => request
             .options
             .iter()
+            .filter(|option| !is_teams_session_grant(request, option))
             .map(|option| (option.clone(), UiAnswer::Value(option.clone())))
             .collect(),
     }
@@ -157,6 +177,35 @@ mod tests {
         let labels: Vec<_> = choices.iter().map(|(label, _)| label.as_str()).collect();
         assert_eq!(labels, options);
         assert_eq!(choices[2].1, UiAnswer::Value("Deny".into()));
+    }
+
+    #[test]
+    fn a_teams_tool_approval_does_not_offer_the_session_grant() {
+        let labels = |request: &UiRequest| -> Vec<String> {
+            choices(request)
+                .into_iter()
+                .map(|(label, _)| label)
+                .collect()
+        };
+        let mut teams = request(
+            "select",
+            &[
+                "Approve",
+                "Approve mcp__teams_write_message for this session",
+                "Deny",
+            ],
+        );
+        teams.title = Some("Allow tool: mcp__teams_write_message".into());
+        assert_eq!(labels(&teams), ["Approve", "Deny"]);
+        // A command line that runs a Teams tool is a Teams approval too.
+        let options = ["Approve", "Approve bash for this session", "Deny"];
+        let mut shell = request("select", &options);
+        shell.title = Some("Allow tool: bash\nCommand: mcp__teams_ping".into());
+        assert_eq!(labels(&shell), ["Approve", "Deny"]);
+        // Any other tool keeps omp's choices.
+        let mut other = request("select", &options);
+        other.title = Some("Allow tool: bash\nCommand: ls".into());
+        assert_eq!(labels(&other), options);
     }
 
     #[test]

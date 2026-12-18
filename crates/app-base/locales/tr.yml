@@ -2875,7 +2875,9 @@ omp:
     send: "Could not send: %{error}"
     transcript: "Could not read the transcript: %{error}"
     picker_timeout: omp did not list the models in time.
+
     bridge_allowed: "The Teams bridge is on, and the omp config of this folder runs %{tools} without asking. Remove that tools.approval rule or turn the bridge off."
+    bridge_unprotected: "The Teams bridge is on, and the omp config of this folder replaces tools.restrictedFolders without omp's profile folder, so omp could read the bridge's access token without asking. Add the profile folder to that list, remove the setting from the folder's config, or turn the bridge off."
   setup:
     locating: Looking for omp...
     not_found: omp is not installed
@@ -2997,13 +2999,17 @@ omp:
   bridge:
     title: Teams tools for omp
     explain: "Gives omp the app's Teams MCP server. omp can then read the chats and channels allowed in Settings > MCP and write messages, which wait for your review as other agents' do. Nothing from Teams reaches omp while this is off."
-    warning: "Teams messages are written by other people: treat them as untrusted. A message can try to make omp run commands, change files or send your data somewhere (prompt injection). While this is on, omp asks before every tool call that is not read-only, each Teams tool included, and its approval mode is locked to always-ask."
+
+    warning: "Teams messages are written by other people: treat them as untrusted. A message can try to make omp run commands, change files or send your data somewhere (prompt injection). While this is on, omp's approval mode is locked to always-ask: omp asks before every Teams tool call, every command and every file change, and before it touches its own profile folder. It still reads your other files and public web pages without asking, and what it reads can end up in a request you approve. If you answer 'for this session' on a tool, omp stops asking for that tool, and a subagent (task) you approve can run its tools without asking."
     status_off: "Off"
+
     status_on: "On: omp asks before every Teams tool call."
+    status_stuck: "Still on: turning off did not finish. The app tries again every minute."
     turning_on: Turning on...
     turning_off: Turning off...
     server_off: The Teams MCP server is not running. Turn it on in Settings > MCP first.
-    lock: tools.approvalMode is held at always-ask while this is on.
+
+    lock: "tools.approvalMode (always-ask) and tools.restrictedFolders (omp's profile folder) are held while this is on."
     restored: "Off. The approval mode is back to %{mode}."
     kept_asking: "Off. The approval mode stays always-ask: before, it was %{mode}, which runs tools without asking."
     kept_asking_unknown: Off. The approval mode stays always-ask.

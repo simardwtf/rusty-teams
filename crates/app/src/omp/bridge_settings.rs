@@ -6,15 +6,20 @@
 //! when a child starts, so the change restarts the open sessions it concerns
 //! (`BridgeModel::sessions_to_restart`): off, every session with the Teams
 //! tools, running turn or not. While the bridge is on, a watch reads the
-//! approval mode back whenever `config.yml` changes (and every minute) and
-//! sets the asking mode again; a new MCP token or port is written into the
-//! registration. The card never shows the token.
+//! approval mode and the restricted folders back whenever `config.yml`
+//! changes (and every minute) and sets them again; a new MCP token or port
+//! is written into the registration. A turn-off that did not finish stays
+//! shown as on (the Teams server may still be registered) and is tried
+//! again every minute. The card never shows the token.
 
-use std::hash::{DefaultHasher, Hash, Hasher};
-use std::sync::Arc;
+use std::hash::{BuildHasher, RandomState};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
-use ::omp::{APPROVAL_MODE_KEY, BridgeError, McpEndpoint, Restored, SAFE_APPROVAL_MODE};
+use ::omp::{
+    APPROVAL_MODE_KEY, Bridge, BridgeError, McpEndpoint, RESTRICTED_FOLDERS_KEY, Restored,
+    SAFE_APPROVAL_MODE,
+};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -33,16 +38,23 @@ const WATCH_TICK: Duration = Duration::from_secs(2);
 const REASSERT_EVERY: Duration = Duration::from_secs(60);
 
 /// The MCP URL and a fingerprint of the token: what tells a new token or
-/// port. The token itself is not kept.
+/// port. The token itself is not kept, and the fingerprint is keyed with a
+/// random value of this run, so it says nothing about the token elsewhere.
 type Fingerprint = (String, u64);
 
 /// The app's running MCP server as the bridge registers it.
 fn current_endpoint(cx: &App) -> Option<(McpEndpoint, Fingerprint)> {
+    static KEY: OnceLock<RandomState> = OnceLock::new();
     let endpoint = agent_api::mcp_endpoint(cx)?;
-    let mut hasher = DefaultHasher::new();
-    endpoint.token.hash(&mut hasher);
-    let fingerprint = (endpoint.url.clone(), hasher.finish());
+    let tag = KEY.get_or_init(RandomState::new).hash_one(&endpoint.token);
+    let fingerprint = (endpoint.url.clone(), tag);
     Some((McpEndpoint::new(endpoint.url, endpoint.token), fingerprint))
+}
+
+/// What the card shows as on: the bridge on, or a turn-off that did not
+/// finish (the Teams server may still be registered; it is tried again).
+fn shown_on(bridge: &Bridge) -> bool {
+    bridge.is_enabled() || bridge.is_turning_off()
 }
 
 fn busy(model: &BridgeModel) -> bool {
@@ -59,7 +71,7 @@ pub(super) fn start(ws: &mut OmpWorkspace, cx: &mut Context<OmpWorkspace>) {
         return;
     };
     let swept = ws.bridge_model.error().map(str::to_owned);
-    ws.bridge_model = BridgeModel::new(bridge.is_enabled(), bridge.locked_keys());
+    ws.bridge_model = BridgeModel::new(shown_on(&bridge), bridge.locked_keys());
     ws.bridge_model.set_error(swept);
     ws.set_locked_settings(bridge.locked_keys(), cx);
     if let Some(api) = agent_api::handle(cx) {
@@ -79,10 +91,14 @@ pub(super) fn toggle(ws: &mut OmpWorkspace, on: bool, cx: &mut Context<OmpWorksp
     cx.notify();
     if ws.is_demo() {
         // No omp in the demo: the card and the lock follow the switch.
-        let locked: Vec<String> = on
-            .then(|| APPROVAL_MODE_KEY.to_owned())
-            .into_iter()
-            .collect();
+        let locked: Vec<String> = if on {
+            vec![
+                APPROVAL_MODE_KEY.to_owned(),
+                RESTRICTED_FOLDERS_KEY.to_owned(),
+            ]
+        } else {
+            Vec::new()
+        };
         let restored = (!on).then(|| Restored::Previous(SAFE_APPROVAL_MODE.to_owned()));
         ws.bridge_model.finish(on, locked.clone(), Ok(restored));
         ws.set_locked_settings(locked, cx);
@@ -99,11 +115,8 @@ pub(super) fn toggle(ws: &mut OmpWorkspace, on: bool, cx: &mut Context<OmpWorksp
             Some(endpoint) => Some(endpoint),
             None => {
                 let locked = bridge.locked_keys();
-                ws.bridge_model.finish(
-                    bridge.is_enabled(),
-                    locked,
-                    Err(tr("omp.bridge.server_off")),
-                );
+                ws.bridge_model
+                    .finish(shown_on(&bridge), locked, Err(tr("omp.bridge.server_off")));
                 return;
             }
         },
@@ -131,14 +144,18 @@ pub(super) fn toggle(ws: &mut OmpWorkspace, on: bool, cx: &mut Context<OmpWorksp
         this.update(cx, |ws, cx| {
             let succeeded = outcome.is_ok();
             ws.bridge_model
-                .finish(bridge.is_enabled(), bridge.locked_keys(), outcome);
+                .finish(shown_on(&bridge), bridge.locked_keys(), outcome);
             ws.set_locked_settings(bridge.locked_keys(), cx);
             if on && succeeded {
                 ws.bridge_endpoint = fingerprint;
             }
             let restarted = match (on, bridge.is_enabled()) {
                 (true, true) if succeeded => restart_for(ws, BridgeChange::On, cx),
-                (false, false) => restart_for(ws, BridgeChange::Off, cx),
+                // Off, once the registration is gone (the pin with it):
+                // before that a restart would only bring the Teams tools back.
+                (false, false) if bridge.pinned_approval_mode().is_none() => {
+                    restart_for(ws, BridgeChange::Off, cx)
+                }
                 _ => 0,
             };
             ws.bridge_model.sessions_restarted(restarted);
@@ -249,7 +266,7 @@ fn resume(ws: &mut OmpWorkspace, cx: &mut Context<OmpWorkspace>) {
         this.update(cx, |ws, cx| {
             ws.set_locked_settings(bridge.locked_keys(), cx);
             if !busy(&ws.bridge_model) {
-                let enabled = bridge.is_enabled();
+                let enabled = shown_on(&bridge);
                 match outcome {
                     Err(BridgeError::Overridden(layer)) => {
                         ws.bridge_model
@@ -283,7 +300,7 @@ fn watch(cx: &mut Context<OmpWorkspace>) -> Task<()> {
                 let bridge = ws.bridge.clone()?;
                 let store = ws.config_store()?;
                 let config = ws.profile()?.agent_dir().join("config.yml");
-                (bridge.is_enabled() && !busy(&ws.bridge_model)).then_some((bridge, store, config))
+                (shown_on(&bridge) && !busy(&ws.bridge_model)).then_some((bridge, store, config))
             });
             let Ok(target) = target else {
                 // The workspace is gone.
@@ -293,6 +310,14 @@ fn watch(cx: &mut Context<OmpWorkspace>) -> Task<()> {
                 seen = None;
                 continue;
             };
+            if bridge.is_turning_off() {
+                // A turn-off that did not finish: tried again every minute.
+                if checked.elapsed() >= REASSERT_EVERY {
+                    checked = Instant::now();
+                    this.update(cx, |ws, cx| toggle(ws, false, cx)).ok();
+                }
+                continue;
+            }
             let stamp = std::fs::metadata(&config)
                 .ok()
                 .map(|meta| (meta.modified().ok(), meta.len()));
@@ -344,6 +369,11 @@ pub(super) fn card(workspace: &Entity<OmpWorkspace>, cx: &App) -> Div {
     let model = workspace.read(cx).bridge_model.clone();
     let on = model.switch_on();
     let usable = model.can_toggle();
+    let stuck = workspace
+        .read(cx)
+        .bridge
+        .as_ref()
+        .is_some_and(|bridge| bridge.is_turning_off());
     let target = workspace.clone();
     let switch = div()
         .id("omp-bridge-switch")
@@ -359,6 +389,7 @@ pub(super) fn card(workspace: &Entity<OmpWorkspace>, cx: &App) -> Div {
     let status = match model.phase() {
         BridgePhase::Off => tr("omp.bridge.status_off"),
         BridgePhase::TurningOn => tr("omp.bridge.turning_on"),
+        BridgePhase::On if stuck => tr("omp.bridge.status_stuck"),
         BridgePhase::On => tr("omp.bridge.status_on"),
         BridgePhase::TurningOff => tr("omp.bridge.turning_off"),
     };

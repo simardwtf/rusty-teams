@@ -1156,23 +1156,62 @@ mod host {
         host.shutdown(false).await;
     }
 
-    /// With the bridge on (the host pinned), a config that auto-approves a
-    /// Teams tool (a project's `.omp/config.yml`, say) would let that tool
-    /// run without asking whatever the mode: no child starts there.
+    /// A project's `tools.restrictedFolders` replaces the profile's. Where
+    /// it drops the profile's own folders (the bridge holds them: the token
+    /// is in one), omp would read them without asking: a pinned host starts
+    /// no child there.
     #[tokio::test]
-    async fn a_pinned_host_refuses_a_config_that_auto_approves_teams_tools() {
+    async fn a_pinned_host_refuses_a_folder_whose_config_unprotects_the_profile() {
+        let fake = Fake::new();
+        fake.script(handshake());
+        let held = omp::bridge::protected_folders(&ProfileDir::new(fake.root.path())).unwrap();
+        fake.put("restricted.json", &json!(held).to_string());
+        fake.put("restricted.project.json", r#"["/elsewhere"]"#);
+        let pinned = fake
+            .host(defaults())
+            .with_approval_pin(Some("always-ask".to_owned()));
+        let err = pinned.start_session(fake.cwd(), None).await.err().unwrap();
+        assert!(matches!(err, HostError::ProfileUnprotected), "{err}");
+        let err = pinned
+            .resume_session(SESSION, &fake.cwd(), None)
+            .await
+            .err()
+            .unwrap();
+        assert!(matches!(err, HostError::ProfileUnprotected), "{err}");
+        assert!(fake.spawns().is_empty(), "a child started");
+        // Without the bridge nothing is held.
+        let plain = fake.host(defaults());
+        within(plain.start_session(fake.cwd(), None)).await.unwrap();
+        plain.shutdown(false).await;
+        // A project list that keeps the profile's folders is fine.
+        let mut both = held.clone();
+        both.push("/elsewhere".to_owned());
+        fake.put("restricted.project.json", &json!(both).to_string());
+        within(pinned.start_session(fake.cwd(), None))
+            .await
+            .unwrap();
+        pinned.shutdown(false).await;
+    }
+
+    /// With the bridge on (the host pinned), a config that auto-approves a
+    /// tool outside the read tier (a project's `.omp/config.yml`, say), or
+    /// does so by a wildcard rule, would let it run without asking whatever
+    /// the mode: no child starts there. A rule for a read-tier tool changes
+    /// nothing.
+    #[tokio::test]
+    async fn a_pinned_host_refuses_a_config_that_auto_approves_non_read_tools() {
         let fake = Fake::new();
         fake.script(handshake());
         fake.put(
             "policy.json",
-            r#"{"mcp__teams_write_message": " Allow ", "mcp__teams_list_chats": "prompt", "bash": "allow", "mcp__teamsx_y": "allow"}"#,
+            r#"{"mcp__teams_write_message": " Allow ", "mcp__teams_list_chats": "prompt", "bash": "allow", "mcp__teamsx_y": "allow", "read": "allow", "mcp__team?_*": "allow", "task": "allow"}"#,
         );
         let pinned = fake
             .host(defaults())
             .with_approval_pin(Some("always-ask".to_owned()));
         let err = pinned.start_session(fake.cwd(), None).await.err().unwrap();
         assert!(
-            matches!(&err, HostError::TeamsToolsAllowed { tools } if tools == &["mcp__teams_write_message"]),
+            matches!(&err, HostError::TeamsToolsAllowed { tools } if tools == &["bash", "mcp__team?_*", "mcp__teams_write_message", "mcp__teamsx_y", "task"]),
             "{err}"
         );
         let err = pinned

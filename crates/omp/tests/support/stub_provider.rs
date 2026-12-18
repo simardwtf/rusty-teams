@@ -23,13 +23,18 @@ impl StubProvider {
     /// Binds a loopback port and serves until dropped. Every `bash` call the
     /// stub scripts runs `command`.
     pub fn start(command: &str) -> Self {
+        Self::start_tool("bash", serde_json::json!({ "command": command }))
+    }
+
+    pub fn start_tool(name: &str, args: serde_json::Value) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let addr = listener.local_addr().unwrap();
         let stop = Arc::new(AtomicBool::new(false));
         let requests = Arc::new(Mutex::new(Vec::new()));
         let bodies = Arc::new(Mutex::new(Vec::new()));
-        let command = command.to_owned();
+        let name = name.to_owned();
+        let args = args.to_string();
         {
             let stop = Arc::clone(&stop);
             let requests = Arc::clone(&requests);
@@ -40,9 +45,10 @@ impl StubProvider {
                         Ok((stream, _)) => {
                             let requests = Arc::clone(&requests);
                             let bodies = Arc::clone(&bodies);
-                            let command = command.clone();
+                            let name = name.clone();
+                            let args = args.clone();
                             thread::spawn(move || {
-                                let _ = serve(stream, &command, &requests, &bodies);
+                                let _ = serve(stream, &name, &args, &requests, &bodies);
                             });
                         }
                         Err(_) => thread::sleep(Duration::from_millis(20)),
@@ -81,7 +87,8 @@ impl Drop for StubProvider {
 
 fn serve(
     mut stream: TcpStream,
-    command: &str,
+    name: &str,
+    args: &str,
     requests: &Mutex<Vec<String>>,
     bodies: &Mutex<Vec<String>>,
 ) -> std::io::Result<()> {
@@ -132,14 +139,13 @@ fn serve(
         .is_some_and(|m| m.iter().any(|m| m["role"] == "tool"));
     let tool_call = has_tools && !has_result;
     let stream_mode = json["stream"] == true;
-    let args = serde_json::json!({ "command": command }).to_string();
     let message = if tool_call {
         serde_json::json!({
             "role": "assistant",
             "content": null,
             "tool_calls": [{
                 "id": "call_stub_1", "type": "function",
-                "function": { "name": "bash", "arguments": args }
+                "function": { "name": name, "arguments": args }
             }]
         })
     } else {

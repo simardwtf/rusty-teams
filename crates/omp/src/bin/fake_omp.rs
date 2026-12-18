@@ -31,7 +31,10 @@
 //! `$PI_CODING_AGENT_DIR/fake/` (the host tests): `omp config get ...` prints
 //! the contents of `approval` (default `always-ask`) as omp's `--json` answer,
 //! and `omp config get tools.approval ...` the record in `policy.json`
-//! (default `{}`);
+//! (default `{}`); `omp config get tools.restrictedFolders ...` the list in
+//! `restricted.json` (default `[]`), or outside the profile's root the one in
+//! `restricted.project.json` when that file exists (a project's list
+//! replaces the profile's);
 //! `omp session lease ...` prints `lease.json` (default nothing held); any
 //! other invocation is a child and runs `script.<n>.jsonl`, `<n>` counting the
 //! children started so far (`script.jsonl` when that file does not exist),
@@ -92,6 +95,25 @@ fn answer_cli(dir: &Path) -> bool {
             let policy: Value = serde_json::from_str(&read_or(dir, "policy.json", "{}"))
                 .unwrap_or_else(|e| fail(&format!("bad policy.json: {e}")));
             json!({"key": "tools.approval", "value": policy, "type": "record"}).to_string()
+        }
+        Some("config") if argv.iter().any(|a| a == "tools.restrictedFolders") => {
+            let root = dir
+                .parent()
+                .and_then(Path::parent)
+                .map(std::fs::canonicalize);
+            let here = std::env::current_dir().map(std::fs::canonicalize);
+            let at_profile = match (root, here) {
+                (Some(Ok(root)), Ok(Ok(here))) => root == here,
+                _ => true,
+            };
+            let name = if !at_profile && dir.join("restricted.project.json").exists() {
+                "restricted.project.json"
+            } else {
+                "restricted.json"
+            };
+            let folders: Value = serde_json::from_str(&read_or(dir, name, "[]"))
+                .unwrap_or_else(|e| fail(&format!("bad {name}: {e}")));
+            json!({"key": "tools.restrictedFolders", "value": folders, "type": "array"}).to_string()
         }
         Some("config") => {
             let value = read_or(dir, "approval", "always-ask");
