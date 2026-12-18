@@ -11,9 +11,9 @@
 //! Phone toasts are published on their own desktop connection and keyed by their replace key
 //! (`phone-sms:<conversation>`, `phone-ring:<call id>`), so actions come back with the call id.
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use phone_sip::CallId;
-use phone_store::ConversationRow;
+use phone_store::{ConversationId, ConversationRow, MessageStatus, PhoneStore};
 use store::MessageImportance;
 
 use super::call_model::{CallRow, CallState};
@@ -39,6 +39,50 @@ pub fn preview_on(stored: Option<&str>) -> bool {
 pub struct SmsLabels {
     /// Shown instead of the text while the preview is off ("New SMS").
     pub new_sms: String,
+}
+
+/// The newest incoming SMS of a conversation worth a toast.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SmsArrival {
+    /// The SMS text, present only while the preview setting is on.
+    pub text: Option<String>,
+}
+
+impl std::fmt::Debug for SmsArrival {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SmsArrival")
+            .field("text", &self.text.as_ref().map(|_| "..."))
+            .finish()
+    }
+}
+
+/// The SMS to toast for `conv`: its newest received message, if it is not older than `since`
+/// (no toasts for the backfill or for mail from before the app started). The text is read out
+/// only when the stored [`PREVIEW_TEXT`] setting turns the preview on.
+pub fn arrival(
+    store: &PhoneStore,
+    conv: ConversationId,
+    since: DateTime<Utc>,
+) -> phone_store::Result<Option<SmsArrival>> {
+    let preview = preview_on(store.get_setting(PREVIEW_TEXT)?.as_deref());
+    let latest = store
+        .list_messages(conv)?
+        .into_iter()
+        .filter(|m| m.status == MessageStatus::Received)
+        .max_by_key(|m| (m.sent_at.unwrap_or(m.created_at), m.id.0))
+        .filter(|m| m.sent_at.unwrap_or(m.created_at) >= since);
+    Ok(latest.map(|m| SmsArrival {
+        text: preview.then_some(m.body),
+    }))
+}
+
+/// [`sms_toast`] for an [`SmsArrival`]: the text is shown exactly when the arrival carries it.
+pub fn sms_toast_for(
+    conv: &ConversationRow,
+    arrival: Option<&str>,
+    labels: &SmsLabels,
+) -> DesktopPayload {
+    sms_toast(conv, arrival.unwrap_or_default(), arrival.is_some(), labels)
 }
 
 /// The toast for a new SMS in `conv`. Without the preview the body is `labels.new_sms` and the
@@ -223,6 +267,77 @@ mod tests {
             &labels(),
         );
         assert_eq!(shown.body, CODE);
+    }
+
+    fn provider_sms(
+        id: &str,
+        direction: phone_core::Direction,
+        body: &str,
+        hour: u32,
+    ) -> phone_core::ProviderSms {
+        phone_core::ProviderSms {
+            provider_id: id.into(),
+            direction,
+            own: PhoneNumber::parse("+14385550100", CountryCode::NANP).unwrap(),
+            peer: number(),
+            body: body.into(),
+            at: Utc.with_ymd_and_hms(2026, 12, 17, hour, 0, 0).unwrap(),
+        }
+    }
+
+    fn stored(messages: &[phone_core::ProviderSms]) -> (PhoneStore, ConversationId) {
+        let store = PhoneStore::open_in_memory().unwrap();
+        for sms in messages {
+            store.upsert_provider(sms).unwrap();
+        }
+        let conv = store
+            .list_conversations(phone_store::DEFAULT_ACCOUNT)
+            .unwrap()[0]
+            .id;
+        (store, conv)
+    }
+
+    fn at(hour: u32) -> DateTime<Utc> {
+        Utc.with_ymd_and_hms(2026, 12, 17, hour, 0, 0).unwrap()
+    }
+
+    #[test]
+    fn arrival_carries_the_text_only_with_the_preview_on() {
+        use phone_core::Direction::Incoming;
+        let (store, conv) = stored(&[provider_sms("p1", Incoming, CODE, 10)]);
+        let off = arrival(&store, conv, at(9)).unwrap().unwrap();
+        assert_eq!(off.text, None);
+        store.set_setting(PREVIEW_TEXT, "false").unwrap();
+        assert_eq!(arrival(&store, conv, at(9)).unwrap().unwrap().text, None);
+        store.set_setting(PREVIEW_TEXT, "true").unwrap();
+        let on = arrival(&store, conv, at(9)).unwrap().unwrap();
+        assert_eq!(on.text.as_deref(), Some(CODE));
+        assert!(!format!("{on:?}").contains("482913"));
+    }
+
+    #[test]
+    fn arrival_ignores_old_and_outgoing_messages() {
+        use phone_core::Direction::{Incoming, Outgoing};
+        let (store, conv) = stored(&[provider_sms("p1", Incoming, CODE, 8)]);
+        assert_eq!(arrival(&store, conv, at(9)).unwrap(), None);
+
+        let (store, conv) = stored(&[
+            provider_sms("p1", Incoming, "older", 10),
+            provider_sms("p2", Outgoing, "reply", 11),
+        ]);
+        store.set_setting(PREVIEW_TEXT, "true").unwrap();
+        let found = arrival(&store, conv, at(9)).unwrap().unwrap();
+        assert_eq!(found.text.as_deref(), Some("older"));
+
+        let (store, conv) = stored(&[provider_sms("p2", Outgoing, "reply", 11)]);
+        assert_eq!(arrival(&store, conv, at(9)).unwrap(), None);
+    }
+
+    #[test]
+    fn toast_text_follows_the_arrival_not_a_literal() {
+        let c = conv(None, number());
+        assert_eq!(sms_toast_for(&c, None, &labels()).body, "New SMS");
+        assert_eq!(sms_toast_for(&c, Some(CODE), &labels()).body, CODE);
     }
 
     #[test]

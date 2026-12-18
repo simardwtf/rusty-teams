@@ -17,7 +17,7 @@ use state::phone::{
     credentials::{CredError, load_api_password_async, store_api_password_async},
     demo,
     model::{Banner, PhoneModel},
-    notify::{PREVIEW_TEXT, preview_on},
+    notify::arrival,
     send::SendError,
     setup::{BaresipStatus, RegState, sms_ready},
     sip_service::{
@@ -693,16 +693,10 @@ impl Worker {
         let store = self.store.clone();
         let since = self.started;
         let newest = blocking(move || {
-            let preview = preview_on(store.get_setting(PREVIEW_TEXT)?.as_deref());
             let mut found = Vec::new();
             for conv in convs {
-                let latest = store
-                    .list_messages(conv)?
-                    .into_iter()
-                    .filter(|m| m.status == MessageStatus::Received)
-                    .max_by_key(|m| (m.sent_at.unwrap_or(m.created_at), m.id.0));
-                if let Some(m) = latest.filter(|m| m.sent_at.unwrap_or(m.created_at) >= since) {
-                    found.push((conv, preview.then_some(m.body)));
+                if let Some(arrival) = arrival(&store, conv, since)? {
+                    found.push((conv, arrival.text));
                 }
             }
             Ok(found)

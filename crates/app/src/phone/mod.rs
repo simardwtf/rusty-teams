@@ -185,6 +185,26 @@ pub(crate) fn answer_demo_call(cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use gpui_kit::{AppContext as _, TestAppContext};
+
+    use super::{PhoneGlobal, PhoneHub, call_active};
+    use crate::phone::worker::demo_snapshot;
+
+    #[gpui_kit::test]
+    fn call_active_follows_the_live_calls(cx: &mut TestAppContext) {
+        cx.update(|cx| assert!(!call_active(cx), "no phone global, no call"));
+        let (commands, _sent) = tokio::sync::mpsc::unbounded_channel();
+        let view = demo_snapshot();
+        assert!(!view.live.is_empty(), "the demo has a ringing call");
+        let hub = cx.update(|cx| cx.new(|_| PhoneHub::new(view, commands)));
+        cx.update(|cx| cx.set_global(PhoneGlobal(hub.clone())));
+        cx.update(|cx| assert!(call_active(cx)));
+        cx.update(|cx| hub.update(cx, |hub, _| hub.view.live = Arc::default()));
+        cx.update(|cx| assert!(!call_active(cx)));
+    }
+
     #[test]
     fn call_clock_counts_minutes_then_hours() {
         assert_eq!(super::clock(-3), "0:00");

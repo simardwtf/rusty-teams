@@ -15,7 +15,7 @@ use state::notify::rules::{Environment, in_call};
 use state::notify::stack::MESSAGE_DURATION;
 use state::notify::{DesktopPayload, RingLabels, settings};
 use state::phone::notify::{
-    RingReply, SmsLabels, phone_in_call, ring_reply, ring_toast, ringing, sms_alert, sms_toast,
+    RingReply, SmsLabels, phone_in_call, ring_reply, ring_toast, ringing, sms_alert, sms_toast_for,
 };
 
 use super::{PhoneHub, Snapshot, call_title, incoming_call};
@@ -87,8 +87,7 @@ impl Toasts {
                 if !sms_alert(&settings, foreground).toast {
                     continue;
                 }
-                let text = arrival.text.as_deref();
-                let payload = sms_toast(conv, text.unwrap_or_default(), text.is_some(), &labels);
+                let payload = sms_toast_for(conv, arrival.text.as_deref(), &labels);
                 let until = now + MESSAGE_DURATION;
                 match self.sms.iter_mut().find(|shown| shown.conv == arrival.conv) {
                     Some(shown) => {
@@ -225,7 +224,8 @@ fn bus(payload: DesktopPayload, message_count: Option<u32>) -> BusNotification {
     }
 }
 
-/// The notification center's environment for a toast, with phone calls counted as calls.
+/// The notification center's environment for a toast, with phone calls counted as calls. Mirrors
+/// `NotificationCenter::environment` in `crate::notify::center`; keep the two in step.
 fn environment(state: &AppState, view: &Snapshot) -> Environment {
     let me = state.directory.me.as_ref();
     let presence = me.map_or(PresenceKind::Unknown, |me| {
