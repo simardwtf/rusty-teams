@@ -4,6 +4,8 @@
 //! `<account_id>.sip.<username>`. Errors never carry a secret value.
 
 use std::fmt;
+use std::future::Future;
+use std::pin::Pin;
 
 use phone_core::{Scrubber, Secret};
 
@@ -102,6 +104,47 @@ fn delete_account_secrets_in(
         let r = delete(service, &sip_entry_name(account, u));
         if first.is_ok() {
             first = r;
+        }
+    }
+    first
+}
+
+/// Where secrets are deleted from: the OS keyring, or a fake in tests. Entry names follow the
+/// scheme in the module docs.
+pub trait SecretStore: Send + Sync {
+    fn delete(&self, entry: String) -> SecretFuture;
+}
+
+pub type SecretFuture = Pin<Box<dyn Future<Output = Result<(), CredError>> + Send>>;
+
+/// The OS keyring under service `rusty-teams.phone`.
+pub struct Keyring;
+
+impl SecretStore for Keyring {
+    fn delete(&self, entry: String) -> SecretFuture {
+        Box::pin(blocking(move || delete(SERVICE, &entry)))
+    }
+}
+
+/// The keyring entries one account owns: its API password and each SIP password.
+pub fn account_entries(account: &str, sip_usernames: &[String]) -> Vec<String> {
+    std::iter::once(api_entry_name(account))
+        .chain(sip_usernames.iter().map(|u| sip_entry_name(account, u)))
+        .collect()
+}
+
+/// Deletes every entry of the account from `store`; absent entries are fine. Attempts all of
+/// them and reports the first failure.
+pub async fn delete_account_entries(
+    store: &dyn SecretStore,
+    account: &str,
+    sip_usernames: &[String],
+) -> Result<(), CredError> {
+    let mut first = Ok(());
+    for entry in account_entries(account, sip_usernames) {
+        let result = store.delete(entry).await;
+        if first.is_ok() {
+            first = result;
         }
     }
     first
@@ -230,6 +273,33 @@ mod tests {
             Err(CredError::Missing)
         ));
         result.unwrap();
+    }
+
+    struct Recorder(std::sync::Mutex<Vec<String>>);
+
+    impl SecretStore for Recorder {
+        fn delete(&self, entry: String) -> SecretFuture {
+            self.0.lock().unwrap().push(entry.clone());
+            Box::pin(async move {
+                if entry.ends_with(".api") {
+                    Err(CredError::Keyring("locked".into()))
+                } else {
+                    Ok(())
+                }
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn deleting_an_account_tries_every_entry_and_reports_the_first_failure() {
+        let fake = Recorder(Default::default());
+        let users = vec!["100000_a".to_owned(), "100000_b".to_owned()];
+        let result = delete_account_entries(&fake, "acc1", &users).await;
+        assert_eq!(result, Err(CredError::Keyring("locked".into())));
+        assert_eq!(
+            *fake.0.lock().unwrap(),
+            ["acc1.api", "acc1.sip.100000_a", "acc1.sip.100000_b"]
+        );
     }
 
     #[test]

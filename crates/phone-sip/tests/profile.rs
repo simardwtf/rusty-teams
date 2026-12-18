@@ -28,6 +28,7 @@ const ALLOWED_KEYS: &[&str] = &[
     "sip_verify_server",
     "audio_player",
     "audio_source",
+    "audio_path",
 ];
 
 #[cfg(unix)]
@@ -242,4 +243,19 @@ fn create_sweeps_leftover_temp_files_only() {
     PrivateProfile::create(d.path(), &cfg()).unwrap();
     assert!(!d.path().join(".tmpAbC123").exists());
     assert!(d.path().join("keep.txt").exists());
+}
+
+#[test]
+fn silent_ring_points_audio_path_at_the_private_profile() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = cfg();
+    c.silent_ring = true;
+    let p = PrivateProfile::create(d.path(), &c).unwrap();
+    let text = std::fs::read_to_string(p.config_path()).unwrap();
+    let want = format!("audio_path \"{}\"", d.path().display());
+    assert!(text.lines().any(|l| l == want), "{text}");
+    c.silent_ring = false;
+    let p = PrivateProfile::create(d.path(), &c).unwrap();
+    let text = std::fs::read_to_string(p.config_path()).unwrap();
+    assert!(!text.contains("audio_path"), "{text}");
 }

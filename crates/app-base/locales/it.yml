@@ -59,6 +59,7 @@ settings:
     devices: Dispositivi
     agents: Agenti
     mcp: MCP
+    phone: Phone
     help: Guida
     about: Informazioni
     agent_runs: Esecuzioni agenti
@@ -2911,3 +2912,44 @@ phone:
       start_failed: The phone engine could not be started
   notify:
     new_sms: New SMS
+  settings:
+    account_title: VoIP.ms account
+    no_account: No account connected. Add it in the Phone panel.
+    signed_in: "Signed in as %{email}"
+    replace_hint: New passwords go straight to the system keyring and are cleared from these fields.
+    replace_credentials: Replace credentials
+    api_password: API password
+    sip_password: SIP password of the sub account
+    save_credentials: Save credentials
+    remove_account: Remove account
+    remove_hint: Deletes the stored passwords and stops syncing and calls. Your messages and call history stay on this computer.
+    remove_confirm: Remove and delete passwords
+    messages_title: Messages
+    backfill_days: First sync history in days
+    backfill_detail: How far back the first sync reads, 1 to 90 days. A change applies to the next first sync.
+    preview_text: Show message text in notifications
+    preview_detail: Off by default, because messages often contain one-time codes.
+    pause_sending: Pause sending
+    pause_detail: Refuses every new outgoing message until switched off.
+    calls_title: Calls
+    sip_server: SIP server
+    sip_server_detail: The VoIP.ms server this device registers to, for example montreal1.voip.ms. Saved when you leave the field.
+    server_list: Server list
+    load_servers: Load servers
+    choose_server: Choose a server
+    baresip_path: baresip program
+    baresip_path_detail: Leave blank to search PATH and ~/.local/bin.
+    audio_module: Audio module
+    audio_module_detail: The baresip audio module, such as pulse or alsa. Blank is the system default.
+    audio_in: Microphone device
+    audio_out: Speaker device
+    device_detail: The device name as baresip expects it. Blank is the system default.
+    ringtone: Incoming call ringtone
+    ringtone_baresip: baresip ring sound
+    ringtone_silent: Silent
+    contacts_title: Contact names
+    contacts_hint: A name replaces the number in conversations and calls. Press Enter to save; an empty name removes it.
+    contacts_empty: Names can be set once a conversation exists.
+    error:
+      no_sip_user: None of this account's numbers has a SIP sub account
+      servers: The server list could not be loaded

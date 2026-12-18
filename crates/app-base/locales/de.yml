@@ -59,6 +59,7 @@ settings:
     devices: Geräte
     agents: Agents
     mcp: MCP
+    phone: Telefon
     help: Hilfe
     about: Info
     agent_runs: "Agent-Ausführungen"
@@ -2909,3 +2910,44 @@ phone:
       start_failed: Die Telefon-Engine konnte nicht gestartet werden
   notify:
     new_sms: Neue SMS
+  settings:
+    account_title: VoIP.ms-Konto
+    no_account: Kein Konto verbunden. Fügen Sie es im Telefonbereich hinzu.
+    signed_in: "Angemeldet als %{email}"
+    replace_hint: Neue Passwörter gehen direkt in den System-Schlüsselbund und werden aus diesen Feldern gelöscht.
+    replace_credentials: Zugangsdaten ersetzen
+    api_password: API-Passwort
+    sip_password: SIP-Passwort des Unterkontos
+    save_credentials: Zugangsdaten speichern
+    remove_account: Konto entfernen
+    remove_hint: Löscht die gespeicherten Passwörter und beendet Synchronisierung und Anrufe. Ihre Nachrichten und der Anrufverlauf bleiben auf diesem Computer.
+    remove_confirm: Entfernen und Passwörter löschen
+    messages_title: Nachrichten
+    backfill_days: Verlauf der ersten Synchronisierung in Tagen
+    backfill_detail: Wie weit die erste Synchronisierung zurückliest, 1 bis 90 Tage. Eine Änderung gilt für die nächste erste Synchronisierung.
+    preview_text: Nachrichtentext in Benachrichtigungen zeigen
+    preview_detail: Voreingestellt aus, weil Nachrichten oft Einmalcodes enthalten.
+    pause_sending: Senden pausieren
+    pause_detail: Lehnt jede neue ausgehende Nachricht ab, bis die Pause beendet wird.
+    calls_title: Anrufe
+    sip_server: SIP-Server
+    sip_server_detail: Der VoIP.ms-Server, bei dem sich dieses Gerät registriert, zum Beispiel montreal1.voip.ms. Wird gespeichert, wenn Sie das Feld verlassen.
+    server_list: Serverliste
+    load_servers: Server laden
+    choose_server: Server wählen
+    baresip_path: baresip-Programm
+    baresip_path_detail: Leer lassen, um PATH und ~/.local/bin zu durchsuchen.
+    audio_module: Audiomodul
+    audio_module_detail: Das baresip-Audiomodul, etwa pulse oder alsa. Leer ist der Systemstandard.
+    audio_in: Mikrofongerät
+    audio_out: Lautsprechergerät
+    device_detail: Der Gerätename, wie baresip ihn erwartet. Leer ist der Systemstandard.
+    ringtone: Klingelton für eingehende Anrufe
+    ringtone_baresip: baresip-Klingelton
+    ringtone_silent: Lautlos
+    contacts_title: Kontaktnamen
+    contacts_hint: Ein Name ersetzt die Nummer in Unterhaltungen und Anrufen. Mit der Eingabetaste speichern; ein leerer Name entfernt ihn.
+    contacts_empty: Namen lassen sich festlegen, sobald es eine Unterhaltung gibt.
+    error:
+      no_sip_user: Keine Nummer dieses Kontos hat ein SIP-Unterkonto
+      servers: Die Serverliste konnte nicht geladen werden

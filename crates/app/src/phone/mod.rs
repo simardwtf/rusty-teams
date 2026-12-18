@@ -24,7 +24,8 @@ mod toasts;
 mod worker;
 
 use gpui_kit::*;
-use tokio::sync::{mpsc, watch};
+use state::phone::settings::PhoneSettings;
+use tokio::sync::{mpsc, oneshot, watch};
 use worker::{Command, Snapshot};
 
 pub use panel::{PhonePanel, PhonePanelEvent};
@@ -60,6 +61,78 @@ impl PhoneHub {
 
 pub(crate) fn hub(cx: &App) -> Entity<PhoneHub> {
     cx.global::<PhoneGlobal>().0.clone()
+}
+
+/// The phone hub, when the app installed one.
+pub(crate) fn try_hub(cx: &App) -> Option<Entity<PhoneHub>> {
+    cx.try_global::<PhoneGlobal>()
+        .map(|global| global.0.clone())
+}
+
+/// What the Settings page asks of the phone worker; each answers when the worker is done.
+pub(crate) type Done<T = ()> = oneshot::Receiver<Result<T, &'static str>>;
+
+impl PhoneHub {
+    pub(crate) fn settings(&self) -> &PhoneSettings {
+        &self.view.settings
+    }
+
+    /// The VoIP.ms login the account was set up with; empty when none is.
+    pub(crate) fn email(&self) -> &str {
+        &self.view.email
+    }
+
+    /// Everyone with a conversation and the name given to them, one entry per peer.
+    pub(crate) fn contacts(&self) -> Vec<(phone_core::SmsPeer, Option<String>)> {
+        let mut seen = std::collections::HashSet::new();
+        self.view
+            .model
+            .conversations()
+            .iter()
+            .filter(|row| seen.insert(row.peer.clone()))
+            .map(|row| (row.peer.clone(), row.alias.clone()))
+            .collect()
+    }
+
+    pub(crate) fn save_settings(&self, settings: PhoneSettings) -> Done {
+        let (done, answer) = oneshot::channel();
+        self.request(Command::Settings(settings, done));
+        answer
+    }
+
+    /// The new API password goes to the keyring and the sync starts over with it.
+    pub(crate) fn replace_api_password(
+        &self,
+        password: phone_core::Secret,
+    ) -> oneshot::Receiver<()> {
+        let (done, answer) = oneshot::channel();
+        self.request(Command::Save(self.view.email.clone(), password, done));
+        answer
+    }
+
+    pub(crate) fn replace_sip_password(&self, password: phone_core::Secret) -> Done {
+        let (done, answer) = oneshot::channel();
+        self.request(Command::ReplaceSip(password, done));
+        answer
+    }
+
+    pub(crate) fn remove_account(&self) -> Done {
+        let (done, answer) = oneshot::channel();
+        self.request(Command::Remove(done));
+        answer
+    }
+
+    pub(crate) fn set_alias(&self, peer: phone_core::SmsPeer, name: String) -> Done {
+        let (done, answer) = oneshot::channel();
+        self.request(Command::Alias(peer, name, done));
+        answer
+    }
+
+    pub(crate) fn sip_servers(&self) -> Done<Vec<phone_voipms::SipServer>> {
+        let (done, answer) = oneshot::channel();
+        self.request(Command::Servers(done));
+        answer
+    }
 }
 
 /// A phone call is up or ringing, for "mute notifications during calls".
@@ -131,7 +204,7 @@ fn number_label(number: &phone_core::PhoneNumber) -> String {
     }
 }
 
-fn peer_label(peer: &phone_core::SmsPeer) -> String {
+pub(crate) fn peer_label(peer: &phone_core::SmsPeer) -> String {
     match peer {
         phone_core::SmsPeer::Number(number) => number_label(number),
         phone_core::SmsPeer::Other(sender) => sender.clone(),

@@ -55,6 +55,9 @@ pub struct ProfileConfig {
     /// Trust anchor file. `None` writes the pinned VoIP.ms CA into the profile and uses that;
     /// `Some` points `sip_cafile` at the given file (tests, advanced users).
     pub ca_file: Option<PathBuf>,
+    /// Incoming calls ring silently: `audio_path` points at the private profile directory,
+    /// which holds no sound files, so baresip finds no `ring.wav`.
+    pub silent_ring: bool,
 }
 
 impl ProfileConfig {
@@ -67,6 +70,7 @@ impl ProfileConfig {
             audio_player: None,
             audio_source: None,
             ca_file: None,
+            silent_ring: false,
         }
     }
 }
@@ -174,7 +178,7 @@ impl PrivateProfile {
                 p
             }
         };
-        let config = render_config(cfg, &ca_path)?;
+        let config = render_config(cfg, &ca_path, root)?;
         write_private(&root.join("config"), config.as_bytes())?;
         // baresip writes a template when `accounts` is missing; give it an empty file.
         let accounts = root.join("accounts");
@@ -258,7 +262,7 @@ fn value_ok(label: &'static str, v: &str) -> io::Result<()> {
     Ok(())
 }
 
-fn render_config(cfg: &ProfileConfig, ca: &Path) -> io::Result<String> {
+fn render_config(cfg: &ProfileConfig, ca: &Path, root: &Path) -> io::Result<String> {
     let module_path = cfg.module_path.to_string_lossy();
     let ca = ca.to_string_lossy();
     value_ok("module_path", &module_path)?;
@@ -287,6 +291,11 @@ fn render_config(cfg: &ProfileConfig, ca: &Path) -> io::Result<String> {
             value_ok(key, d)?;
             s.push_str(&format!("{key} \"{module_name},{d}\"\n"));
         }
+    }
+    if cfg.silent_ring {
+        let dir = root.to_string_lossy();
+        value_ok("audio_path", &dir)?;
+        s.push_str(&format!("audio_path \"{dir}\"\n"));
     }
     s.push_str(&format!("ctrl_tcp_listen 127.0.0.1:{}\n", cfg.ctrl_port));
     s.push_str(&format!("sip_cafile \"{ca}\"\n"));

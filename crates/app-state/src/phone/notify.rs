@@ -25,8 +25,7 @@ use crate::notify::rules::{
 use crate::notify::stack::MESSAGE_DURATION;
 use crate::notify::{DesktopKey, DesktopPayload, RingLabels, Urgency, action, ring_payload};
 
-/// Phone setting (Task 17): show the SMS text in toasts. Absent means off.
-pub const PREVIEW_TEXT: &str = "preview_text";
+pub use super::settings::PREVIEW_TEXT;
 const SMS_KEY: &str = "phone-sms:";
 const RING_KEY: &str = "phone-ring:";
 

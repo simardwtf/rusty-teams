@@ -1,6 +1,6 @@
 //! One owner for all windows and Teams orgs. Only immutable views cross back to GPUI.
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, TimeDelta, Utc};
@@ -11,14 +11,18 @@ use phone_core::{
 };
 use phone_sip::{BinaryError, CallId};
 use phone_store::{CallRow, ConversationId, DEFAULT_ACCOUNT, MessageId, MessageStatus, PhoneStore};
-use phone_voipms::{Timeouts, VoipMsClient};
+use phone_voipms::{SipServer, Timeouts, VoipMsClient};
 use state::phone::{
     call_model::{CallNotice, CallRow as LiveRow, CallState},
-    credentials::{CredError, load_api_password_async, store_api_password_async},
+    credentials::{
+        CredError, Keyring, SecretStore, delete_account_entries, load_api_password_async,
+        store_api_password_async, store_sip_password_async,
+    },
     demo,
     model::{Banner, PhoneModel},
     notify::arrival,
     send::SendError,
+    settings::{PAUSE_SENDING, PhoneSettings},
     setup::{BaresipStatus, RegState, sms_ready},
     sip_service::{
         CallsSnapshot, DialUiError, SipConfig, SipService, StartError, baresip_status, history_peer,
@@ -47,6 +51,16 @@ pub(super) enum Command {
     RetrySend(MessageId),
     ConfirmedAgain(MessageId),
     Calls(CallCommand),
+    /// Saves the settings page; the engine restarts when a call setting changed.
+    Settings(PhoneSettings, oneshot::Sender<ResultUi<()>>),
+    /// A new SIP password for the number calls register as.
+    ReplaceSip(Secret, oneshot::Sender<ResultUi<()>>),
+    /// Deletes the account's keyring entries and stops sync and calls; history stays.
+    Remove(oneshot::Sender<ResultUi<()>>),
+    /// An empty name removes the alias.
+    Alias(SmsPeer, String, oneshot::Sender<ResultUi<()>>),
+    /// The provider's SIP servers for the settings picker.
+    Servers(oneshot::Sender<ResultUi<Vec<SipServer>>>),
 }
 
 pub(super) enum CallCommand {
@@ -69,9 +83,6 @@ pub(super) enum CallAction {
 
 /// Numbers typed without a country code: VoIP.ms numbers are North American.
 pub(super) const COUNTRY: CountryCode = CountryCode::NANP;
-/// Settings keys the phone settings page (Task 17) writes.
-const SIP_SERVER: &str = "sip_server";
-const BARESIP_PATH: &str = "baresip_path";
 const SIP_TLS_PORT: u16 = 5061;
 pub(super) const EMERGENCY: &str = "phone.calls.emergency";
 const CALL_NOT_READY: &str = "phone.calls.error.not_ready";
@@ -151,6 +162,7 @@ pub(super) struct Snapshot {
     pub email: String,
     pub connected: bool,
     pub paused: bool,
+    pub settings: PhoneSettings,
     pub sync: SyncState,
     pub error: Option<&'static str>,
     pub loading: bool,
@@ -171,6 +183,7 @@ impl Snapshot {
             email: String::new(),
             connected: false,
             paused: false,
+            settings: PhoneSettings::default(),
             sync: SyncState::Idle,
             error: None,
             loading: true,
@@ -200,6 +213,22 @@ impl Snapshot {
     }
 }
 
+const DEMO_SIP_USER: &str = "100000_demo";
+const VOIPMS_ENDPOINT: &str = "https://voip.ms/api/v1/rest.php";
+
+/// The server list `--demo` offers: fictional hosts, no network.
+fn demo_servers() -> Vec<SipServer> {
+    ["one", "two", "three"]
+        .into_iter()
+        .map(|name| SipServer {
+            pop: name.into(),
+            name: format!("Demo {name}"),
+            hostname: format!("{name}.sip.example.net"),
+            country: "CA".into(),
+        })
+        .collect()
+}
+
 // Demo sends exercise the same claims, rows and event stream, but never leave memory.
 struct DemoProvider;
 
@@ -217,7 +246,7 @@ impl SmsProvider for DemoProvider {
                 e164: demo::own_number(),
                 provider_ref: "demo".into(),
                 sms_enabled: true,
-                sip_username: None,
+                sip_username: Some(DEMO_SIP_USER.into()),
             }])
         })
     }
@@ -251,6 +280,15 @@ impl Drop for Service {
     }
 }
 
+/// The secret store of `--demo`: nothing is stored, so nothing is deleted.
+struct NoSecrets;
+
+impl SecretStore for NoSecrets {
+    fn delete(&self, _: String) -> state::phone::credentials::SecretFuture {
+        Box::pin(async { Ok(()) })
+    }
+}
+
 type ResultUi<T> = Result<T, &'static str>;
 const DATABASE_ERROR: &str = "phone.error.database";
 const KEYRING_ERROR: &str = "phone.error.keyring";
@@ -266,6 +304,8 @@ async fn blocking<T: Send + 'static>(
 
 struct Worker {
     store: PhoneStore,
+    /// Where `Remove` deletes the account's secrets from.
+    secrets: Arc<dyn SecretStore>,
     demo: bool,
     focused: bool,
     viewing: bool,
@@ -371,7 +411,8 @@ fn load(demo: bool) -> phone_store::Result<(PhoneStore, Snapshot)> {
     view.email = store.api_user(DEFAULT_ACCOUNT)?.unwrap_or_default();
     view.numbers = store.numbers(DEFAULT_ACCOUNT)?.into();
     view.calls = store.recent_calls(100)?.into();
-    view.paused = store.get_setting("pause_sending")?.as_deref() == Some("true");
+    view.settings = PhoneSettings::load(&store)?;
+    view.paused = view.settings.pause_sending;
     if demo {
         view.selected = store
             .list_conversations(DEFAULT_ACCOUNT)?
@@ -453,6 +494,7 @@ pub(super) struct StartRequest {
     store: PhoneStore,
     has_account: bool,
     numbers: Arc<[ProviderNumber]>,
+    settings: PhoneSettings,
 }
 
 /// Starts the call engine. Injected so tests can hold a start open or fake the engine.
@@ -498,26 +540,10 @@ async fn start_engine(request: StartRequest) -> CallsStart {
             },
         };
     }
-    let settings = request.store.clone();
     let mut sip = SipView::initial();
-    let (server, path) = match blocking(move || {
-        Ok((
-            settings.get_setting(SIP_SERVER)?,
-            settings.get_setting(BARESIP_PATH)?,
-        ))
-    })
-    .await
-    {
-        Ok(settings) => settings,
-        Err(error) => {
-            sip.missing = Some(error);
-            return CallsStart { calls: None, sip };
-        }
-    };
-    let path = path
-        .filter(|path| !path.trim().is_empty())
-        .map(PathBuf::from);
-    let configured = path.clone();
+    let settings = request.settings;
+    let server = settings.sip_server.clone();
+    let configured = settings.baresip_path.clone();
     let found = tokio::task::spawn_blocking(move || phone_sip::locate(configured.as_deref()))
         .await
         .unwrap_or(Err(BinaryError::NotFound));
@@ -526,7 +552,6 @@ async fn start_engine(request: StartRequest) -> CallsStart {
         .numbers
         .iter()
         .find_map(|n| Some((n.e164.clone(), n.sip_username.clone()?)));
-    let server = server.filter(|server| !server.trim().is_empty());
     sip.missing = if found.is_err() {
         None
     } else if !request.has_account {
@@ -550,7 +575,7 @@ async fn start_engine(request: StartRequest) -> CallsStart {
             .parent()
             .map(Path::to_path_buf)
             .unwrap_or_default(),
-        baresip_path: path,
+        settings,
     };
     let mut calls = None;
     match SipService::start(config, &sip_registration(&host, username), store).await {
@@ -586,11 +611,16 @@ fn needs_restart(sip: &SipView) -> bool {
 }
 
 impl Worker {
-    async fn open(demo: bool, starter: CallStarter) -> ResultUi<Self> {
+    async fn open(
+        demo: bool,
+        starter: CallStarter,
+        secrets: Arc<dyn SecretStore>,
+    ) -> ResultUi<Self> {
         let (store, mut view) = blocking(move || load(demo)).await?;
         view.loading = false;
         let mut worker = Self {
             store,
+            secrets,
             demo,
             focused: false,
             viewing: false,
@@ -625,6 +655,7 @@ impl Worker {
             store: self.store.clone(),
             has_account: !self.view.email.is_empty(),
             numbers: self.view.numbers.clone(),
+            settings: self.view.settings.clone(),
         };
         self.starting = Some(tokio::spawn((self.starter)(request)));
     }
@@ -799,9 +830,7 @@ impl Worker {
                 Err(_) => return Err(KEYRING_ERROR),
             };
             Arc::new(VoipMsClient::new(
-                "https://voip.ms/api/v1/rest.php"
-                    .parse()
-                    .expect("VoIP.ms endpoint"),
+                VOIPMS_ENDPOINT.parse().expect("VoIP.ms endpoint"),
                 self.view.email.clone(),
                 password,
                 Timeouts::default(),
@@ -812,6 +841,8 @@ impl Worker {
             Arc::new(Mutex::new(self.store.clone())),
             SyncConfig {
                 focused: self.focused,
+                // Read when a first sync runs: a changed setting applies to the next one.
+                backfill_days: self.view.settings.backfill_days,
                 ..Default::default()
             },
         );
@@ -878,8 +909,129 @@ impl Worker {
         keyring.and(started)
     }
 
+    /// Stores the settings. Pausing reaches the running sync at once, a changed call setting
+    /// restarts the engine, and the backfill is read by the next first sync.
+    async fn apply_settings(&mut self, new: PhoneSettings) -> ResultUi<()> {
+        let new = new.normalized();
+        let (store, saved) = (self.store.clone(), new.clone());
+        blocking(move || saved.save(&store)).await?;
+        let old = std::mem::replace(&mut self.view.settings, new.clone());
+        self.view.paused = new.pause_sending;
+        if old.pause_sending != new.pause_sending
+            && let Some(service) = &self.service
+        {
+            service.handle.pause_sending(new.pause_sending);
+        }
+        if old.engine_differs(&new) {
+            self.restart_calls().await;
+        }
+        Ok(())
+    }
+
+    /// The SIP user calls register as: the first number that has one, as the engine start picks.
+    fn sip_username(&self) -> Option<String> {
+        self.view
+            .numbers
+            .iter()
+            .find_map(|number| number.sip_username.clone())
+    }
+
+    async fn replace_sip(&mut self, password: Secret) -> ResultUi<()> {
+        let username = self
+            .sip_username()
+            .ok_or("phone.settings.error.no_sip_user")?;
+        if !self.demo {
+            store_sip_password_async(DEFAULT_ACCOUNT.into(), username, password)
+                .await
+                .map_err(|_| KEYRING_ERROR)?;
+        }
+        self.restart_calls().await;
+        Ok(())
+    }
+
+    /// Signs the account out: sync and calls stop, then the API password and every SIP
+    /// password leave the keyring. The SMS and call history stay. When the keyring refuses,
+    /// the account stays listed so Remove can be tried again.
+    async fn remove_account(&mut self) -> ResultUi<()> {
+        self.stop().await;
+        if let Some(start) = self.starting.take() {
+            start.abort();
+        }
+        self.stop_calls().await;
+        let mut usernames: Vec<String> = self
+            .view
+            .numbers
+            .iter()
+            .filter_map(|number| number.sip_username.clone())
+            .collect();
+        usernames.sort();
+        usernames.dedup();
+        delete_account_entries(&*self.secrets, DEFAULT_ACCOUNT, &usernames)
+            .await
+            .map_err(|_| KEYRING_ERROR)?;
+        let store = self.store.clone();
+        blocking(move || {
+            store.upsert_account(DEFAULT_ACCOUNT, "voipms", "VoIP.ms", "", Utc::now())?;
+            store.replace_numbers(DEFAULT_ACCOUNT, &[])
+        })
+        .await?;
+        self.view.email.clear();
+        self.view.numbers = Arc::default();
+        self.view.error = None;
+        self.view.sync = SyncState::Idle;
+        Ok(())
+    }
+
+    fn servers(&self, reply: oneshot::Sender<ResultUi<Vec<SipServer>>>) {
+        if self.demo {
+            let _ = reply.send(Ok(demo_servers()));
+            return;
+        }
+        let email = self.view.email.clone();
+        tokio::spawn(async move {
+            let result = match load_api_password_async(DEFAULT_ACCOUNT.into()).await {
+                Ok(password) => VoipMsClient::new(
+                    VOIPMS_ENDPOINT.parse().expect("VoIP.ms endpoint"),
+                    email,
+                    password,
+                    Timeouts::default(),
+                )
+                .servers()
+                .await
+                .map_err(|_| "phone.settings.error.servers"),
+                Err(_) => Err(KEYRING_ERROR),
+            };
+            let _ = reply.send(result);
+        });
+    }
+
     async fn command(&mut self, command: Command) -> ResultUi<()> {
         match command {
+            Command::Servers(reply) => {
+                self.servers(reply);
+                return Ok(());
+            }
+            Command::Settings(settings, done) => {
+                let result = self.apply_settings(settings).await;
+                let _ = done.send(result);
+                result?;
+            }
+            Command::ReplaceSip(password, done) => {
+                let result = self.replace_sip(password).await;
+                let _ = done.send(result);
+                result?;
+            }
+            Command::Remove(done) => {
+                let result = self.remove_account().await;
+                let _ = done.send(result);
+                result?;
+            }
+            Command::Alias(peer, name, done) => {
+                let store = self.store.clone();
+                let result = blocking(move || store.set_alias(&peer, &name)).await;
+                let _ = done.send(result);
+                result?;
+            }
             Command::Calls(command) => {
                 self.call_command(command).await;
                 return Ok(());
@@ -907,10 +1059,11 @@ impl Worker {
             Command::Pause(paused) => {
                 let store = self.store.clone();
                 blocking(move || {
-                    store.set_setting("pause_sending", if paused { "true" } else { "false" })
+                    store.set_setting(PAUSE_SENDING, if paused { "true" } else { "false" })
                 })
                 .await?;
                 self.view.paused = paused;
+                self.view.settings.pause_sending = paused;
                 if let Some(service) = &self.service {
                     service.handle.pause_sending(paused);
                 }
@@ -974,7 +1127,13 @@ pub(super) async fn run(
     commands: mpsc::UnboundedReceiver<Command>,
     updates: watch::Sender<Snapshot>,
 ) {
-    run_with(demo, commands, updates, engine_starter()).await;
+    let secrets: Arc<dyn SecretStore> = if demo {
+        // Demo never touches the keyring.
+        Arc::new(NoSecrets)
+    } else {
+        Arc::new(Keyring)
+    };
+    run_with(demo, commands, updates, engine_starter(), secrets).await;
 }
 
 async fn run_with(
@@ -982,8 +1141,9 @@ async fn run_with(
     mut commands: mpsc::UnboundedReceiver<Command>,
     updates: watch::Sender<Snapshot>,
     starter: CallStarter,
+    secrets: Arc<dyn SecretStore>,
 ) {
-    let mut worker = match Worker::open(demo, starter).await {
+    let mut worker = match Worker::open(demo, starter, secrets).await {
         Ok(worker) => worker,
         Err(error) => {
             updates.send_modify(|view| {
@@ -1047,8 +1207,13 @@ async fn run_with(
                     } else {
                         worker.view.error = Some("phone.error.numbers");
                     }
-                    // A SIP user may have come with the numbers.
-                    worker.start_calls();
+                    // A SIP user may have come with the numbers: a start already in flight
+                    // began without them, so it starts over.
+                    if worker.starting.is_some() {
+                        worker.restart_calls().await;
+                    } else {
+                        worker.start_calls();
+                    }
                     continue;
                 }
             }
@@ -1160,10 +1325,24 @@ mod tests {
         use state::phone::sip_service::{Engine, EngineFuture, SipService};
         use tokio::sync::{mpsc, oneshot, watch};
 
+        use state::phone::credentials::{SecretFuture, SecretStore};
+        use state::phone::settings::{PhoneSettings, Ringtone};
+
         use super::super::{
             CallCommand, CallStarter, Calls, CallsStart, Command, SipView, Snapshot, run_with,
             sip_registration,
         };
+
+        /// Records the entries asked to be deleted; nothing touches a keyring.
+        #[derive(Clone, Default)]
+        struct FakeSecrets(Arc<Mutex<Vec<String>>>);
+
+        impl SecretStore for FakeSecrets {
+            fn delete(&self, entry: String) -> SecretFuture {
+                self.0.lock().unwrap().push(entry);
+                Box::pin(async { Ok(()) })
+            }
+        }
 
         struct Accepting;
 
@@ -1182,8 +1361,23 @@ mod tests {
         type Engines = Arc<Mutex<Vec<(mpsc::Sender<SipEvent>, watch::Sender<EngineState>)>>>;
 
         fn fake_starter(engines: Engines) -> CallStarter {
+            logging_starter(engines, Arc::default(), None)
+        }
+
+        /// Like the engine start: remembers the settings it was given and, with `profile`,
+        /// writes the baresip profile `config` from them.
+        fn logging_starter(
+            engines: Engines,
+            seen: Arc<Mutex<Vec<PhoneSettings>>>,
+            profile: Option<std::path::PathBuf>,
+        ) -> CallStarter {
             Arc::new(move |request| {
                 let engines = engines.clone();
+                seen.lock().unwrap().push(request.settings.clone());
+                if let Some(root) = &profile {
+                    phone_sip::PrivateProfile::create(root, &request.settings.profile_config(1))
+                        .unwrap();
+                }
                 Box::pin(async move {
                     let (events, rx) = mpsc::channel(8);
                     let (state, state_rx) = watch::channel(EngineState::Running);
@@ -1220,10 +1414,22 @@ mod tests {
 
         impl Rig {
             fn start(starter: CallStarter) -> Self {
+                Self::start_with(starter, FakeSecrets::default())
+            }
+
+            fn start_with(starter: CallStarter, secrets: FakeSecrets) -> Self {
                 let (commands, rx) = mpsc::unbounded_channel();
                 let (updates, views) = watch::channel(Snapshot::initial());
-                tokio::spawn(run_with(true, rx, updates, starter));
+                tokio::spawn(run_with(true, rx, updates, starter, Arc::new(secrets)));
                 Self { commands, views }
+            }
+
+            async fn settings(&self, settings: PhoneSettings) {
+                let (done, saved) = oneshot::channel();
+                self.commands
+                    .send(Command::Settings(settings, done))
+                    .unwrap();
+                saved.await.unwrap().unwrap();
             }
 
             async fn until(&mut self, what: &str, f: impl Fn(&Snapshot) -> bool) -> Snapshot {
@@ -1270,10 +1476,15 @@ mod tests {
                 .expect("the send is handled while the call engine starts")
                 .unwrap();
             assert!(sent.is_ok(), "{sent:?}");
-            assert_eq!(starts.load(Ordering::SeqCst), 1);
-            // Check again while the start hangs does not stack a second start.
+            // Number discovery finishing while the start hangs starts over once (below);
+            // wait for that, then Check again must not stack another start.
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while starts.load(Ordering::SeqCst) < 2 {
+                assert!(std::time::Instant::now() < deadline, "discovery restarts");
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
             rig.call(CallCommand::RetrySip).await;
-            assert_eq!(starts.load(Ordering::SeqCst), 1);
+            assert_eq!(starts.load(Ordering::SeqCst), 2);
             assert!(!rig.views.borrow().sip.running);
         }
 
@@ -1281,8 +1492,13 @@ mod tests {
         async fn check_again_restarts_only_an_engine_that_cannot_register() {
             let engines = Engines::default();
             let mut rig = Rig::start(fake_starter(engines.clone()));
-            rig.until("engine running", |v| v.sip.running).await;
-            let (events, _) = engines.lock().unwrap()[0].clone();
+            // Number discovery may restart the first start; count from the engine after it.
+            rig.until("engine running", |v| {
+                v.sip.running && v.numbers.iter().any(|n| n.sip_username.is_some())
+            })
+            .await;
+            let base = engines.lock().unwrap().len() - 1;
+            let (events, _) = engines.lock().unwrap()[base].clone();
             events
                 .send(SipEvent::Registered {
                     aor: "sip:demo@demo.invalid".into(),
@@ -1293,12 +1509,12 @@ mod tests {
             rig.call(CallCommand::RetrySip).await;
             assert_eq!(
                 engines.lock().unwrap().len(),
-                1,
+                base + 1,
                 "a registered engine stays"
             );
 
             // The supervisor gives up: Check again shuts it down and starts a new one.
-            engines.lock().unwrap()[0]
+            engines.lock().unwrap()[base]
                 .1
                 .send_replace(EngineState::Failed("gave up".into()));
             rig.until("failed", |v| {
@@ -1310,11 +1526,11 @@ mod tests {
                 v.sip.running && v.sip.registration == RegState::Registering
             })
             .await;
-            assert_eq!(engines.lock().unwrap().len(), 2);
+            assert_eq!(engines.lock().unwrap().len(), base + 2);
             assert!(events.is_closed(), "the old engine's service was shut down");
 
             // A rejected certificate: Check again starts over, verification stays on.
-            let (events, _) = engines.lock().unwrap()[1].clone();
+            let (events, _) = engines.lock().unwrap()[base + 1].clone();
             events
                 .send(SipEvent::RegistrationFailed {
                     aor: "sip:demo@demo.invalid".into(),
@@ -1331,15 +1547,20 @@ mod tests {
                 v.sip.running && v.sip.registration == RegState::Registering
             })
             .await;
-            assert_eq!(engines.lock().unwrap().len(), 3);
+            assert_eq!(engines.lock().unwrap().len(), base + 3);
         }
 
         #[tokio::test]
         async fn saving_credentials_restarts_a_registered_engine() {
             let engines = Engines::default();
             let mut rig = Rig::start(fake_starter(engines.clone()));
-            rig.until("engine running", |v| v.sip.running).await;
-            let (events, _) = engines.lock().unwrap()[0].clone();
+            // Number discovery may restart the first start; count from the engine after it.
+            rig.until("engine running", |v| {
+                v.sip.running && v.numbers.iter().any(|n| n.sip_username.is_some())
+            })
+            .await;
+            let base = engines.lock().unwrap().len() - 1;
+            let (events, _) = engines.lock().unwrap()[base].clone();
             events
                 .send(SipEvent::Registered {
                     aor: "sip:demo@demo.invalid".into(),
@@ -1358,8 +1579,117 @@ mod tests {
             saved.await.unwrap();
             rig.call(CallCommand::DismissNotice).await;
             rig.until("restarted", |v| v.sip.running).await;
-            assert_eq!(engines.lock().unwrap().len(), 2);
+            assert_eq!(engines.lock().unwrap().len(), base + 2);
             assert!(events.is_closed(), "the old engine's service was shut down");
+        }
+
+        #[tokio::test]
+        async fn number_discovery_during_a_hanging_start_starts_over() {
+            let starts = Arc::new(AtomicUsize::new(0));
+            let counted = starts.clone();
+            let seen_numbers = Arc::new(Mutex::new(Vec::new()));
+            let seen = seen_numbers.clone();
+            // The first start hangs like a locked keyring; the second one finishes.
+            let engines = Engines::default();
+            let fake = fake_starter(engines.clone());
+            let starter: CallStarter = Arc::new(move |request| {
+                seen.lock().unwrap().push(request.numbers.len());
+                if counted.fetch_add(1, Ordering::SeqCst) == 0 {
+                    Box::pin(std::future::pending())
+                } else {
+                    fake(request)
+                }
+            });
+            let mut rig = Rig::start(starter);
+            rig.until("restarted engine runs", |v| v.sip.running).await;
+            assert_eq!(starts.load(Ordering::SeqCst), 2);
+            let seen = seen_numbers.lock().unwrap().clone();
+            assert!(
+                seen[1] > seen[0],
+                "the restart sees the discovered numbers: {seen:?}"
+            );
+        }
+
+        #[tokio::test]
+        async fn audio_change_rewrites_config_and_restarts_engine() {
+            let profile = tempfile::tempdir().unwrap();
+            let engines = Engines::default();
+            let seen = Arc::new(Mutex::new(Vec::new()));
+            let starter =
+                logging_starter(engines.clone(), seen.clone(), Some(profile.path().into()));
+            let mut rig = Rig::start(starter);
+            // Number discovery may restart the first start; settle on the engine after it.
+            rig.until("engine running", |v| {
+                v.sip.running && v.numbers.iter().any(|n| n.sip_username.is_some())
+            })
+            .await;
+            let config = || std::fs::read_to_string(profile.path().join("config")).unwrap();
+            assert!(!config().contains("audio_player"), "{}", config());
+            let started = engines.lock().unwrap().len();
+            let (events, _) = engines.lock().unwrap().last().unwrap().clone();
+
+            let mut settings = rig.views.borrow().settings.clone();
+            settings.audio_module = "alsa".into();
+            settings.audio_device_out = "hw:1,0".into();
+            settings.ringtone = Ringtone::Silent;
+            rig.settings(settings.clone()).await;
+            rig.until("restarted", |v| {
+                v.sip.running && v.settings == settings.normalized()
+            })
+            .await;
+            assert_eq!(engines.lock().unwrap().len(), started + 1);
+            assert!(events.is_closed(), "the old engine was shut down");
+            assert_eq!(seen.lock().unwrap().last(), Some(&settings));
+            let text = config();
+            assert!(text.contains("audio_player \"alsa,hw:1,0\""), "{text}");
+            assert!(text.contains("audio_path"), "{text}");
+
+            // Settings the engine does not read leave it running.
+            settings.preview_text = true;
+            settings.backfill_days = 60;
+            settings.pause_sending = true;
+            rig.settings(settings.clone()).await;
+            let view = rig.until("paused", |v| v.paused).await;
+            assert_eq!(view.settings.backfill_days, 60);
+            assert_eq!(engines.lock().unwrap().len(), started + 1);
+        }
+
+        #[tokio::test]
+        async fn remove_account_deletes_keyring_entries_and_keeps_history() {
+            let secrets = FakeSecrets::default();
+            let engines = Engines::default();
+            let mut rig = Rig::start_with(fake_starter(engines.clone()), secrets.clone());
+            let before = rig
+                .until("synced with a SIP user", |v| {
+                    v.ready() && v.sip.running && v.numbers.iter().any(|n| n.sip_username.is_some())
+                })
+                .await;
+            assert!(!before.model.conversations().is_empty());
+            assert!(!before.calls.is_empty());
+            let (events, _) = engines.lock().unwrap().last().unwrap().clone();
+
+            let (done, removed) = oneshot::channel();
+            rig.commands.send(Command::Remove(done)).unwrap();
+            removed.await.unwrap().unwrap();
+
+            assert_eq!(
+                *secrets.0.lock().unwrap(),
+                [
+                    format!("{DEMO}.api", DEMO = phone_store::DEFAULT_ACCOUNT),
+                    format!("{}.sip.100000_demo", phone_store::DEFAULT_ACCOUNT),
+                ]
+            );
+            let after = rig
+                .until("signed out", |v| v.email.is_empty() && !v.connected)
+                .await;
+            assert!(!after.sip.running && after.numbers.is_empty());
+            assert!(events.is_closed(), "the call engine was shut down");
+            assert_eq!(
+                after.model.conversations().len(),
+                before.model.conversations().len(),
+                "SMS history stays"
+            );
+            assert_eq!(after.calls.len(), before.calls.len(), "call history stays");
         }
 
         #[test]

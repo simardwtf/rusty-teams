@@ -18,8 +18,8 @@ use phone_core::{
 };
 use phone_sip::{
     AccountError, AccountLine, BaresipBinary, BinaryError, CallId, Command, ControlError,
-    DtmfDigits, EngineState, PrivateProfile, ProfileConfig, Response, SipEvent, Supervisor,
-    SupervisorHandle, locate, pick_loopback_port,
+    DtmfDigits, EngineState, PrivateProfile, Response, SipEvent, Supervisor, SupervisorHandle,
+    locate, pick_loopback_port,
 };
 use phone_store::PhoneStore;
 use tokio::sync::{mpsc, watch};
@@ -27,6 +27,7 @@ use tokio::task::JoinHandle;
 
 use super::call_model::{CallEnd, CallModel, CallNotice, CallRow, CallState};
 use super::credentials::{CredError, load_sip_password_async, scrubber_for_async};
+use super::settings::PhoneSettings;
 use super::setup::{BaresipStatus, RegState};
 
 pub type EngineFuture<'a> =
@@ -208,8 +209,8 @@ pub struct SipConfig {
     pub default_country: CountryCode,
     /// `<local data dir>`; the profile lives in `<data_dir>/phone/<account>/baresip/`.
     pub data_dir: PathBuf,
-    /// The user's configured baresip path, if any.
-    pub baresip_path: Option<PathBuf>,
+    /// The user's baresip path, audio and ringtone settings.
+    pub settings: PhoneSettings,
 }
 
 #[derive(Debug)]
@@ -407,7 +408,7 @@ impl SipService {
         if registration.transport != Transport::Tls || !registration.srtp_mandatory {
             return Err(StartError::InsecureServer);
         }
-        let configured = cfg.baresip_path.clone();
+        let configured = cfg.settings.baresip_path.clone();
         let bin = tokio::task::spawn_blocking(move || locate(configured.as_deref()))
             .await
             .unwrap_or(Err(BinaryError::NotFound))
@@ -427,8 +428,9 @@ impl SipService {
             );
         }
         let root = profile_dir(&cfg.data_dir, &cfg.account);
+        let settings = cfg.settings.clone();
         let profile = tokio::task::spawn_blocking(move || -> io::Result<PrivateProfile> {
-            PrivateProfile::create(&root, &ProfileConfig::new(pick_loopback_port()?))
+            PrivateProfile::create(&root, &settings.profile_config(pick_loopback_port()?))
         })
         .await
         .map_err(|e| StartError::Profile(io::Error::other(e)))?

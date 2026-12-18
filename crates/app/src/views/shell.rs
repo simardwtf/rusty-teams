@@ -466,7 +466,7 @@ impl AppShell {
             window,
             |this, _, event: &crate::phone::PhonePanelEvent, window, cx| match event {
                 crate::phone::PhonePanelEvent::OpenSettings => {
-                    this.open_settings(SettingsSection::General, window, cx)
+                    this.open_settings(SettingsSection::Phone, window, cx)
                 }
             },
         );

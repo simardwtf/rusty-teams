@@ -4,6 +4,7 @@ pub mod demo;
 pub mod model;
 pub mod notify;
 pub mod send;
+pub mod settings;
 pub mod setup;
 pub mod sip_service;
 pub mod sync;
