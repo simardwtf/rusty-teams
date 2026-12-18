@@ -5,6 +5,7 @@ pub mod call_notice;
 pub mod chat_pop_out;
 pub mod conversation;
 pub mod customize_reactions;
+pub mod file_card_menu;
 pub mod find_panel;
 pub mod forward_dialog;
 pub mod message_actions;

@@ -4,13 +4,14 @@
 //! Detection runs at start-up and on demand. The unread count is read every 60 s, and only while
 //! the main window has the focus and MailCraft's control key file exists: no key file, no
 //! connection. Nothing here starts MailCraft except a user's click, and the demo neither starts
-//! nor reaches one.
+//! nor reaches one. It also holds the staging folder "Email this file" copies downloads into,
+//! and sweeps copies a crash left behind once at start-up.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::*;
-use mailcraft_link::{Capabilities, ControlClient, ControlError, Install, settings_dir};
+use mailcraft_link::{Capabilities, ControlClient, ControlError, Install, Staging, settings_dir};
 use store::Store;
 
 use super::{Availability, MailCraftModel, MailCraftSettings, Reach, demo, setup_card};
@@ -18,7 +19,10 @@ use super::{Availability, MailCraftModel, MailCraftSettings, Reach, demo, setup_
 const POLL_INTERVAL: Duration = Duration::from_secs(60);
 /// MailCraft writes its key file well within a second of starting.
 const KEY_WAIT: Duration = Duration::from_secs(10);
-const OPEN_WAIT: Duration = Duration::from_secs(60);
+pub(super) const OPEN_WAIT: Duration = Duration::from_secs(60);
+/// A staged copy lives for seconds; an older one is left over from a crash.
+const SWEEP_AGE: Duration = Duration::from_secs(60 * 60);
+const STAGING_FOLDER: &str = "mailcraft-outgoing";
 
 pub struct MailCraftService(Entity<MailCraft>);
 
@@ -32,8 +36,36 @@ impl MailCraftService {
 }
 
 pub fn install(store: Arc<Store>, demo: bool, cx: &mut App) {
-    let mailcraft = cx.new(|cx| MailCraft::new(store, demo, cx));
-    cx.set_global(MailCraftService(mailcraft));
+    let staging = if demo { None } else { staging() };
+    install_with(store, demo, staging, cx);
+}
+
+/// `install` with the staging folder given.
+pub(crate) fn install_with(
+    store: Arc<Store>,
+    demo: bool,
+    staging: Option<Staging>,
+    cx: &mut App,
+) -> Entity<MailCraft> {
+    let mailcraft = cx.new(|cx| MailCraft::new(store, demo, staging, cx));
+    cx.set_global(MailCraftService(mailcraft.clone()));
+    mailcraft
+}
+
+/// `<local data>/mailcraft-outgoing`: private copies of downloads on their way into a draft.
+fn staging() -> Option<Staging> {
+    app_base::support::local_data_dir().map(|root| Staging::new(root.join(STAGING_FOLDER)))
+}
+
+/// How far a start got.
+pub(crate) enum Started {
+    /// The program did not run: detection runs again and the setup card opens.
+    Failed,
+    /// No control channel: started without it (the setting is off), or a MailCraft that runs
+    /// without the channel took the start over and no key file appeared.
+    WithoutControl,
+    /// The key file holds a key; then how the wait for the mailbox to open ended.
+    WithControl(Result<(), ControlError>),
 }
 
 /// What to do once a detection has answered.
@@ -54,6 +86,8 @@ pub struct MailCraft {
     settings: MailCraftSettings,
     model: MailCraftModel,
     install: Option<Install>,
+    /// Where "Email this file" stages downloads; `None` in the demo and without a data folder.
+    staging: Option<Staging>,
     /// A start with the control channel wrote no key file: the evidence for `Reach::NoControl`.
     started_without_control: bool,
     /// Bumped by every detection, so an older answer is dropped.
@@ -65,7 +99,12 @@ pub struct MailCraft {
 }
 
 impl MailCraft {
-    fn new(store: Arc<Store>, demo: bool, cx: &mut Context<Self>) -> Self {
+    fn new(
+        store: Arc<Store>,
+        demo: bool,
+        staging: Option<Staging>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let settings = MailCraftSettings::load(&store);
         let mut mailcraft = MailCraft {
             store,
@@ -77,6 +116,7 @@ impl MailCraft {
                 MailCraftModel::default()
             },
             install: None,
+            staging: staging.clone(),
             started_without_control: false,
             detection: 0,
             probe: 0,
@@ -94,6 +134,15 @@ impl MailCraft {
                 }
             }));
         }
+        if let Some(staging) = staging {
+            cx.background_spawn(async move {
+                let removed = staging.sweep(SWEEP_AGE);
+                if removed > 0 {
+                    log::info!("MailCraft: removed {removed} staged copies left over");
+                }
+            })
+            .detach();
+        }
         mailcraft
     }
 
@@ -108,6 +157,14 @@ impl MailCraft {
     /// The detected install; `None` while MailCraft is missing, too old or not detected yet.
     pub fn install(&self) -> Option<&Install> {
         self.install.as_ref()
+    }
+
+    pub(crate) fn demo(&self) -> bool {
+        self.demo
+    }
+
+    pub(crate) fn staging(&self) -> Option<&Staging> {
+        self.staging.as_ref()
     }
 
     /// A client for the configured port, when MailCraft is installed and has a settings folder.
@@ -201,8 +258,15 @@ impl MailCraft {
             }
             Availability::Installed { .. } => {}
         }
+        self.launch(cx).detach();
+    }
+
+    /// Starts MailCraft with its control channel (unless the setting is off) and, with the
+    /// channel, waits for its key file and then for its mailbox; then reads the reach again. The
+    /// launcher's click and "Email this file" start it this way.
+    pub(crate) fn launch(&mut self, cx: &mut Context<Self>) -> Task<Started> {
         let Some(install) = self.install().cloned() else {
-            return;
+            return Task::ready(Started::Failed);
         };
         let control = self
             .settings
@@ -216,30 +280,40 @@ impl MailCraft {
                 log::warn!("MailCraft did not start: {error}");
                 this.update(cx, |this, cx| this.detect(AfterDetect::SetupCard, cx))
                     .ok();
-                return;
+                return Started::Failed;
             }
             let Some(client) = client else {
-                return;
+                return Started::WithoutControl;
             };
-            let keyed = crate::runtime::spawn(async move {
+            let opened = crate::runtime::spawn(async move {
                 if !client.wait_key(KEY_WAIT).await {
-                    return false;
+                    return None;
                 }
                 // The control channel answers "still opening" until the mailbox is read.
-                if let Err(error) = client.wait_open(OPEN_WAIT).await {
-                    log::debug!("MailCraft did not open: {error}");
-                }
-                true
+                Some(client.wait_open(OPEN_WAIT).await)
             })
             .await
-            .unwrap_or(false);
+            .ok()
+            .flatten();
+            if let Some(Err(error)) = &opened {
+                log::debug!("MailCraft did not open: {error}");
+            }
             this.update(cx, |this, cx| {
-                this.started_without_control = !keyed;
+                this.started_without_control = opened.is_none();
                 this.probe(cx);
             })
             .ok();
+            match opened {
+                Some(open) => Started::WithControl(open),
+                None => Started::WithoutControl,
+            }
         })
-        .detach();
+    }
+
+    /// The `mailto:` hand-off did not start MailCraft: as after a failed start, detection runs
+    /// again and the setup card opens.
+    pub(crate) fn hand_off_failed(&mut self, cx: &mut Context<Self>) {
+        self.detect(AfterDetect::SetupCard, cx);
     }
 
     fn detect(&mut self, after: AfterDetect, cx: &mut Context<Self>) {
@@ -418,7 +492,7 @@ fn open_setup_card(cx: &mut Context<MailCraft>) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::io;
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
@@ -461,7 +535,7 @@ mod tests {
 
     /// `HOME` and every XDG folder under the system's temporary folder, no Wayland, no session
     /// bus and an X display: a MailCraft started here shares nothing with the user's own.
-    fn private_session() -> bool {
+    pub(in crate::mailcraft) fn private_session() -> bool {
         let Ok(temp) = std::env::temp_dir().canonicalize() else {
             return false;
         };
@@ -485,7 +559,7 @@ mod tests {
             && std::env::var_os("DISPLAY").is_some()
     }
 
-    fn free_port() -> u16 {
+    pub(in crate::mailcraft) fn free_port() -> u16 {
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
         listener.local_addr().unwrap().port()
     }
@@ -500,7 +574,7 @@ mod tests {
         \r\n\
         An invented message for a private MailCraft check.\r\n";
 
-    fn wait_until(
+    pub(in crate::mailcraft) fn wait_until(
         cx: &mut TestAppContext,
         mailcraft: &Entity<MailCraft>,
         limit: Duration,
@@ -519,7 +593,7 @@ mod tests {
         }
     }
 
-    fn started(pids: &Path) -> Vec<i32> {
+    pub(in crate::mailcraft) fn started(pids: &Path) -> Vec<i32> {
         std::fs::read_to_string(pids)
             .unwrap_or_default()
             .lines()
@@ -527,28 +601,30 @@ mod tests {
             .collect()
     }
 
-    /// Whether `pid` still runs a MailCraft on this test's scratch mailbox. A finished process
-    /// may have handed its number to another program, which is never touched.
-    fn ours(pid: i32, mailbox: &Path) -> bool {
+    /// Whether `pid` still runs a MailCraft with `marker` among its arguments: the test's scratch
+    /// mailbox, or the control port it picked. A finished process may have handed its number to
+    /// another program, which is never touched.
+    pub(in crate::mailcraft) fn ours(pid: i32, marker: &Path) -> bool {
         std::fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|cmdline| {
-            let mailbox = mailbox.to_string_lossy();
+            let marker = marker.to_string_lossy();
             cmdline
                 .split(|byte| *byte == 0)
-                .any(|argument| argument == mailbox.as_bytes())
+                .any(|argument| argument == marker.as_bytes())
         })
     }
 
-    /// Stops the MailCraft processes this test started, and only those.
-    struct Stop {
-        pids: PathBuf,
-        mailbox: PathBuf,
+    /// Stops the MailCraft processes this test started, and only those: the ones its wrapper
+    /// recorded in `pids` that still run with `marker` (see `ours`).
+    pub(in crate::mailcraft) struct Stop {
+        pub(in crate::mailcraft) pids: PathBuf,
+        pub(in crate::mailcraft) marker: PathBuf,
     }
 
     impl Drop for Stop {
         fn drop(&mut self) {
             for pid in started(&self.pids) {
                 for signal in [libc::SIGTERM, libc::SIGKILL] {
-                    if !ours(pid, &self.mailbox) {
+                    if !ours(pid, &self.marker) {
                         break;
                     }
                     // SAFETY: `kill` only sends a signal; `pid` runs this test's MailCraft.
@@ -619,7 +695,7 @@ mod tests {
         }
         let _stop = Stop {
             pids: pids.clone(),
-            mailbox: mailbox.clone(),
+            marker: mailbox.clone(),
         };
         let port = free_port();
         let store = Arc::new(Store::open_in_memory().unwrap());
@@ -629,7 +705,7 @@ mod tests {
             ..MailCraftSettings::default()
         }
         .save(&store);
-        let mailcraft = cx.new(|cx| MailCraft::new(store, false, cx));
+        let mailcraft = cx.new(|cx| MailCraft::new(store, false, None, cx));
         assert!(
             wait_until(cx, &mailcraft, Duration::from_secs(15), |mailcraft| {
                 matches!(

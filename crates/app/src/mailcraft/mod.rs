@@ -1,14 +1,17 @@
 //! MailCraft beside Teams: a launcher under the rail's apps with the Inbox unread count, the
-//! setup card, and Settings → MailCraft. MailCraft is a separate program; Teams finds it and
-//! starts it, and never installs it.
+//! setup card, Settings → MailCraft, and "Email this file". MailCraft is a separate program;
+//! Teams finds it and starts it, and never installs it.
 
 mod demo;
+mod email_file;
 pub mod launcher;
 pub mod service;
 pub mod settings_page;
 pub mod setup_card;
 
 pub use state::mailcraft::*;
+
+pub use email_file::{EmailFile, FileFetch, FileSource, email_file, email_offered};
 
 use gpui_kit::*;
 

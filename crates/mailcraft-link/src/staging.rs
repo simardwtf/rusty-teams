@@ -26,20 +26,30 @@ impl Staging {
         Ok(dir.join(sanitize_name(name)))
     }
 
-    /// Removes a staged file and its slot directory. Refuses anything that is
-    /// not a file directly inside a slot directly inside the root.
+    /// Removes a staged file and its slot directory. Refuses anything that is not a file directly
+    /// inside a slot directly inside the root. When the file is not there (its download failed),
+    /// removes the slot directory if nothing else is in it.
     pub fn release(&self, path: &Path) -> io::Result<()> {
         let root = fs::canonicalize(&self.root)?;
-        let real = fs::canonicalize(path)?;
+        let in_root = |slot: &Path| slot.parent() == Some(root.as_path());
+        let real = match fs::canonicalize(path) {
+            Ok(real) => real,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                let slot = match path.parent() {
+                    Some(slot) if !slot.as_os_str().is_empty() => fs::canonicalize(slot)?,
+                    _ => return Err(outside()),
+                };
+                if !in_root(&slot) {
+                    return Err(outside());
+                }
+                return fs::remove_dir(slot);
+            }
+            Err(error) => return Err(error),
+        };
         let slot = real
             .parent()
-            .filter(|slot| slot.parent() == Some(root.as_path()))
-            .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "path is not inside the staging area",
-                )
-            })?;
+            .filter(|slot| in_root(slot))
+            .ok_or_else(outside)?;
         if fs::symlink_metadata(&real)?.is_dir() {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
@@ -48,6 +58,25 @@ impl Staging {
         }
         fs::remove_file(&real)?;
         fs::remove_dir(slot)
+    }
+
+    /// Removes the whole slot directory of a staged file, whatever it holds. For a slot whose
+    /// download misbehaved: `release` refuses a link or a stranger, and the slot would stay
+    /// until the next sweep. Refuses a slot that is not directly inside the root, or is a link.
+    pub fn discard(&self, slot_file: &Path) -> io::Result<()> {
+        let root = fs::canonicalize(&self.root)?;
+        let slot = match slot_file.parent() {
+            Some(slot) if !slot.as_os_str().is_empty() => slot,
+            _ => return Err(outside()),
+        };
+        if fs::symlink_metadata(slot)?.file_type().is_symlink() {
+            return Err(outside());
+        }
+        let real = fs::canonicalize(slot)?;
+        if real.parent() != Some(root.as_path()) {
+            return Err(outside());
+        }
+        fs::remove_dir_all(real)
     }
 
     /// Removes slot directories last modified more than `older_than` ago.
@@ -76,6 +105,13 @@ impl Staging {
         }
         removed
     }
+}
+
+fn outside() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        "path is not inside the staging area",
+    )
 }
 
 #[cfg(unix)]

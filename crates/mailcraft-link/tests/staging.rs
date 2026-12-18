@@ -58,6 +58,38 @@ fn release_removes_file_and_slot_dir() {
 }
 
 #[test]
+fn release_of_a_file_that_never_came_removes_only_its_empty_slot() {
+    let (dir, staging) = staging();
+    let path = staging.slot("a.txt").unwrap();
+    let root = path.parent().unwrap().parent().unwrap().to_path_buf();
+    staging.release(&path).unwrap();
+    assert!(!path.parent().unwrap().exists());
+    assert!(root.exists());
+
+    // A slot that holds something else stays as it is.
+    let busy = staging.slot("b.txt").unwrap();
+    let other = busy.with_file_name("other.txt");
+    fs::write(&other, b"x").unwrap();
+    assert!(staging.release(&busy).is_err());
+    assert!(other.exists());
+
+    // An empty folder outside the root, the root itself, and a slot that links out stay.
+    let elsewhere = dir.path().join("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    assert!(staging.release(&elsewhere.join("missing.txt")).is_err());
+    assert!(staging.release(&root.join("missing.txt")).is_err());
+    #[cfg(unix)]
+    {
+        let linked = root.join("linked-slot");
+        std::os::unix::fs::symlink(&elsewhere, &linked).unwrap();
+        assert!(staging.release(&linked.join("missing.txt")).is_err());
+        assert!(linked.symlink_metadata().is_ok());
+    }
+    assert!(elsewhere.exists());
+    assert!(root.exists());
+}
+
+#[test]
 fn release_refuses_paths_outside_root() {
     let (dir, staging) = staging();
     let slot = staging.slot("a.txt").unwrap();
@@ -111,4 +143,37 @@ fn sweep_removes_only_old_slots() {
     assert_eq!(staging.sweep(Duration::from_secs(60)), 1);
     assert!(!old.parent().unwrap().exists());
     assert!(new.exists());
+}
+
+#[test]
+fn discard_removes_a_whole_slot_whatever_it_holds_and_nothing_else() {
+    let (dir, staging) = staging();
+    let outside = dir.path().join("outside.txt");
+    fs::write(&outside, b"x").unwrap();
+    let neighbour = staging.slot("n.txt").unwrap();
+    fs::write(&neighbour, b"x").unwrap();
+
+    let slot = staging.slot("a.txt").unwrap();
+    fs::write(slot.with_file_name("other.txt"), b"x").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&outside, &slot).unwrap();
+    staging.discard(&slot).unwrap();
+    assert!(!slot.parent().unwrap().exists());
+    assert!(outside.exists(), "a link's target was removed");
+    assert!(neighbour.exists());
+
+    // Not a slot of this area: the root, a folder elsewhere, a slot that links out.
+    let root = neighbour.parent().unwrap().parent().unwrap().to_path_buf();
+    assert!(staging.discard(&root.join("missing.txt")).is_err());
+    assert!(staging.discard(&outside).is_err());
+    #[cfg(unix)]
+    {
+        let elsewhere = dir.path().join("elsewhere");
+        fs::create_dir(&elsewhere).unwrap();
+        fs::write(elsewhere.join("keep.txt"), b"x").unwrap();
+        let linked = root.join("linked-slot");
+        std::os::unix::fs::symlink(&elsewhere, &linked).unwrap();
+        assert!(staging.discard(&linked.join("keep.txt")).is_err());
+        assert!(elsewhere.join("keep.txt").exists());
+    }
 }

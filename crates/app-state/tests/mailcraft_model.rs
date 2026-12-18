@@ -7,7 +7,8 @@ mod mailcraft {
 
     use mailcraft_link::Capabilities;
     use state::mailcraft::{
-        Availability, EmailLevel, MailCraftModel, MailCraftSettings, RailMode, Reach,
+        Availability, EmailLevel, EmailStep, MailCraftModel, MailCraftSettings, RailMode, Reach,
+        email_step,
     };
     use store::Store;
 
@@ -37,6 +38,13 @@ mod mailcraft {
         Availability::TooOld {
             found: "0.17.4".to_owned(),
         }
+    }
+
+    /// MailCraft refuses a larger attachment: 64 MiB.
+    const LIMIT: u64 = 64 * 1024 * 1024;
+
+    fn step(model: &MailCraftModel, key_present: bool, size: Option<u64>) -> EmailStep {
+        email_step(model, &MailCraftSettings::default(), key_present, size)
     }
 
     #[test]
@@ -318,5 +326,125 @@ mod mailcraft {
                 Availability::Missing
             );
         }
+    }
+
+    #[test]
+    fn email_step_missing_or_too_old_opens_the_setup_card() {
+        for availability in [Availability::Missing, too_old()] {
+            let missing = model(availability, Reach::NotRunning, None);
+            assert_eq!(step(&missing, false, Some(10)), EmailStep::Setup);
+            assert_eq!(step(&missing, false, None), EmailStep::Setup);
+            assert_eq!(step(&missing, false, Some(LIMIT + 1)), EmailStep::Setup);
+        }
+    }
+
+    #[test]
+    fn email_step_over_64_mib_is_too_large_before_any_fetch() {
+        let connected = model(installed(), Reach::Connected(ALL), None);
+        assert_eq!(step(&connected, true, Some(LIMIT + 1)), EmailStep::TooLarge);
+        assert_eq!(
+            step(&connected, true, Some(LIMIT)),
+            EmailStep::Attach {
+                launch_first: false
+            }
+        );
+        // Without the control channel the file would only reach Downloads, too large all the same.
+        let no_control = model(installed(), Reach::NoControl, None);
+        assert_eq!(
+            step(&no_control, false, Some(LIMIT + 1)),
+            EmailStep::TooLarge
+        );
+    }
+
+    #[test]
+    fn email_step_with_an_unknown_size_is_not_too_large() {
+        let connected = model(installed(), Reach::Connected(ALL), None);
+        assert_eq!(
+            step(&connected, true, None),
+            EmailStep::Attach {
+                launch_first: false
+            }
+        );
+        let stopped = model(installed(), Reach::NotRunning, None);
+        assert_eq!(
+            step(&stopped, false, None),
+            EmailStep::Attach { launch_first: true }
+        );
+    }
+
+    #[test]
+    fn email_step_without_a_key_starts_mailcraft_with_control_first() {
+        let stopped = model(installed(), Reach::NotRunning, None);
+        assert_eq!(
+            step(&stopped, false, Some(10)),
+            EmailStep::Attach { launch_first: true }
+        );
+        // MailCraft quit since the last poll, and its key file went with it.
+        let quit = model(installed(), Reach::Connected(ALL), Some(2));
+        assert_eq!(
+            step(&quit, false, Some(10)),
+            EmailStep::Attach { launch_first: true }
+        );
+    }
+
+    #[test]
+    fn email_step_with_a_key_and_path_attach_attaches_right_away() {
+        let connected = model(installed(), Reach::Connected(ALL), Some(3));
+        assert_eq!(
+            step(&connected, true, Some(10)),
+            EmailStep::Attach {
+                launch_first: false
+            }
+        );
+        // A key file the poller has not read yet: the flow asks MailCraft itself.
+        let unread = model(installed(), Reach::NotRunning, None);
+        assert_eq!(
+            step(&unread, true, Some(10)),
+            EmailStep::Attach {
+                launch_first: false
+            }
+        );
+    }
+
+    #[test]
+    fn email_step_without_a_key_and_without_launch_with_control_mails() {
+        let off = MailCraftSettings {
+            launch_with_control: false,
+            ..MailCraftSettings::default()
+        };
+        let stopped = model(installed(), Reach::NotRunning, None);
+        assert_eq!(
+            email_step(&stopped, &off, false, Some(10)),
+            EmailStep::Mailto
+        );
+    }
+
+    #[test]
+    fn email_step_with_mailcraft_running_without_control_mails() {
+        let taken_over = model(installed(), Reach::NoControl, None);
+        assert_eq!(step(&taken_over, false, Some(10)), EmailStep::Mailto);
+    }
+
+    /// Another program on the port, a Flatpak MailCraft (it cannot read Teams' staging folder),
+    /// and a MailCraft that takes no file paths: no attaching.
+    #[test]
+    fn email_step_port_taken_flatpak_and_no_path_attach_mail() {
+        let taken = model(installed(), Reach::PortTaken, None);
+        assert_eq!(step(&taken, true, Some(10)), EmailStep::Mailto);
+        assert_eq!(step(&taken, false, Some(10)), EmailStep::Mailto);
+        let flatpak = Availability::Installed {
+            version: "0.18.0".to_owned(),
+            flatpak: true,
+        };
+        let connected_flatpak = model(flatpak.clone(), Reach::Connected(ALL), None);
+        assert_eq!(step(&connected_flatpak, true, Some(10)), EmailStep::Mailto);
+        let stopped_flatpak = model(flatpak, Reach::NotRunning, None);
+        assert_eq!(step(&stopped_flatpak, false, Some(10)), EmailStep::Mailto);
+        let no_path = Capabilities {
+            attach_path: false,
+            ..ALL
+        };
+        let old_build = model(installed(), Reach::Connected(no_path), None);
+        assert_eq!(step(&old_build, true, Some(10)), EmailStep::Mailto);
     }
 }

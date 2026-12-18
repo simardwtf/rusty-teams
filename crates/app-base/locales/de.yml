@@ -2822,3 +2822,11 @@ mailcraft:
   status_connected_no_attach: Verbunden; Dateien können nicht angehängt werden
   status_no_control: Läuft ohne Steuerungskanal; Dateien können nicht angehängt werden
   status_port_taken: "Port %{port} wird von einem anderen Programm verwendet"
+  email_this_file: Datei per E-Mail senden
+  preparing: "%{name} wird für MailCraft vorbereitet …"
+  draft_opened: Entwurf in MailCraft geöffnet
+  fallback_no_attach: "MailCraft kann gerade keine Dateien aus Teams übernehmen. Die Nachricht wurde ohne Anhang geöffnet. Die Datei liegt in %{folder}."
+  show_in_folder: Im Ordner anzeigen
+  too_large: Diese Datei ist grösser als 64 MB und zu gross für eine E-Mail. Teilen Sie sie stattdessen in Teams.
+  still_opening: MailCraft wird noch geöffnet. Versuchen Sie es gleich noch einmal.
+  attach_failed: "Der Entwurf ist in MailCraft geöffnet, aber die Datei konnte nicht angehängt werden: %{detail}"

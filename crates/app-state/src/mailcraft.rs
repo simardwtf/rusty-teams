@@ -3,7 +3,9 @@
 
 use std::path::PathBuf;
 
-use mailcraft_link::{Capabilities, DEFAULT_CONTROL_PORT, DetectError, Install, Launch, Version};
+use mailcraft_link::{
+    Capabilities, DEFAULT_CONTROL_PORT, DetectError, Install, Launch, MAX_ATTACHMENT_BYTES, Version,
+};
 use store::Store;
 
 const PATH_KEY: &str = "mailcraft.path";
@@ -181,6 +183,61 @@ pub enum EmailLevel {
     Mailto,
     /// Not offered: detection has not answered yet.
     None,
+}
+
+/// What "Email this file" does with one file now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EmailStep {
+    /// MailCraft is missing or too old: the setup card.
+    Setup,
+    /// Larger than MailCraft takes: nothing is downloaded.
+    TooLarge,
+    /// A draft with the file attached through the control channel. `launch_first`: no key file
+    /// yet, so MailCraft is started with its channel first.
+    Attach { launch_first: bool },
+    /// A new message without the file, which is saved to Downloads.
+    Mailto,
+}
+
+/// The step for a file of `size` bytes (`None`: not known before the download). `key_present`:
+/// MailCraft's control key file exists for the port. Detection that has not answered yet offers
+/// no action at all (`EmailLevel::None`), so it never gets here.
+pub fn email_step(
+    model: &MailCraftModel,
+    settings: &MailCraftSettings,
+    key_present: bool,
+    size: Option<u64>,
+) -> EmailStep {
+    let Availability::Installed { flatpak, .. } = &model.availability else {
+        return EmailStep::Setup;
+    };
+    if size.is_some_and(|size| size > MAX_ATTACHMENT_BYTES) {
+        return EmailStep::TooLarge;
+    }
+    // A Flatpak MailCraft cannot read Teams' staging folder.
+    if *flatpak {
+        return EmailStep::Mailto;
+    }
+    match (model.reach, key_present) {
+        (Reach::PortTaken, _) => EmailStep::Mailto,
+        (Reach::Connected(capabilities), true) => {
+            if capabilities.compose && capabilities.attach_path {
+                EmailStep::Attach {
+                    launch_first: false,
+                }
+            } else {
+                EmailStep::Mailto
+            }
+        }
+        // A key file the poller has not read yet: the attach path asks MailCraft itself.
+        (_, true) => EmailStep::Attach {
+            launch_first: false,
+        },
+        // A start with the channel was taken over by a MailCraft that runs without it.
+        (Reach::NoControl, false) => EmailStep::Mailto,
+        (_, false) if settings.launch_with_control => EmailStep::Attach { launch_first: true },
+        (_, false) => EmailStep::Mailto,
+    }
 }
 
 impl MailCraftModel {
