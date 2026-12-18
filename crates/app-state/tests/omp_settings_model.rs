@@ -409,3 +409,66 @@ fn a_tree_node_holds_its_prefix_without_the_terminal_group() {
     let node = model.tree().iter().find(|n| n.path == "retry").unwrap();
     assert_eq!(node.count(), 13);
 }
+
+#[test]
+fn automatic_approval_rules_trigger_the_banner() {
+    for (key, ty, safe, unsafe_value) in [
+        (
+            "tools.approval",
+            SettingType::Record,
+            json!({"bash":"prompt","edit":"deny"}),
+            json!({"bash":"ALLOW"}),
+        ),
+        (
+            "bash.patterns",
+            SettingType::Array,
+            json!([{"match":"*","approval":"deny"}]),
+            json!([{"path":"/project","patterns":[{"match":"touch *","approval":"allow"}]}]),
+        ),
+    ] {
+        for (value, expected) in [(safe, None), (unsafe_value, Some(key))] {
+            let model =
+                SettingsModel::build(vec![entry(key, ty, Some(value))], &EnumTable::bundled());
+            assert_eq!(model.unasked_rules(), expected);
+        }
+    }
+}
+
+#[test]
+fn a_pinned_profile_accepts_prompt_and_deny_but_not_automatic_approval() {
+    let mut model = recorded_model();
+    let cases = [
+        (
+            "tools.approval",
+            r#"{"bash":"allow"}"#,
+            r#"{"read":"allow","bash":"prompt"}"#,
+        ),
+        (
+            "bash.patterns",
+            r#"[{"match":"touch *","approval":"allow"}]"#,
+            r#"[{"match":"*","approval":"deny"}]"#,
+        ),
+    ];
+    for (key, allow, _) in cases {
+        assert!(model.check_write(key, allow).is_ok());
+    }
+    model.set_locked_keys(["tools.approvalMode".to_owned()]);
+    for (key, allow, safe) in cases {
+        assert!(model.check_write(key, allow).is_err(), "{key}");
+        assert!(model.check_write(key, safe).is_ok(), "{key}");
+    }
+}
+
+#[test]
+fn yolo_stays_the_unsafe_mode_and_allow_rules_are_separate() {
+    let model = SettingsModel::build(
+        vec![entry(
+            "tools.approvalMode",
+            SettingType::Enum,
+            Some(json!("yolo")),
+        )],
+        &EnumTable::bundled(),
+    );
+    assert_eq!(model.unsafe_mode(), Some("yolo"));
+    assert_eq!(model.unasked_rules(), None);
+}

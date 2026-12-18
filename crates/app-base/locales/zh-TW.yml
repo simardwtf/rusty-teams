@@ -1205,6 +1205,7 @@ agents:
     distro_name: "發行版本名稱"
     extra_args: "額外參數"
     extra_args_hint: "附加在代理程式指令後方。"
+    omp_build_warning: "Build with omp uses --approval-mode write. omp can then read and write files anywhere you can, not only in the build folder, and it does not ask. That is the same trust as Claude's acceptEdits."
     found: "已找到：%{line}"
     host: "這台電腦"
     installed_models: "已安裝的模型"
@@ -2842,6 +2843,7 @@ omp:
     decline: "No"
   banner:
     unsafe: "Tools would run without asking: omp's tools.approvalMode is %{mode}. Sessions stay closed until it asks again."
+    unasked: "Tools would run without asking: %{setting} allows it. Sessions stay closed until that rule asks or denies."
     no_model: "omp has no model yet, so no session can start. Sign in to a provider, or add a local or custom model."
     no_enabled_models: "No session can start: omp's enabledModels setting matches no model of a provider you are signed in to. Change enabledModels in the settings, or sign in to a provider it allows."
   dialog:
@@ -2934,6 +2936,7 @@ omp:
     saved: Saved
     unset: (not set)
     locked: The Teams bridge holds this setting while it is on. Turn the bridge off to change it.
+    bridge_refuses: "Not saved. The Teams bridge is on, and this would let %{what} run without asking."
     overridden: "Saved, but %{layer} still supplies the value that applies."
     restart_hint: May need a session restart
     restart_bar: Open sessions may need a restart to use these changes.
@@ -2947,6 +2950,7 @@ omp:
     json_invalid: That is not valid JSON.
     banner:
       unsafe: "Tools run without asking: tools.approvalMode is %{mode}."
+      unasked: "Tools run without asking: %{setting} allows it. Prompt or deny rules do not."
       fix: Ask before running tools
       invalid: "omp reports a problem with config.yml and uses its defaults: %{error}"
   # untranslated (English) - translate

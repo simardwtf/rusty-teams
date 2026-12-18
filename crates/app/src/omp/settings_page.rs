@@ -87,6 +87,8 @@ pub struct OmpSettingsPage {
     content_scroll: ScrollHandle,
     loading: bool,
     _subscriptions: Vec<Subscription>,
+    /// One press-enter subscription per setting line.
+    line_subs: HashMap<String, Subscription>,
 }
 
 impl EventEmitter<OmpSettingsEvent> for OmpSettingsPage {}
@@ -128,6 +130,7 @@ impl OmpSettingsPage {
             content_scroll: ScrollHandle::new(),
             loading: false,
             _subscriptions: subscriptions,
+            line_subs: HashMap::new(),
         };
         page.take_locked_keys(cx);
         page.load_when_ready(cx);
@@ -244,11 +247,14 @@ impl OmpSettingsPage {
     /// The panel's red banner follows the effective approval mode.
     fn sync_unsafe_banner(&mut self, cx: &mut Context<Self>) {
         let mode = self.model.unsafe_mode().map(str::to_owned);
+        let unasked = self.model.unasked_rules().map(str::to_owned);
         if self.demo(cx) {
             return;
         }
-        self.workspace
-            .update(cx, |workspace, cx| workspace.set_unsafe_mode(mode, cx));
+        self.workspace.update(cx, |workspace, cx| {
+            workspace.set_unsafe_mode(mode, cx);
+            workspace.set_unasked_rules(unasked, cx);
+        });
     }
 
     fn set_status(&mut self, key: &str, status: RowStatus) {
@@ -258,8 +264,13 @@ impl OmpSettingsPage {
     /// Writes `text` to `key` through `omp config set`. A locked key is refused
     /// before anything runs.
     fn write(&mut self, key: &str, text: String, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.model.can_write(key) {
-            self.set_status(key, RowStatus::Failed(tr("omp.settings.locked")));
+        if let Err(why) = self.model.check_write(key, &text) {
+            let message = if why == "locked" {
+                tr("omp.settings.locked")
+            } else {
+                tr_with("omp.settings.bridge_refuses", &[("what", why.as_str())])
+            };
+            self.set_status(key, RowStatus::Failed(message));
             cx.notify();
             return;
         }
@@ -453,7 +464,7 @@ impl OmpSettingsPage {
                 }
             },
         );
-        self._subscriptions.push(subscription);
+        self.line_subs.insert(key.to_owned(), subscription);
         self.lines.insert(key.to_owned(), line.clone());
         line
     }
@@ -837,6 +848,15 @@ impl OmpSettingsPage {
                 tr_with("omp.settings.banner.invalid", &[("error", warning)]),
                 retry,
                 false,
+            ));
+        }
+        if let Some(setting) = self.model.unasked_rules() {
+            banners.push(widgets::banner(
+                "omp-settings-unasked-rules",
+                theme::red(),
+                tr_with("omp.settings.banner.unasked", &[("setting", setting)]),
+                None,
+                true,
             ));
         }
         if let Some(mode) = self.model.unsafe_mode() {

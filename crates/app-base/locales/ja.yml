@@ -1160,6 +1160,7 @@ agents:
     distro_name: "ディストリビューション名"
     extra_args: "追加の引数"
     extra_args_hint: "エージェントのコマンドの後に追加されます。"
+    omp_build_warning: "Build with omp uses --approval-mode write. omp can then read and write files anywhere you can, not only in the build folder, and it does not ask. That is the same trust as Claude's acceptEdits."
     found: "検出: %{line}"
     host: "このコンピューター"
     installed_models: "インストール済みのモデル"

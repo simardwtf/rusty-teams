@@ -21,7 +21,7 @@ use super::workspace::{
 };
 use super::{HEADER_TAG, PANEL_TAG, SESSION_TAG};
 use crate::app_state::AppState;
-use crate::i18n::tr;
+use crate::i18n::{tr, tr_with};
 use crate::render::blocks::Block;
 use crate::theme;
 use crate::views::widgets::icon;
@@ -51,10 +51,14 @@ pub struct OmpPanel {
     pub(super) steer_input: Entity<InputState>,
     pub(super) steering: Option<String>,
     dialog: Option<Entity<NewSessionDialog>>,
+    /// One subscription for the dialog slot. Replaced, not stacked, on each open.
+    dialog_sub: Option<Subscription>,
     /// omp's settings, shown in place of the sessions while open.
     settings: Option<Entity<OmpSettingsPage>>,
+    settings_sub: Option<Subscription>,
     /// omp's providers and models, shown the same way.
     providers: Option<Entity<OmpProvidersPage>>,
+    providers_sub: Option<Subscription>,
     pub(super) transcript_scroll: ScrollHandle,
     pub(super) list_scroll: ScrollHandle,
     /// Open tool and thinking blocks: `tool:<call id>`, `thinking:<row>`.
@@ -157,8 +161,11 @@ impl OmpPanel {
             steer_input,
             steering: None,
             dialog: None,
+            dialog_sub: None,
             settings: None,
+            settings_sub: None,
             providers: None,
+            providers_sub: None,
             transcript_scroll: ScrollHandle::new(),
             list_scroll: ScrollHandle::new(),
             expanded: HashSet::new(),
@@ -267,7 +274,7 @@ impl OmpPanel {
                 cx.notify();
             },
         );
-        self._subscriptions.push(subscription);
+        self.dialog_sub = Some(subscription);
         self.dialog = Some(dialog);
         cx.notify();
     }
@@ -290,7 +297,7 @@ impl OmpPanel {
             }
             cx.notify();
         });
-        self._subscriptions.push(subscription);
+        self.settings_sub = Some(subscription);
         self.settings = Some(page);
         cx.notify();
     }
@@ -308,7 +315,7 @@ impl OmpPanel {
             }
             cx.notify();
         });
-        self._subscriptions.push(subscription);
+        self.providers_sub = Some(subscription);
         self.providers = Some(page);
         cx.notify();
     }
@@ -508,6 +515,34 @@ impl OmpPanel {
                     )
                     .child(
                         Button::new("omp-unsafe-settings")
+                            .small()
+                            .label(tr("common.settings"))
+                            .on_click(move |_, window, cx| {
+                                settings.update(cx, |this, cx| this.open_settings(window, cx))
+                            }),
+                    )
+                    .into_any_element(),
+            );
+        }
+        if let Some(setting) = &workspace.unasked_rules {
+            let settings = panel.clone();
+            banners.push(
+                h_flex()
+                    .w_full()
+                    .flex_none()
+                    .px(px(16.))
+                    .py(px(10.))
+                    .gap(px(12.))
+                    .items_center()
+                    .bg(theme::red())
+                    .text_color(theme::white())
+                    .child(icon(IconName::TriangleAlert, 16., theme::white()))
+                    .child(div().flex_1().min_w_0().text_size(px(13.)).child(tr_with(
+                        "omp.banner.unasked",
+                        &[("setting", setting.as_str())],
+                    )))
+                    .child(
+                        Button::new("omp-unasked-settings")
                             .small()
                             .label(tr("common.settings"))
                             .on_click(move |_, window, cx| {

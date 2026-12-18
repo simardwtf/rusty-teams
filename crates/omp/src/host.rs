@@ -1006,8 +1006,9 @@ impl OmpHost {
 
 /// The tools a `tools.approval` record lets run without asking (omp trims
 /// and case-folds the rule) that must ask while the host is pinned: every
-/// tool outside the read tier, and every wildcard rule. Sorted.
-fn unasked_tools_allowed(policy: Option<&Value>) -> Vec<String> {
+/// tool outside the read tier, and every wildcard rule. Sorted. The settings
+/// page uses the same check while the Teams bridge is on.
+pub fn unasked_tools_allowed(policy: Option<&Value>) -> Vec<String> {
     let Some(Value::Object(policy)) = policy else {
         return Vec::new();
     };
@@ -1043,7 +1044,7 @@ fn covers(folders: &[String], target: &Path) -> bool {
 /// Adds the `match` of every `bash.patterns` rule that lets a command run
 /// without asking (`approval: allow`; omp trims and case-folds it) to
 /// `found`, rules inside path-scoped entries (`{path, patterns}`) included.
-fn allowed_bash_patterns(value: Option<&Value>, found: &mut Vec<String>) {
+pub fn allowed_bash_patterns(value: Option<&Value>, found: &mut Vec<String>) {
     match value {
         Some(Value::Array(items)) => {
             for item in items {

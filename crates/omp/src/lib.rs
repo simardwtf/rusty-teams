@@ -25,7 +25,7 @@ pub use event::{Event, ExitInfo, NoModelCause, PromptStatus, UiAnswer, UiRequest
 pub use history::{SessionSummary, scan_sessions};
 pub use host::{
     EndReason, HostError, HostEvent, HostLimits, LiveSession, ModelRef, OmpHost, SHUTDOWN_LIMIT,
-    SessionHandle,
+    SessionHandle, allowed_bash_patterns, unasked_tools_allowed,
 };
 pub use login::{
     LoginError, LoginOptions, LogoutAccount, ProviderInfo, SecretString, SignInPage,

@@ -565,6 +565,9 @@ pub struct OmpWorkspace {
     pub(super) bridge_api: Option<Subscription>,
     /// omp's effective approval mode approves every tool call.
     pub unsafe_mode: Option<String>,
+    /// `tools.approval` or `bash.patterns` would let a tool or command run
+    /// without asking. The yolo banner is [`Self::unsafe_mode`].
+    pub unasked_rules: Option<String>,
     /// omp has no model it can use, so no session starts: the panel says
     /// why and leads to the providers page, or to the settings when
     /// `enabledModels` is the cause. Known once omp was asked to start (a
@@ -613,6 +616,7 @@ impl OmpWorkspace {
             bridge_watch: None,
             bridge_api: None,
             unsafe_mode: None,
+            unasked_rules: None,
             no_model: None,
             notice: None,
             models: Models::Unknown,
@@ -1364,6 +1368,14 @@ impl OmpWorkspace {
         }
     }
 
+    /// Raises or clears the banner for an allow rule that skips asking.
+    pub fn set_unasked_rules(&mut self, setting: Option<String>, cx: &mut Context<Self>) {
+        if self.unasked_rules != setting {
+            self.unasked_rules = setting;
+            cx.notify();
+        }
+    }
+
     /// Raises or clears the "omp has no model" banner: the providers page
     /// knows after it asked omp for its providers.
     pub fn set_no_model(&mut self, no_model: Option<NoModelCause>, cx: &mut Context<Self>) {
@@ -1425,6 +1437,23 @@ impl OmpWorkspace {
     /// The app's omp profile, once omp is found.
     pub(super) fn profile(&self) -> Option<&ProfileDir> {
         self.profile.as_ref()
+    }
+
+    /// Stops every pinned session. A profile allow rule takes effect in a
+    /// running child (measured), so the bridge watch calls this when the
+    /// profile would skip asking.
+    pub(super) fn stop_pinned_sessions(&mut self, cx: &mut Context<Self>) -> usize {
+        let ids: Vec<String> = self
+            .sessions
+            .iter()
+            .filter(|session| session.live() && session.pinned() && !session.closing())
+            .map(|session| session.id.clone())
+            .collect();
+        let count = ids.len();
+        for id in ids {
+            self.close(&id, cx);
+        }
+        count
     }
 
     /// Ends the session's child (aborting a running turn first); the session

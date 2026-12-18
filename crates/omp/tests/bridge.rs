@@ -63,6 +63,10 @@ impl Stub {
              case \"$2\" in\n\
              get) if [ \"$5\" = tools.restrictedFolders ]; then\n\
                     printf '{{\"key\":\"%s\",\"value\":%s,\"type\":\"array\",\"description\":\"\"}}' \"$5\" \"$(cat \"$D/folders\" 2>/dev/null || echo '[]')\"\n\
+                  elif [ \"$5\" = tools.approval ]; then\n\
+                    printf '{{\"key\":\"%s\",\"value\":%s,\"type\":\"record\",\"description\":\"\"}}' \"$5\" \"$(cat \"$D/tools_approval\" 2>/dev/null || echo '{{}}')\"\n\
+                  elif [ \"$5\" = bash.patterns ]; then\n\
+                    printf '{{\"key\":\"%s\",\"value\":%s,\"type\":\"array\",\"description\":\"\"}}' \"$5\" \"$(cat \"$D/bash_patterns\" 2>/dev/null || echo '[]')\"\n\
                   else printf '{{\"key\":\"%s\",\"value\":\"%s\",\"type\":\"enum\",\"description\":\"\"}}' \"$5\" \"$(cat \"$D/mode\")\"; fi ;;\n\
              set) if [ -f \"$D/fail_set\" ]; then echo 'Error: cannot write config.yml' >&2; exit 1; fi\n\
                   if [ \"$5\" = tools.restrictedFolders ]; then\n\
@@ -305,6 +309,34 @@ async fn reassert_reports_a_layer_that_overrides_the_profile() {
     stub.flag("overlay", true);
     let err = bridge.reassert(&stub.store()).await.unwrap_err();
     assert!(matches!(&err, BridgeError::Overridden(layer) if layer == "overlay"));
+}
+
+#[tokio::test]
+async fn reassert_refuses_a_profile_rule_that_skips_asking() {
+    let stub = Stub::new(SAFE_APPROVAL_MODE);
+    let bridge = stub.bridge();
+    bridge.enable(endpoint(TOKEN), &stub.store()).await.unwrap();
+    std::fs::write(
+        stub.dir.path().join("tools_approval"),
+        r#"{"bash":"allow"}"#,
+    )
+    .unwrap();
+    let err = bridge.reassert(&stub.store()).await.unwrap_err();
+    assert!(
+        matches!(err, BridgeError::UnaskedTools(ref tools) if tools.contains("bash")),
+        "{err}"
+    );
+    std::fs::write(stub.dir.path().join("tools_approval"), "{}").unwrap();
+    std::fs::write(
+        stub.dir.path().join("bash_patterns"),
+        r#"[{"match":"touch *","approval":"allow"}]"#,
+    )
+    .unwrap();
+    let err = bridge.reassert(&stub.store()).await.unwrap_err();
+    assert!(
+        matches!(err, BridgeError::BashPatterns(ref patterns) if patterns.contains("touch *")),
+        "{err}"
+    );
 }
 
 #[tokio::test]

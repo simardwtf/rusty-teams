@@ -214,6 +214,15 @@ pub enum BridgeError {
         "tools.restrictedFolders is also set by {0}, so omp's profile folder would not be protected"
     )]
     FoldersOverridden(String),
+    /// The profile's `tools.approval` would let these tools run without asking.
+    /// Measured on omp 19.8.2 and 19.7.1: a running pinned child honours a
+    /// `tools.approval` allow rule written while it runs, within a few seconds.
+    #[error("the Teams bridge is on and tools.approval would run {0} without asking")]
+    UnaskedTools(String),
+    /// The profile's `bash.patterns` would let these commands run without asking.
+    /// Measured the same way: a `touch *` allow rule took effect in the running child.
+    #[error("the Teams bridge is on and bash.patterns would run {0} without asking")]
+    BashPatterns(String),
 }
 
 /// What turning the bridge off gave back.
@@ -463,10 +472,30 @@ impl Bridge {
                 return Err(error);
             }
         }
+        // A rule written while a session runs takes effect without a restart
+        // (measured). The app stops the pinned sessions when this fails.
+        self.refuse_unasked(store).await?;
         match layer {
             Some(layer) => Err(BridgeError::Overridden(layer)),
             None => Ok(changed),
         }
+    }
+
+    /// The profile's own allow rules, as `omp config get` reports them from
+    /// the profile root. The host's start checks use the same detectors.
+    async fn refuse_unasked(&self, store: &ConfigStore) -> Result<(), BridgeError> {
+        let policy = store.get("tools.approval").await?;
+        let tools = crate::unasked_tools_allowed(policy.value.as_ref());
+        if !tools.is_empty() {
+            return Err(BridgeError::UnaskedTools(tools.join(", ")));
+        }
+        let patterns_entry = store.get("bash.patterns").await?;
+        let mut patterns = Vec::new();
+        crate::allowed_bash_patterns(patterns_entry.value.as_ref(), &mut patterns);
+        if !patterns.is_empty() {
+            return Err(BridgeError::BashPatterns(patterns.join(", ")));
+        }
+        Ok(())
     }
 
     /// After [`Bridge::sweep`] at start: gives back a mode a crash left

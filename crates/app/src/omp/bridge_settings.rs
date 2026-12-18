@@ -354,6 +354,12 @@ fn watch(cx: &mut Context<OmpWorkspace>) -> Task<()> {
                     Ok(false) => {}
                     Ok(true) => ws.bridge_model.reasserted(),
                     Err(BridgeError::Overridden(layer)) => ws.bridge_model.overridden(layer),
+                    Err(error @ (BridgeError::UnaskedTools(_) | BridgeError::BashPatterns(_))) => {
+                        let stopped = ws.stop_pinned_sessions(cx);
+                        ws.bridge_model.set_error(Some(format!(
+                            "{error} ({stopped} pinned sessions stopped)"
+                        )));
+                    }
                     Err(error) => ws.bridge_model.set_error(Some(error.to_string())),
                 }
                 cx.notify();

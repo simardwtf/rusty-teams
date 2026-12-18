@@ -409,6 +409,54 @@ impl SettingsModel {
         (mode == UNSAFE_APPROVAL_MODE).then_some(mode)
     }
 
+    /// A profile rule that lets a tool or a command run without asking:
+    /// `tools.approval` allow outside the read tier, or `bash.patterns`
+    /// allow. Prompt and deny rules do not count. `yolo` stays
+    /// [`SettingsModel::unsafe_mode`].
+    pub fn unasked_rules(&self) -> Option<&'static str> {
+        let tools = self
+            .entry("tools.approval")
+            .and_then(|entry| entry.value.as_ref());
+        if !omp::unasked_tools_allowed(tools).is_empty() {
+            return Some("tools.approval");
+        }
+        let patterns = self
+            .entry("bash.patterns")
+            .and_then(|entry| entry.value.as_ref());
+        let mut found = Vec::new();
+        omp::allowed_bash_patterns(patterns, &mut found);
+        (!found.is_empty()).then_some("bash.patterns")
+    }
+
+    /// While the Teams bridge is on (it locks the approval mode), refuse a
+    /// write the host would refuse at the next start. `Err` is `locked`, or
+    /// the tools or patterns that would run without asking.
+    pub fn check_write(&self, key: &str, text: &str) -> Result<(), String> {
+        if !self.can_write(key) {
+            return Err("locked".to_owned());
+        }
+        if !self.is_locked(APPROVAL_MODE_KEY) {
+            return Ok(());
+        }
+        let Ok(value) = serde_json::from_str::<Value>(text) else {
+            return Ok(());
+        };
+        if key == "tools.approval" {
+            let tools = omp::unasked_tools_allowed(Some(&value));
+            if !tools.is_empty() {
+                return Err(tools.join(", "));
+            }
+        }
+        if key == "bash.patterns" {
+            let mut patterns = Vec::new();
+            omp::allowed_bash_patterns(Some(&value), &mut patterns);
+            if !patterns.is_empty() {
+                return Err(patterns.join(", "));
+            }
+        }
+        Ok(())
+    }
+
     /// Keys another feature holds (the Teams bridge pins the approval mode):
     /// shown but not written.
     pub fn set_locked_keys(&mut self, keys: impl IntoIterator<Item = String>) {

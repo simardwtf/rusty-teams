@@ -245,6 +245,17 @@ impl ConfigStore {
         Ok(self.list_with_notes().await?.0)
     }
 
+    /// The profile layer only (`omp config list --scope global`): values as
+    /// written in the profile's `config.yml`, including path-scoped entries
+    /// that the effective value drops for this directory. Measured on omp
+    /// 19.7.1 and 19.8.2.
+    pub async fn list_global(&self) -> Result<Vec<SettingEntry>, ConfigError> {
+        let out = self
+            .run(&["config", "list", "--scope", "global", "--json"])
+            .await?;
+        parse_list(&String::from_utf8_lossy(&out))
+    }
+
     /// As [`ConfigStore::list`], plus what omp printed on stderr while it
     /// succeeded (a warning about a `config.yml` it could not use, for one):
     /// at most [`MAX_NOTES`] lines of [`MAX_NOTE_CHARS`] characters each.

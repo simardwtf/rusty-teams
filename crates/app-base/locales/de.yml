@@ -1205,6 +1205,7 @@ agents:
     distro_name: "Distributionsname"
     extra_args: "Zusätzliche Argumente"
     extra_args_hint: "Werden nach dem Agentenbefehl angefügt."
+    omp_build_warning: "Build mit omp verwendet --approval-mode write. omp kann dann Dateien überall lesen und schreiben, wo Sie es können, nicht nur im Build-Ordner, und fragt dabei nicht. Das entspricht dem Vertrauen von Claudes acceptEdits."
     found: "Gefunden: %{line}"
     host: "Dieser Computer"
     installed_models: "Installierte Modelle"
@@ -2841,6 +2842,7 @@ omp:
     decline: Nein
   banner:
     unsafe: "Werkzeuge würden ohne Nachfrage laufen: tools.approvalMode von omp ist %{mode}. Sitzungen bleiben geschlossen, bis wieder gefragt wird."
+    unasked: "Werkzeuge würden ohne Nachfrage laufen: %{setting} erlaubt es. Sitzungen bleiben geschlossen, bis die Regel fragt oder ablehnt."
     no_model: "omp hat noch kein Modell, darum startet keine Sitzung. Bei einem Anbieter anmelden oder ein lokales oder eigenes Modell hinzufügen."
     no_enabled_models: "Keine Sitzung kann starten: Die omp-Einstellung enabledModels passt zu keinem Modell eines Anbieters, bei dem Sie angemeldet sind. enabledModels in den Einstellungen anpassen oder bei einem erlaubten Anbieter anmelden."
   dialog:
@@ -2931,7 +2933,8 @@ omp:
     saving: Wird gespeichert...
     saved: Gespeichert
     unset: (nicht gesetzt)
-    locked: Die Teams-Brücke hält diese Einstellung, solange sie an ist. Schalte die Brücke aus, um sie zu ändern.
+    locked: Die Teams-Brücke hält diese Einstellung, solange sie an ist. Schalten Sie die Brücke aus, um sie zu ändern.
+    bridge_refuses: "Nicht gespeichert. Die Teams-Brücke ist an, und damit würden %{what} ohne Nachfrage laufen."
     overridden: "Gespeichert, aber %{layer} liefert weiterhin den geltenden Wert."
     restart_hint: Braucht eventuell einen Neustart der Sitzung
     restart_bar: Offene Sitzungen brauchen eventuell einen Neustart, um diese Änderungen zu nutzen.
@@ -2945,6 +2948,7 @@ omp:
     json_invalid: Das ist kein gültiges JSON.
     banner:
       unsafe: "Werkzeuge laufen ohne Rückfrage: tools.approvalMode ist %{mode}."
+      unasked: "Werkzeuge laufen ohne Rückfrage: %{setting} erlaubt es. Regeln mit prompt oder deny nicht."
       fix: Vor dem Ausführen von Werkzeugen fragen
       invalid: "omp meldet ein Problem mit config.yml und nutzt seine Standardwerte: %{error}"
   providers:
@@ -3002,17 +3006,17 @@ omp:
     saved: Gespeichert
   bridge:
     title: Teams-Werkzeuge für omp
-    explain: "Gibt omp den Teams-MCP-Server der App. omp kann dann die unter Einstellungen > MCP freigegebenen Chats und Kanäle lesen und Nachrichten schreiben, die wie bei anderen Agenten auf deine Prüfung warten. Solange dies aus ist, erreicht omp nichts aus Teams."
+    explain: "Gibt omp den Teams-MCP-Server der App. omp kann dann die unter Einstellungen > MCP freigegebenen Chats und Kanäle lesen und Nachrichten schreiben, die wie bei anderen Agenten auf Ihre Prüfung warten. Solange dies aus ist, erreicht omp nichts aus Teams."
 
 
-    warning: "Teams-Nachrichten schreiben andere Personen: Behandle sie als nicht vertrauenswürdig. Eine Nachricht kann versuchen, omp Befehle ausführen, Dateien ändern oder deine Daten irgendwohin schicken zu lassen (Prompt-Injection). Solange dies an ist, ist omps Freigabemodus auf always-ask festgesetzt: omp fragt vor jedem Aufruf eines Teams-Werkzeugs, vor jedem Befehl und jeder Dateiänderung und bevor es seinen eigenen Profilordner liest oder durchsucht, in dem das Teams-Zugriffstoken liegt. Die Antwort 'for this session' (für diese Sitzung) bietet die App nicht an, solange dies an ist. Deine übrigen Dateien und öffentliche Webseiten liest omp weiterhin ohne Nachfrage, und was es liest, kann in einer Anfrage landen, die du freigibst. Ein Befehl, den du freigibst, kann alles lesen, was du lesen kannst, und ein Subagent (task), den du freigibst, kann seine Werkzeuge ohne Nachfrage ausführen."
+    warning: "Teams-Nachrichten schreiben andere Personen: Behandeln Sie sie als nicht vertrauenswürdig. Eine Nachricht kann versuchen, omp Befehle ausführen, Dateien ändern oder Ihre Daten irgendwohin schicken zu lassen (Prompt-Injection). Solange dies an ist, ist omps Freigabemodus auf always-ask festgesetzt: omp fragt vor jedem Aufruf eines Teams-Werkzeugs, vor jedem Befehl und jeder Dateiänderung und bevor es seinen eigenen Profilordner liest oder durchsucht, in dem das Teams-Zugriffstoken liegt. Die Antwort 'for this session' (für diese Sitzung) bietet die App nicht an, solange dies an ist. Ihre übrigen Dateien und öffentliche Webseiten liest omp weiterhin ohne Nachfrage, und was es liest, kann in einer Anfrage landen, die Sie freigeben. Ein Befehl, den du freigibst, kann alles lesen, was du lesen kannst, und ein Subagent (task), den du freigibst, kann seine Werkzeuge ohne Nachfrage ausführen."
     status_off: "Aus"
 
     status_on: "An: omp fragt vor jedem Aufruf eines Teams-Werkzeugs."
     status_stuck: "Noch an: Das Ausschalten wurde nicht fertig. Die App versucht es jede Minute erneut."
     turning_on: Wird eingeschaltet...
     turning_off: Wird ausgeschaltet...
-    server_off: Der Teams-MCP-Server läuft nicht. Schalte ihn zuerst unter Einstellungen > MCP ein.
+    server_off: Der Teams-MCP-Server läuft nicht. Schalten Sie ihn zuerst unter Einstellungen > MCP ein.
 
     lock: "tools.approvalMode (always-ask) und tools.restrictedFolders (omps Profilordner) bleiben festgesetzt, solange dies an ist."
     restored: "Aus. Der Freigabemodus ist wieder %{mode}."
@@ -3027,7 +3031,7 @@ omp:
     fork: Abzweigen
     fork_hint: Diese Sitzung in eine neue kopieren und dort weitermachen.
     branch: Verzweigen
-    branch_hint: Eine neue Sitzung ab einer deiner früheren Nachrichten beginnen.
+    branch_hint: Eine neue Sitzung ab einer Ihrer früheren Nachrichten beginnen.
     tree: Verlauf
     tree_hint: Zu einem früheren Punkt dieser Sitzung zurückgehen.
     compact: Verdichten
