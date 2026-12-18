@@ -97,7 +97,8 @@ pub fn providers_without_answer(cause: NoModelCause) -> (Vec<ProviderInfo>, List
 pub struct ProvidersModel {
     providers: Vec<ProviderRow>,
     engines: Vec<EngineRow>,
-    disabled: Vec<String>,
+    /// The profile layer's `disabledProviders`, objects included.
+    disabled: Vec<Value>,
     state: ListState,
 }
 
@@ -112,7 +113,7 @@ impl ProvidersModel {
     /// `providers` from `get_login_providers`; `disabled` the value of
     /// [`DISABLED_KEY`]; `offering` the providers of the picker's models
     /// (a disabled engine offers none, so it is listed from `disabled`).
-    pub fn build(providers: &[ProviderInfo], disabled: &[String], offering: &[String]) -> Self {
+    pub fn build(providers: &[ProviderInfo], disabled: &[Value], offering: &[String]) -> Self {
         let mut rows: Vec<ProviderRow> = providers
             .iter()
             .filter(|p| engine_name(&p.id).is_none())
@@ -132,7 +133,7 @@ impl ProvidersModel {
             .iter()
             .filter_map(|(id, name)| {
                 let discovered = offering.iter().any(|p| p == id);
-                let disabled_here = disabled.iter().any(|p| p == id);
+                let disabled_here = disabled.iter().any(|p| p.as_str() == Some(*id));
                 (discovered || disabled_here).then(|| EngineRow {
                     id: (*id).to_owned(),
                     name: (*name).to_owned(),
@@ -168,18 +169,18 @@ impl ProvidersModel {
     }
 
     /// Flips `id` in `disabledProviders` and returns what to write. `None`
-    /// for a provider the page does not list.
+    /// for a provider the page does not list. Path-scoped entries stay.
     pub fn toggle_disabled(&mut self, id: &str) -> Option<ConfigWrite> {
         let engine = self.engines.iter_mut().find(|e| e.id == id)?;
         engine.disabled = !engine.disabled;
         if engine.disabled {
-            self.disabled.push(id.to_owned());
+            self.disabled.push(Value::String(id.to_owned()));
         } else {
-            self.disabled.retain(|p| p != id);
+            self.disabled.retain(|entry| entry.as_str() != Some(id));
         }
         Some(ConfigWrite {
             key: DISABLED_KEY,
-            value: Value::from(self.disabled.clone()).to_string(),
+            value: serde_json::to_string(&self.disabled).unwrap_or_else(|_| "[]".to_owned()),
         })
     }
 }

@@ -49,7 +49,7 @@ fn discovered_local_engine_is_listed_with_a_disable_toggle() {
     assert!(model.engines()[0].disabled);
 
     // Disabled, it offers no models, and is still listed: from the setting.
-    let mut again = ProvidersModel::build(&providers, &["llama.cpp".to_owned()], &[]);
+    let mut again = ProvidersModel::build(&providers, &[json!("llama.cpp")], &[]);
     assert_eq!(again.engines().len(), 1);
     assert!(again.engines()[0].disabled && !again.engines()[0].discovered);
     let write = again.toggle_disabled("llama.cpp").unwrap();
@@ -142,4 +142,21 @@ fn a_profile_without_a_model_lists_the_recorded_providers_and_marks_none() {
     );
     // An answer from omp lifts the state.
     assert_eq!(ListState::default(), ListState::Listed);
+}
+
+#[test]
+fn toggling_a_global_engine_preserves_path_scoped_provider_entries() {
+    let scoped = json!({"path":"/project","providers":["ollama","lm-studio"]});
+    let mut model = ProvidersModel::build(&[], &[scoped.clone()], &["ollama".to_owned()]);
+    assert!(!model.engines()[0].disabled);
+    let write = model.toggle_disabled("ollama").unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&write.value).unwrap(),
+        json!([scoped, "ollama"])
+    );
+    let write = model.toggle_disabled("ollama").unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&write.value).unwrap(),
+        json!([scoped])
+    );
 }

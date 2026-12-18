@@ -29,7 +29,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use state::omp::{
     ConfigWrite, DISABLED_KEY, ListState, ProviderRow, ProvidersModel, ROLES_KEY, RoleAssignments,
-    providers_without_answer, string_list,
+    providers_without_answer,
 };
 
 use super::model_picker::{OmpModelPicker, PickerEvent};
@@ -99,7 +99,7 @@ pub struct OmpProvidersPage {
     /// Where the providers came from: omp, or the recorded table while omp
     /// has no model and cannot be asked.
     list_state: ListState,
-    disabled: Vec<String>,
+    disabled: Vec<serde_json::Value>,
     model: ProvidersModel,
     roles: RoleAssignments,
     picker: Entity<OmpModelPicker>,
@@ -226,7 +226,7 @@ impl OmpProvidersPage {
         &mut self,
         infos: Vec<ProviderInfo>,
         rows: Vec<ModelRow>,
-        disabled: Vec<String>,
+        disabled: Vec<serde_json::Value>,
         roles: RoleAssignments,
         cx: &mut Context<Self>,
     ) {
@@ -252,7 +252,13 @@ impl OmpProvidersPage {
             let roles = RoleAssignments::from_value(Some(&serde_json::json!({
                 "default": "anthropic/claude-sonnet-4-5"
             })));
-            self.adopt(demo_infos(), rows, vec!["ollama".to_owned()], roles, cx);
+            self.adopt(
+                demo_infos(),
+                rows,
+                vec![serde_json::json!("ollama")],
+                roles,
+                cx,
+            );
             return;
         }
         let (backend, store) = {
@@ -291,8 +297,22 @@ impl OmpProvidersPage {
                 }
                 Err(AskError::Failed(error)) => return Err(error),
             };
-            let disabled = store.get(DISABLED_KEY).await.ok().and_then(|e| e.value);
-            let roles = store.get(ROLES_KEY).await.ok().and_then(|e| e.value);
+            // The profile layer only. The effective value drops path-scoped
+            // entries and can copy another layer into the profile on write.
+            let global = store
+                .list_global()
+                .await
+                .map_err(|error| error.to_string())?;
+            let value = |key| {
+                global
+                    .iter()
+                    .find(|entry| entry.key == key)
+                    .and_then(|entry| entry.value.clone())
+            };
+            let disabled = value(DISABLED_KEY)
+                .and_then(|value| value.as_array().cloned())
+                .unwrap_or_default();
+            let roles = value(ROLES_KEY);
             Ok::<_, String>((infos, rows, disabled, roles, state))
         });
         cx.spawn(async move |this, cx| {
@@ -308,7 +328,7 @@ impl OmpProvidersPage {
                         this.adopt(
                             infos,
                             rows,
-                            string_list(disabled.as_ref()),
+                            disabled,
                             RoleAssignments::from_value(roles.as_ref()),
                             cx,
                         )
