@@ -1,0 +1,25 @@
+[package]
+name = "files"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# In-memory Graph drive behind `DriveSend`, for tests of this crate and of the crates above it.
+stub-graph = []
+
+[dependencies]
+base64.workspace = true
+percent-encoding.workspace = true
+serde_json.workspace = true
+session.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
+
+[[test]]
+name = "probe"
+required-features = ["stub-graph"]

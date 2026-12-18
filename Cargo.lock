@@ -1801,6 +1801,7 @@ dependencies = [
  "chatsvc",
  "chrono",
  "clap",
+ "files",
  "graph",
  "session",
  "store",
@@ -3090,6 +3091,19 @@ dependencies = [
  "libc",
  "thiserror 1.0.69",
  "winapi",
+]
+
+[[package]]
+name = "files"
+version = "0.10.1"
+dependencies = [
+ "base64 0.22.1",
+ "percent-encoding",
+ "serde_json",
+ "session",
+ "thiserror 2.0.21",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]
