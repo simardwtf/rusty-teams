@@ -455,6 +455,7 @@ rail:
   shortcut_calendar: "일정 열기"
   shortcut_calls: "통화 열기"
   shortcut_agents: "에이전트 열기"
+  # Phone rail: English until translated.
   phone: Phone
 app_menu:
   about: "%{app}에 관하여"

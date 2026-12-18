@@ -455,6 +455,7 @@ rail:
   shortcut_calendar: 開啟行事曆
   shortcut_calls: 顯示通話
   shortcut_agents: 開啟代理程式
+  # Phone rail: English until translated.
   phone: Phone
 app_menu:
   about: "關於 %{app}"

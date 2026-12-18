@@ -1,4 +1,5 @@
 //! One owner for all windows and Teams orgs. Only immutable views cross back to GPUI.
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
 use chrono::{TimeDelta, Utc};
@@ -6,7 +7,7 @@ use phone_core::{
     AccessReport, FetchQuery, OutgoingSms, PhoneNumber, ProviderError, ProviderFuture,
     ProviderNumber, Secret, SendOutcome, SmsProvider, SmsRules,
 };
-use phone_store::{CallRow, ConversationId, DEFAULT_ACCOUNT, MessageId, PhoneStore};
+use phone_store::{CallRow, ConversationId, DEFAULT_ACCOUNT, MessageId, MessageStatus, PhoneStore};
 use phone_voipms::{Timeouts, VoipMsClient};
 use state::phone::{
     credentials::{CredError, load_api_password_async, store_api_password_async},
@@ -148,8 +149,55 @@ struct Worker {
     demo: bool,
     focused: bool,
     viewing: bool,
+    sends: SendTracker,
     service: Option<Service>,
     view: Snapshot,
+}
+
+/// The sends this panel started, and which of them came back unsent (the request never
+/// left, the row is `queued` again). Only those read "Will send when online" while polling
+/// works; other queued rows are about to go out with the next flush.
+#[derive(Clone, Default)]
+struct SendTracker {
+    /// Claimed by a Send, Retry or Send again whose outcome is not stored yet.
+    claimed: HashSet<MessageId>,
+    returned: HashSet<MessageId>,
+}
+
+impl SendTracker {
+    fn claimed(&mut self, id: MessageId) {
+        self.returned.remove(&id);
+        self.claimed.insert(id);
+    }
+
+    /// A successful poll flushes the queue: nothing is held back any more.
+    fn synced(&mut self) {
+        self.returned.clear();
+    }
+
+    fn settle(&mut self, store: &PhoneStore) -> phone_store::Result<()> {
+        let mut claimed = HashSet::new();
+        for id in self.claimed.drain() {
+            match store.message(id)?.map(|row| row.status) {
+                Some(MessageStatus::Sending) => {
+                    claimed.insert(id);
+                }
+                Some(MessageStatus::Queued) => {
+                    self.returned.insert(id);
+                }
+                _ => {}
+            }
+        }
+        self.claimed = claimed;
+        let mut returned = std::mem::take(&mut self.returned);
+        for id in returned.clone() {
+            if store.message(id)?.map(|row| row.status) != Some(MessageStatus::Queued) {
+                returned.remove(&id);
+            }
+        }
+        self.returned = returned;
+        Ok(())
+    }
 }
 
 fn load(demo: bool) -> phone_store::Result<(PhoneStore, Snapshot)> {
@@ -186,10 +234,12 @@ fn build_model(
     selected: Option<ConversationId>,
     sync: SyncState,
     reading: bool,
+    sends: &mut SendTracker,
 ) -> phone_store::Result<PhoneModel> {
     if let (true, Some(id)) = (reading, selected) {
         store.mark_read(id)?;
     }
+    sends.settle(store)?;
     let rules = SmsRules::default();
     let mut model = PhoneModel::new(DEFAULT_ACCOUNT, rules);
     model.reload(store)?;
@@ -198,13 +248,9 @@ fn build_model(
     model.apply_event(store, &SyncEvent::DailyUsage(usage))?;
     if let Some(id) = selected {
         model.load_thread(store, id)?;
-        for row in store
-            .queued()?
-            .into_iter()
-            .filter(|row| row.conversation_id == id)
-        {
-            model.send_returned(row.id);
-        }
+    }
+    for id in &sends.returned {
+        model.send_returned(*id);
     }
     Ok(model)
 }
@@ -216,8 +262,16 @@ pub(super) fn demo_snapshot() -> Snapshot {
     let (store, mut view) = load(true).expect("demo data");
     view.loading = false;
     view.connected = true;
-    view.model =
-        Arc::new(build_model(&store, view.selected, SyncState::Idle, false).expect("demo model"));
+    view.model = Arc::new(
+        build_model(
+            &store,
+            view.selected,
+            SyncState::Idle,
+            false,
+            &mut SendTracker::default(),
+        )
+        .expect("demo model"),
+    );
     view
 }
 
@@ -230,6 +284,7 @@ impl Worker {
             demo,
             focused: false,
             viewing: false,
+            sends: SendTracker::default(),
             service: None,
             view,
         };
@@ -297,7 +352,13 @@ impl Worker {
         let selected = self.view.selected;
         let sync = self.view.sync.clone();
         let reading = self.viewing && self.focused;
-        let model = blocking(move || build_model(&store, selected, sync, reading)).await?;
+        let mut sends = self.sends.clone();
+        let (model, sends) = blocking(move || {
+            let model = build_model(&store, selected, sync, reading, &mut sends)?;
+            Ok((model, sends))
+        })
+        .await?;
+        self.sends = sends;
         self.view.model = Arc::new(model);
         Ok(())
     }
@@ -394,6 +455,9 @@ impl Worker {
                     Some(service) if self.view.ready() => service.handle.send(conv, body).await,
                     _ => Err(SendError::Stopped),
                 };
+                if let Ok(id) = &result {
+                    self.sends.claimed(*id);
+                }
                 let _ = reply.send(result);
             }
             Command::RetrySend(id) | Command::ConfirmedAgain(id) => {
@@ -403,6 +467,9 @@ impl Worker {
                 } else {
                     service.handle.send_again(id, true).await
                 };
+                if result.is_ok() {
+                    self.sends.claimed(id);
+                }
                 self.view.error = result.err().map(|_| "phone.error.send");
             }
         }
@@ -432,6 +499,9 @@ pub(super) async fn run(
                 command = commands.recv() => command,
                 Ok(()) = service.states.changed() => {
                     worker.view.sync = service.states.borrow_and_update().clone();
+                    if worker.view.sync == SyncState::Idle {
+                        worker.sends.synced();
+                    }
                     if worker.view.sync == SyncState::Idle && service.discover && service.discovery.is_none() {
                         service.discover = false;
                         let provider = service.provider.clone();
@@ -471,4 +541,75 @@ pub(super) async fn run(
         }
     }
     worker.stop().await;
+}
+
+#[cfg(test)]
+mod tests {
+    use phone_core::{CountryCode, PhoneNumber};
+    use phone_store::{ConversationId, DEFAULT_ACCOUNT, MessageId, PhoneStore};
+    use state::phone::model::RowStatus;
+    use state::phone::sync::SyncState;
+
+    use super::{SendTracker, build_model};
+
+    fn queued_row() -> (PhoneStore, ConversationId, MessageId) {
+        let store = PhoneStore::open_in_memory().unwrap();
+        let number = |s| PhoneNumber::parse(s, CountryCode::NANP).unwrap();
+        let conv = store
+            .ensure_conversation(
+                DEFAULT_ACCOUNT,
+                &number("+1 438 555 0100"),
+                &number("+1 438 555 0101"),
+            )
+            .unwrap();
+        let id = store.insert_outgoing(conv, "test").unwrap();
+        (store, conv, id)
+    }
+
+    fn status(store: &PhoneStore, conv: ConversationId, sends: &mut SendTracker) -> RowStatus {
+        let model = build_model(store, Some(conv), SyncState::Idle, false, sends).unwrap();
+        model.thread(conv)[0].status.clone()
+    }
+
+    #[test]
+    fn a_queued_row_nobody_handed_back_is_about_to_send() {
+        let (store, conv, _) = queued_row();
+        let mut sends = SendTracker::default();
+        assert_eq!(status(&store, conv, &mut sends), RowStatus::Sending);
+        assert_eq!(status(&store, conv, &mut sends), RowStatus::Sending);
+    }
+
+    #[test]
+    fn only_a_send_that_came_back_unsent_waits_for_the_network() {
+        let (store, conv, id) = queued_row();
+        let other = store.insert_outgoing(conv, "other").unwrap();
+        let mut sends = SendTracker::default();
+        assert!(store.claim_for_send(id).unwrap());
+        sends.claimed(id);
+        assert_eq!(status(&store, conv, &mut sends), RowStatus::Sending);
+        assert!(store.unclaim(id).unwrap());
+        let model = build_model(&store, Some(conv), SyncState::Idle, false, &mut sends).unwrap();
+        let row = |m: MessageId| {
+            let row = model.thread(conv).iter().find(|row| row.id == m).unwrap();
+            row.status.clone()
+        };
+        assert_eq!(row(id), RowStatus::WillSendOnline);
+        assert_eq!(row(other), RowStatus::Sending);
+        // The next successful poll flushes the queue.
+        sends.synced();
+        assert_eq!(status(&store, conv, &mut sends), RowStatus::Sending);
+    }
+
+    #[test]
+    fn a_returned_row_is_forgotten_once_it_leaves_the_queue() {
+        let (store, conv, id) = queued_row();
+        let mut sends = SendTracker::default();
+        assert!(store.claim_for_send(id).unwrap());
+        sends.claimed(id);
+        assert!(store.unclaim(id).unwrap());
+        assert_eq!(status(&store, conv, &mut sends), RowStatus::WillSendOnline);
+        assert!(store.claim_for_send(id).unwrap());
+        assert_eq!(status(&store, conv, &mut sends), RowStatus::Sending);
+        assert!(sends.returned.is_empty() && sends.claimed.is_empty());
+    }
 }

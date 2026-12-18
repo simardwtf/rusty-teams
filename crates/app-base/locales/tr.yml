@@ -455,6 +455,7 @@ rail:
   shortcut_calendar: Takvim'i aç
   shortcut_calls: Aramaları göster
   shortcut_agents: Agent'ları aç
+  # Phone rail: English until translated.
   phone: Phone
 app_menu:
   about: "%{app} hakkında"

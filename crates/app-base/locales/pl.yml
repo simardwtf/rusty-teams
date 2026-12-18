@@ -455,6 +455,7 @@ rail:
   shortcut_calendar: Otwórz Kalendarz
   shortcut_calls: Pokaż połączenia
   shortcut_agents: Otwórz agentów
+  # Phone rail: English until translated.
   phone: Phone
 app_menu:
   about: "%{app} - informacje"

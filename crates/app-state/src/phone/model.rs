@@ -155,8 +155,6 @@ impl PhoneModel {
     /// A send handed this row back (the request never left): show it as waiting for the network.
     pub fn send_returned(&mut self, id: MessageId) {
         self.returned.insert(id);
-        self.returned.insert(id);
-        self.returned.insert(id);
         self.refresh_queued();
     }
 

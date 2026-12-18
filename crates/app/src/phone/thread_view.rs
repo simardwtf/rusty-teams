@@ -123,6 +123,10 @@ impl PhonePanel {
                                 .primary()
                                 .on_click(move |_, window, cx| {
                                     panel.update(cx, |panel, cx| {
+                                        // A second confirm click while the first is pending.
+                                        if panel.retrying == Some(id) {
+                                            return;
+                                        }
                                         panel.retrying = Some(id);
                                         panel.hub.read(cx).request(Command::ConfirmedAgain(id));
                                     });

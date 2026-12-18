@@ -301,4 +301,67 @@ mod tests {
         assert!(gate.activate(draft, || ()).is_some());
         assert!(gate.activate(draft, || ()).is_none());
     }
+
+    #[gpui_kit::test]
+    fn enter_and_a_click_before_the_next_frame_send_once(cx: &mut gpui_kit::TestAppContext) {
+        use super::super::{Command, PhoneHub, worker::demo_snapshot};
+        use super::Composer;
+        use gpui_kit::{
+            AppContext as _, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent,
+            PlatformInput,
+        };
+
+        cx.update(gpui_kit::init);
+        let (commands, mut sent) = tokio::sync::mpsc::unbounded_channel();
+        let view = demo_snapshot();
+        let conversation = view.selected.expect("a demo conversation");
+        let hub = cx.new(|_| PhoneHub { view, commands });
+        let (composer, window_cx) =
+            cx.add_window_view(|window, cx| Composer::new(hub.clone(), conversation, window, cx));
+        window_cx.update(|window, cx| {
+            composer.update(cx, |composer, cx| {
+                composer
+                    .input
+                    .update(cx, |input, cx| input.set_value("hello", window, cx));
+                composer.focus(window, cx);
+            });
+            window.draw(cx).clear(cx);
+        });
+        let send = window_cx
+            .debug_bounds("shell/islands/main/phone-thread/composer/send")
+            .expect("Send button");
+        // Both inputs land before the next frame, so the Send button still looks enabled. No
+        // reply arrives: the claim stays pending, as while the worker is still storing it.
+        window_cx.update(|window, cx| {
+            window.dispatch_keystroke(Keystroke::parse("enter").unwrap(), cx);
+            window.dispatch_event(
+                PlatformInput::MouseDown(MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: send.center(),
+                    modifiers: Modifiers::default(),
+                    click_count: 1,
+                    first_mouse: false,
+                }),
+                cx,
+            );
+            window.dispatch_event(
+                PlatformInput::MouseUp(MouseUpEvent {
+                    button: MouseButton::Left,
+                    position: send.center(),
+                    modifiers: Modifiers::default(),
+                    click_count: 1,
+                }),
+                cx,
+            );
+        });
+        let mut sends = Vec::new();
+        while let Ok(command) = sent.try_recv() {
+            if let Command::Send(conv, body, reply) = command {
+                sends.push((conv, body, reply));
+            }
+        }
+        assert_eq!(sends.len(), 1);
+        assert_eq!(sends[0].0, conversation);
+        assert_eq!(sends[0].1, "hello");
+    }
 }
