@@ -1,7 +1,7 @@
 use phone_core::{CountryCode, Dialable, Secret, is_emergency};
 use phone_sip::{
-    AccountLine, CallId, Command, DtmfDigits, NetstringDecoder, SipEvent, decode_event,
-    encode_command,
+    AccountLine, CallId, Command, DtmfDigits, EncodeError, NetstringDecoder, SipEvent,
+    decode_event, encode_command, encode_dial,
 };
 use serde_json::{Value, json};
 
@@ -277,4 +277,38 @@ fn unknown_or_malformed_is_none() {
     assert_eq!(decode_event(&json!({"type":"REGISTER_OK"})), None);
     assert_eq!(decode_event(&json!([1, 2])), None);
     assert_eq!(decode_event(&json!(null)), None);
+}
+
+#[test]
+fn dial_encoder_refuses_emergency_numbers_on_its_own() {
+    for n in ["911", "+1911", "+44999", "112", "sip:911@h", "9-1-1"] {
+        assert_eq!(encode_dial(n, 1), Err(EncodeError::Emergency), "{n}");
+    }
+    let bytes = encode_dial("+14385550199", 1).unwrap();
+    let v = NetstringDecoder::new().push(&bytes).remove(0).unwrap();
+    assert_eq!(
+        v,
+        json!({"command":"dial","params":"+14385550199","token":"1"})
+    );
+}
+
+#[test]
+fn number_merely_containing_911_still_dials() {
+    let d = Dialable::new("+1 911 555 0100", CountryCode(1));
+    if let Ok(d) = d {
+        assert!(encode_command(&Command::Dial(d), 1, None).is_ok());
+    } else {
+        panic!("+1 911 555 0100 should be dialable");
+    }
+}
+
+#[test]
+fn dtmf_event_with_invalid_digit_is_ignored() {
+    let ev = |p: &str| json!({"event":true,"type":"CALL_DTMF_START","id":"a","param":p});
+    for ok in ["0", "9", "*", "#", "A", "D"] {
+        assert!(decode_event(&ev(ok)).is_some(), "{ok}");
+    }
+    for bad in ["x", "E", "\n", " ", "é"] {
+        assert_eq!(decode_event(&ev(bad)), None, "{bad:?}");
+    }
 }

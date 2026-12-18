@@ -75,12 +75,26 @@ impl DtmfDigits {
 #[derive(Debug, Clone)]
 pub enum Command {
     Dial(Dialable),
-    Accept { call: CallId },
-    Hangup { call: CallId },
-    Hold { call: CallId },
-    Resume { call: CallId },
+    Accept {
+        call: CallId,
+    },
+    Hangup {
+        call: CallId,
+    },
+    Hold {
+        call: CallId,
+    },
+    Resume {
+        call: CallId,
+    },
+    /// Toggles mute on baresip's current call (`mute` takes no call id; the bool is the state
+    /// the caller wants, which the caller must track).
     Mute(bool),
-    Dtmf { call: CallId, digits: DtmfDigits },
+    /// Sends `sndcode` on baresip's current call; `call` is for app-side checks only.
+    Dtmf {
+        call: CallId,
+        digits: DtmfDigits,
+    },
     UaNew(AccountLine),
 }
 
@@ -90,6 +104,20 @@ fn request(command: &str, params: Option<String>, token: u64) -> Value {
         v["params"] = Value::String(p);
     }
     v
+}
+
+/// Encodes a `dial` for `number`, refusing emergency numbers in any spelling. This is the last
+/// gate before baresip; `Command::Dial` goes through it.
+#[doc(hidden)]
+pub fn encode_dial(number: &str, token: u64) -> Result<Vec<u8>, EncodeError> {
+    if is_emergency(number) {
+        return Err(EncodeError::Emergency);
+    }
+    Ok(crate::netstring::encode(&request(
+        "dial",
+        Some(number.to_owned()),
+        token,
+    )))
 }
 
 /// Encodes a command as a netstring. Dial is re-checked against the emergency list here, in
@@ -105,11 +133,7 @@ pub fn encode_command(
 ) -> Result<Vec<u8>, EncodeError> {
     let v = match cmd {
         Command::Dial(d) => {
-            let number = d.number().as_e164();
-            if is_emergency(number) {
-                return Err(EncodeError::Emergency);
-            }
-            request("dial", Some(number.to_owned()), token)
+            return encode_dial(d.number().as_e164(), token);
         }
         Command::Accept { call } => request("accept", Some(call.to_string()), token),
         Command::Hangup { call } => request("hangup", Some(call.to_string()), token),
@@ -249,7 +273,10 @@ pub fn decode_event(v: &Value) -> Option<SipEvent> {
         }),
         "CALL_DTMF_START" => Some(SipEvent::Dtmf {
             call: call_id(v)?,
-            digit: param().chars().next()?,
+            digit: param()
+                .chars()
+                .next()
+                .filter(|c| matches!(c, '0'..='9' | '*' | '#' | 'A'..='D'))?,
         }),
         "CALL_REMOTE_SDP" => {
             let call = call_id(v)?;

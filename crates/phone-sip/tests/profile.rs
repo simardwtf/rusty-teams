@@ -82,9 +82,14 @@ fn config_has_only_the_listed_keys() {
     assert!(text.contains("ctrl_tcp_listen 127.0.0.1:41234\n"));
     assert!(text.contains("sip_verify_server yes\n"));
     assert!(text.contains("audio_player \"alsa,default\"\n"));
-    assert!(!text.contains("stdio"));
-    assert!(!text.contains("ice"));
-    assert!(!text.contains("sip_verify_server no"));
+    assert!(!modules.contains("stdio.so"));
+    assert!(!modules.contains("ice.so"));
+    assert_eq!(
+        text.lines()
+            .filter(|l| l.starts_with("sip_verify_server "))
+            .collect::<Vec<_>>(),
+        ["sip_verify_server yes"]
+    );
 }
 
 #[test]
@@ -95,7 +100,8 @@ fn ca_is_pinned_into_the_profile_by_default_and_overridable() {
     let ca = d.path().join("voipms-ca.pem");
     assert!(text.contains(&format!("sip_cafile \"{}\"\n", ca.display())));
     assert_eq!(std::fs::read_to_string(&ca).unwrap(), VOIPMS_CA_PEM);
-    assert!(!text.contains("/etc/ssl"));
+    let cafile = text.lines().find(|l| l.starts_with("sip_cafile ")).unwrap();
+    assert!(!cafile.contains("/etc/ssl"));
     assert_eq!(VOIPMS_CA_PEM.matches("BEGIN CERTIFICATE").count(), 3);
 
     let d2 = tempfile::tempdir().unwrap();
@@ -226,4 +232,14 @@ fn audio_module_prefers_pulse_when_present() {
     assert_eq!(default_audio_module(d.path()), "alsa.so");
     std::fs::write(d.path().join("pulse.so"), b"").unwrap();
     assert_eq!(default_audio_module(d.path()), "pulse.so");
+}
+
+#[test]
+fn create_sweeps_leftover_temp_files_only() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(d.path().join(".tmpAbC123"), "auth_pass=\"leak\"").unwrap();
+    std::fs::write(d.path().join("keep.txt"), "x").unwrap();
+    PrivateProfile::create(d.path(), &cfg()).unwrap();
+    assert!(!d.path().join(".tmpAbC123").exists());
+    assert!(d.path().join("keep.txt").exists());
 }

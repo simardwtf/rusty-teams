@@ -13,5 +13,6 @@ pub use profile::{
     pick_loopback_port,
 };
 pub use protocol::{
-    CallId, Command, DtmfDigits, EncodeError, ProtocolError, SipEvent, decode_event, encode_command,
+    CallId, Command, DtmfDigits, EncodeError, ProtocolError, SipEvent, decode_event,
+    encode_command, encode_dial,
 };

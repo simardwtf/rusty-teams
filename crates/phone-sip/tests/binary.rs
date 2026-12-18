@@ -50,9 +50,10 @@ fn not_executable() {
         locate_in(Some(&p), &[]),
         Err(BinaryError::NotExecutable(p.clone()))
     );
+    // A non-executable file on the search path is skipped, not reported.
     assert_eq!(
         locate_in(None, &[d.path().to_path_buf()]),
-        Err(BinaryError::NotExecutable(p))
+        Err(BinaryError::NotFound)
     );
 }
 
@@ -136,4 +137,28 @@ fn hanging_binary_times_out() {
         Err(BinaryError::VersionUnreadable)
     );
     assert!(t.elapsed() < std::time::Duration::from_secs(9));
+}
+
+#[test]
+fn search_skips_non_executable_empty_and_relative_entries() {
+    let a = tempfile::tempdir().unwrap();
+    let b = tempfile::tempdir().unwrap();
+    let p = a.path().join("baresip");
+    std::fs::write(&p, "#!/bin/sh\n").unwrap();
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
+    banner(b.path(), "1.1.0");
+    let found = locate_in(None, &[a.path().to_path_buf(), b.path().to_path_buf()]).unwrap();
+    assert_eq!(found.path, b.path().join("baresip"));
+
+    // A `baresip` in the working directory must not be picked up through `""` or `.`.
+    let cwd = std::env::current_dir().unwrap();
+    let rel = cwd.join("baresip");
+    assert!(!rel.exists());
+    assert_eq!(
+        locate_in(
+            None,
+            &[PathBuf::new(), PathBuf::from("."), PathBuf::from("rel/bin")]
+        ),
+        Err(BinaryError::NotFound)
+    );
 }

@@ -18,6 +18,3 @@ phone-core = { path = "../phone-core" }
 serde_json.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
-
-[dev-dependencies]
-phone-core = { path = "../phone-core" }

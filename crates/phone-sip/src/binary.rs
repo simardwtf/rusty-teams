@@ -55,8 +55,10 @@ pub fn locate_in(
         }
         None => search_dirs
             .iter()
+            // An empty or relative entry would resolve against the working directory.
+            .filter(|d| d.is_absolute())
             .flat_map(|d| candidates(d))
-            .find(|c| c.is_file())
+            .find(|c| is_executable_file(c))
             .ok_or(BinaryError::NotFound)?,
     };
     if !is_executable_file(&path) {

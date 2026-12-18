@@ -165,6 +165,7 @@ impl PrivateProfile {
     /// Creates (or refreshes) the profile in `root`.
     pub fn create(root: &Path, cfg: &ProfileConfig) -> io::Result<Self> {
         make_private_dir(root)?;
+        sweep_temp_files(root);
         let ca_path = match &cfg.ca_file {
             Some(p) => p.clone(),
             None => {
@@ -294,4 +295,18 @@ fn write_private(path: &Path, content: &[u8]) -> io::Result<()> {
     tmp.as_file().sync_all()?;
     tmp.persist(path).map_err(|e| e.error)?;
     Ok(())
+}
+
+/// Removes `.tmp*` leftovers of an interrupted atomic write (they may hold a password).
+fn sweep_temp_files(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for e in entries.flatten() {
+        if e.file_name().to_string_lossy().starts_with(".tmp")
+            && e.file_type().is_ok_and(|t| t.is_file())
+        {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
 }
