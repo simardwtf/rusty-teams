@@ -85,12 +85,33 @@ fn notice(session: &mut OmpSession, level: &str, text: String) {
 
 /// Where Export writes: the user's downloads folder, never the project.
 fn export_path(session_id: &str) -> PathBuf {
+    export_path_in(&crate::downloads::downloads_directory(), session_id)
+}
+
+/// The first free `omp-session-<id12>.html`, then `-1`, `-2`, ... A file or
+/// directory that is already there, including a dangling link, is left as it is.
+fn export_path_in(dir: &std::path::Path, session_id: &str) -> PathBuf {
     let short: String = session_id
         .chars()
         .filter(char::is_ascii_alphanumeric)
         .take(12)
         .collect();
-    crate::downloads::downloads_directory().join(format!("omp-session-{short}.html"))
+    let named = |n: u32| {
+        let suffix = if n == 0 {
+            String::new()
+        } else {
+            format!("-{n}")
+        };
+        dir.join(format!("omp-session-{short}{suffix}.html"))
+    };
+    for n in 0..1000 {
+        match named(n).symlink_metadata() {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return named(n),
+            Err(_) => return named(0),
+            Ok(_) => {}
+        }
+    }
+    named(0)
 }
 
 impl OmpWorkspace {
@@ -777,4 +798,26 @@ fn picker_row(
                 })
             })
         })
+}
+
+#[cfg(test)]
+mod export_tests {
+    use super::export_path_in;
+
+    #[test]
+    fn export_skips_existing_files_without_changing_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = "01234567-89abcdef";
+        let base = dir.path().join("omp-session-0123456789ab.html");
+        assert_eq!(export_path_in(dir.path(), id), base);
+        std::fs::write(&base, "previous export").unwrap();
+        let first = dir.path().join("omp-session-0123456789ab-1.html");
+        assert_eq!(export_path_in(dir.path(), id), first);
+        std::fs::create_dir(&first).unwrap();
+        assert_eq!(
+            export_path_in(dir.path(), id),
+            dir.path().join("omp-session-0123456789ab-2.html")
+        );
+        assert_eq!(std::fs::read_to_string(base).unwrap(), "previous export");
+    }
 }
