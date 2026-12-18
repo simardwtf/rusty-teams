@@ -38,8 +38,7 @@ impl MessageStatus {
 pub enum Upsert {
     /// A new row was stored.
     Inserted,
-    /// Nothing new: the provider id was known, or the message confirmed an unconfirmed
-    /// local send (`sending`/`unknown` row with the same text), which now carries its id.
+    /// Nothing new: the provider id was already stored.
     Duplicate,
 }
 
@@ -182,14 +181,10 @@ impl PhoneStore {
         )? == 1)
     }
 
-    /// `sending` → `sent` with the provider id. A row already confirmed by polling
-    /// with the same id is left as is. False when nothing changed.
+    /// `sending` → `sent` with the provider id. Returns false, changing nothing, when the
+    /// row is not `sending` or the provider id is already used by another row.
     pub fn mark_sent(&self, id: MessageId, provider_id: &str) -> Result<bool> {
-        Ok(self.conn().execute(
-            "UPDATE phone_messages SET status = 'sent', provider_id = ?2, reject_reason = NULL
-             WHERE id = ?1 AND status IN ('sending', 'unknown')",
-            params![id.0, provider_id],
-        )? == 1)
+        self.set_provider_id(id, provider_id, "sending")
     }
 
     pub fn mark_rejected(&self, id: MessageId, reason: &str) -> Result<bool> {
@@ -207,11 +202,11 @@ impl PhoneStore {
         )? == 1)
     }
 
-    /// `rejected` or `unknown` → `queued` for a user-requested retry. The caller must have
+    /// `rejected` or `unknown` → `queued` for a user-requested retry (`sent_at` is kept). The caller must have
     /// the user's confirmation for `unknown` rows (the first send may have gone out).
     pub fn requeue(&self, id: MessageId) -> Result<bool> {
         Ok(self.conn().execute(
-            "UPDATE phone_messages SET status = 'queued', reject_reason = NULL, sent_at = NULL
+            "UPDATE phone_messages SET status = 'queued', reject_reason = NULL
              WHERE id = ?1 AND status IN ('rejected', 'unknown')",
             [id.0],
         )? == 1)
@@ -241,10 +236,14 @@ impl PhoneStore {
         )
     }
 
-    /// Confirms an `unknown` row as sent with the provider's id. If a row with that
-    /// provider id already exists (polling stored it first) the unconfirmed duplicate is
-    /// removed instead. False when the row was no longer `unknown`.
+    /// Confirms an `unknown` row as sent with the provider's id. Returns false, changing
+    /// nothing, when the row is no longer `unknown` or the provider id is already used by
+    /// another row.
     pub fn reconcile(&self, id: MessageId, provider_id: &str) -> Result<bool> {
+        self.set_provider_id(id, provider_id, "unknown")
+    }
+
+    fn set_provider_id(&self, id: MessageId, provider_id: &str, from: &str) -> Result<bool> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
         let taken: bool = tx.query_row(
@@ -253,15 +252,12 @@ impl PhoneStore {
             |r| r.get(0),
         )?;
         let changed = if taken {
-            tx.execute(
-                "DELETE FROM phone_messages WHERE id = ?1 AND status = 'unknown'",
-                [id.0],
-            )?
+            0
         } else {
             tx.execute(
-                "UPDATE phone_messages SET status = 'sent', provider_id = ?2
-                 WHERE id = ?1 AND status = 'unknown'",
-                params![id.0, provider_id],
+                "UPDATE phone_messages SET status = 'sent', provider_id = ?2, reject_reason = NULL
+                 WHERE id = ?1 AND status = ?3",
+                params![id.0, provider_id, from],
             )?
         };
         tx.commit()?;
@@ -294,10 +290,10 @@ impl PhoneStore {
         self.upsert_provider_for(account.as_deref().unwrap_or(DEFAULT_ACCOUNT), sms)
     }
 
-    /// Dedups by provider id. Incoming messages are inserted as `received` and bump the
-    /// conversation's unread count. Outgoing ones confirm the oldest local `sending` or
-    /// `unknown` row with the same text (no resend, no second row); with no such row
-    /// (sent from the provider portal) they are inserted as `sent`.
+    /// Dedups by provider id only. Incoming messages are inserted as `received` and bump the
+    /// conversation's unread count; outgoing ones as `sent`. Local `unknown` rows are never
+    /// touched here: the sync service reconciles them (`unknown_candidates` + `reconcile`)
+    /// before upserting a poll batch.
     pub fn upsert_provider_for(&self, account: &str, sms: &ProviderSms) -> Result<Upsert> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
@@ -327,38 +323,18 @@ impl PhoneStore {
                 Upsert::Inserted
             }
             Direction::Outgoing => {
-                let local: Option<i64> = tx
-                    .query_row(
-                        "SELECT id FROM phone_messages
-                         WHERE conversation_id = ?1 AND direction = 'outgoing'
-                           AND provider_id IS NULL AND status IN ('sending', 'unknown')
-                           AND body = ?2
-                         ORDER BY created_at, id LIMIT 1",
-                        params![conv.0, sms.body],
-                        |r| r.get(0),
-                    )
-                    .optional()?;
-                if let Some(local) = local {
-                    tx.execute(
-                        "UPDATE phone_messages SET status = 'sent', provider_id = ?2
-                         WHERE id = ?1",
-                        params![local, sms.provider_id],
-                    )?;
-                    Upsert::Duplicate
-                } else {
-                    tx.execute(
-                        "INSERT INTO phone_messages
-                            (conversation_id, direction, body, provider_id, status, sent_at, created_at)
-                         VALUES (?1, 'outgoing', ?2, ?3, 'sent', ?4, ?4)",
-                        params![conv.0, sms.body, sms.provider_id, at],
-                    )?;
-                    tx.execute(
-                        "UPDATE phone_conversations SET last_message_at = MAX(last_message_at, ?2)
-                         WHERE id = ?1",
-                        params![conv.0, at],
-                    )?;
-                    Upsert::Inserted
-                }
+                tx.execute(
+                    "INSERT INTO phone_messages
+                        (conversation_id, direction, body, provider_id, status, sent_at, created_at)
+                     VALUES (?1, 'outgoing', ?2, ?3, 'sent', ?4, ?4)",
+                    params![conv.0, sms.body, sms.provider_id, at],
+                )?;
+                tx.execute(
+                    "UPDATE phone_conversations SET last_message_at = MAX(last_message_at, ?2)
+                     WHERE id = ?1",
+                    params![conv.0, at],
+                )?;
+                Upsert::Inserted
             }
         };
         tx.commit()?;

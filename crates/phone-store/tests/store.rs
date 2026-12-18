@@ -262,22 +262,43 @@ fn portal_sent_message_is_inserted_as_sent() {
 }
 
 #[test]
-fn polled_copy_of_unconfirmed_send_confirms_it_without_second_row() {
+fn outgoing_provider_sms_never_touches_an_unknown_row() {
     let store = PhoneStore::open_in_memory().unwrap();
     let c = conv(&store);
-    let id = store.insert_outgoing(c, "same text").unwrap();
-    assert!(store.claim_for_send(id).unwrap());
-    assert!(store.mark_unknown(id).unwrap());
-    let m = sms("p7", Direction::Outgoing, "same text", 0);
-    assert_eq!(store.upsert_provider(&m).unwrap(), Upsert::Duplicate);
-    let rows = store.list_messages(c).unwrap();
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].status, MessageStatus::Sent);
-    assert_eq!(rows[0].provider_id.as_deref(), Some("p7"));
+    let id = store.insert_outgoing(c, "ok").unwrap();
+    store.claim_for_send(id).unwrap();
+    store.mark_unknown(id).unwrap();
+    let m = sms("p7", Direction::Outgoing, "ok", 0);
+    assert_eq!(store.upsert_provider(&m).unwrap(), Upsert::Inserted);
+    assert_eq!(
+        store.message(id).unwrap().unwrap().status,
+        MessageStatus::Unknown
+    );
+    assert_eq!(store.message(id).unwrap().unwrap().provider_id, None);
+    assert_eq!(store.list_messages(c).unwrap().len(), 2);
 }
 
 #[test]
-fn reconcile_confirms_unknown_and_drops_double_when_id_already_stored() {
+fn unknown_candidates_carry_fields_for_windowed_matching() {
+    let store = PhoneStore::open_in_memory().unwrap();
+    let c = conv(&store);
+    let id = store.insert_outgoing(c, "ok").unwrap();
+    store.claim_for_send(id).unwrap();
+    store.mark_unknown(id).unwrap();
+    let row = &store.unknown_candidates().unwrap()[0];
+    assert_eq!((row.id, row.conversation_id), (id, c));
+    assert_eq!(
+        (&row.own, &row.peer, row.body.as_str()),
+        (&own(), &peer(), "ok")
+    );
+    assert_eq!(
+        row.created_at,
+        store.message(id).unwrap().unwrap().created_at
+    );
+}
+
+#[test]
+fn reconcile_and_mark_sent_refuse_a_taken_provider_id() {
     let store = PhoneStore::open_in_memory().unwrap();
     let c = conv(&store);
     let a = store.insert_outgoing(c, "a").unwrap();
@@ -285,19 +306,23 @@ fn reconcile_confirms_unknown_and_drops_double_when_id_already_stored() {
     store.mark_unknown(a).unwrap();
     assert!(store.reconcile(a, "pa").unwrap());
     assert!(!store.reconcile(a, "pa").unwrap());
-    assert_eq!(
-        store.message(a).unwrap().unwrap().status,
-        MessageStatus::Sent
-    );
 
     let b = store.insert_outgoing(c, "b").unwrap();
     store.claim_for_send(b).unwrap();
     store.mark_unknown(b).unwrap();
-    store
-        .upsert_provider(&sms("pb", Direction::Outgoing, "other", 1))
-        .unwrap();
-    assert!(store.reconcile(b, "pb").unwrap());
-    assert!(store.message(b).unwrap().is_none());
+    assert!(!store.reconcile(b, "pa").unwrap());
+    assert_eq!(
+        store.message(b).unwrap().unwrap().status,
+        MessageStatus::Unknown
+    );
+
+    let d = store.insert_outgoing(c, "d").unwrap();
+    store.claim_for_send(d).unwrap();
+    assert!(!store.mark_sent(d, "pa").unwrap());
+    assert_eq!(
+        store.message(d).unwrap().unwrap().status,
+        MessageStatus::Sending
+    );
 }
 
 #[test]
@@ -315,6 +340,7 @@ fn sent_since_counts_sending_sent_unknown_only() {
     store.mark_sent(ids[0], "p0").unwrap();
     store.mark_unknown(ids[1]).unwrap();
     store.mark_rejected(ids[2], "invalid_dst").unwrap();
+    let claimed = store.message(ids[2]).unwrap().unwrap().sent_at;
     // ids[3] sending, ids[0] sent, ids[1] unknown; rejected and queued excluded
     assert_eq!(store.sent_since(since).unwrap(), 3);
     assert_eq!(
@@ -324,6 +350,7 @@ fn sent_since_counts_sending_sent_unknown_only() {
     let r = store.message(ids[2]).unwrap().unwrap();
     assert_eq!(r.reject_reason.as_deref(), Some("invalid_dst"));
     assert!(store.requeue(ids[2]).unwrap());
+    assert_eq!(store.message(ids[2]).unwrap().unwrap().sent_at, claimed);
     assert_eq!(
         store.message(ids[2]).unwrap().unwrap().status,
         MessageStatus::Queued
