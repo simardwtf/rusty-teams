@@ -2909,3 +2909,5 @@ phone:
       certificate_help: The server certificate changed or is not trusted. Calls stay off until the server presents a valid certificate.
       check: Check again
       start_failed: The phone engine could not be started
+  notify:
+    new_sms: New SMS

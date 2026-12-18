@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use chrono::{TimeDelta, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use phone_core::{
     AccessReport, CountryCode, FetchQuery, OutgoingSms, PhoneNumber, ProviderError, ProviderFuture,
     ProviderNumber, Secret, SendOutcome, SipRegistration, SmsPeer, SmsProvider, SmsRules,
@@ -17,6 +17,7 @@ use state::phone::{
     credentials::{CredError, load_api_password_async, store_api_password_async},
     demo,
     model::{Banner, PhoneModel},
+    notify::{PREVIEW_TEXT, preview_on},
     send::SendError,
     setup::{BaresipStatus, RegState, sms_ready},
     sip_service::{
@@ -116,6 +117,31 @@ fn live_calls(snapshot: &CallsSnapshot) -> Vec<LiveCall> {
         .collect()
 }
 
+/// New incoming SMS kept for the toasts; the GPUI side shows those it has not seen.
+const ARRIVALS_KEPT: usize = 16;
+
+/// A new incoming SMS, for its toast.
+#[derive(Clone)]
+pub(super) struct Arrival {
+    /// Increases with every arrival.
+    pub seq: u64,
+    pub conv: ConversationId,
+    /// The SMS text, only while the preview setting is on.
+    pub text: Option<String>,
+    /// The conversation was on screen in a focused window.
+    pub on_screen: bool,
+}
+
+impl std::fmt::Debug for Arrival {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Arrival")
+            .field("seq", &self.seq)
+            .field("conv", &self.conv)
+            .field("on_screen", &self.on_screen)
+            .finish_non_exhaustive()
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct Snapshot {
     pub model: Arc<PhoneModel>,
@@ -132,6 +158,7 @@ pub(super) struct Snapshot {
     pub current: Option<CallId>,
     pub notice: Option<CallNotice>,
     pub sip: SipView,
+    pub arrivals: Arc<[Arrival]>,
 }
 
 impl Snapshot {
@@ -151,6 +178,7 @@ impl Snapshot {
             current: None,
             notice: None,
             sip: SipView::initial(),
+            arrivals: Arc::default(),
         }
     }
 
@@ -250,6 +278,10 @@ struct Worker {
     /// The call engine start in flight; its outcome is picked up by the run loop.
     starting: Option<tokio::task::JoinHandle<CallsStart>>,
     view: Snapshot,
+    /// Only SMS from this time on get a toast: none for the backfill or for messages that came
+    /// while the app was closed.
+    started: DateTime<Utc>,
+    arrival_seq: u64,
 }
 
 /// The app-wide call service. Commands run on their own tasks: a slow engine answer never
@@ -569,6 +601,8 @@ impl Worker {
             starter,
             starting: None,
             view,
+            started: Utc::now(),
+            arrival_seq: 0,
         };
         if !worker.view.email.is_empty()
             && let Err(error) = worker.start().await
@@ -649,6 +683,48 @@ impl Worker {
             }
         }
         self.ended = ended;
+    }
+
+    /// Records the newest incoming SMS of each conversation in `convs` for its toast.
+    async fn note_received(&mut self, convs: Vec<ConversationId>) -> ResultUi<()> {
+        if convs.is_empty() {
+            return Ok(());
+        }
+        let store = self.store.clone();
+        let since = self.started;
+        let newest = blocking(move || {
+            let preview = preview_on(store.get_setting(PREVIEW_TEXT)?.as_deref());
+            let mut found = Vec::new();
+            for conv in convs {
+                let latest = store
+                    .list_messages(conv)?
+                    .into_iter()
+                    .filter(|m| m.status == MessageStatus::Received)
+                    .max_by_key(|m| (m.sent_at.unwrap_or(m.created_at), m.id.0));
+                if let Some(m) = latest.filter(|m| m.sent_at.unwrap_or(m.created_at) >= since) {
+                    found.push((conv, preview.then_some(m.body)));
+                }
+            }
+            Ok(found)
+        })
+        .await?;
+        if newest.is_empty() {
+            return Ok(());
+        }
+        let mut arrivals = self.view.arrivals.to_vec();
+        for (conv, text) in newest {
+            self.arrival_seq += 1;
+            arrivals.push(Arrival {
+                seq: self.arrival_seq,
+                conv,
+                text,
+                on_screen: self.focused && self.viewing && self.view.selected == Some(conv),
+            });
+        }
+        let excess = arrivals.len().saturating_sub(ARRIVALS_KEPT);
+        arrivals.drain(..excess);
+        self.view.arrivals = arrivals.into();
+        Ok(())
     }
 
     /// Call commands never touch the SMS model.
@@ -941,9 +1017,17 @@ async fn run_with(
                     if let Err(error) = worker.reload().await { worker.view.error = Some(error); }
                     continue;
                 }
-                Some(_) = service.events.recv() => {
-                    while service.events.try_recv().is_ok() {}
+                Some(first) = service.events.recv() => {
+                    let mut received = Vec::new();
+                    let mut next = Some(first);
+                    while let Some(event) = next {
+                        if let SyncEvent::Received { conv, .. } = event {
+                            received.push(conv);
+                        }
+                        next = service.events.try_recv().ok();
+                    }
                     if let Err(error) = worker.reload().await { worker.view.error = Some(error); }
+                    if let Err(error) = worker.note_received(received).await { worker.view.error = Some(error); }
                     continue;
                 }
                 Some(snapshot) = calls_changed(&mut worker.calls) => {

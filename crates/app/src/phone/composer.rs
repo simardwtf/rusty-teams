@@ -315,7 +315,7 @@ mod tests {
         let (commands, mut sent) = tokio::sync::mpsc::unbounded_channel();
         let view = demo_snapshot();
         let conversation = view.selected.expect("a demo conversation");
-        let hub = cx.new(|_| PhoneHub { view, commands });
+        let hub = cx.new(|_| PhoneHub::new(view, commands));
         let (composer, window_cx) =
             cx.add_window_view(|window, cx| Composer::new(hub.clone(), conversation, window, cx));
         window_cx.update(|window, cx| {

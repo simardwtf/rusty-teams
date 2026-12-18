@@ -104,3 +104,24 @@ impl PhonePanel {
         )
     }
 }
+
+/// Answer or Decline on a ring toast, for the call that toast was shown for. Goes the same way
+/// as the row's buttons.
+#[cfg(target_os = "linux")]
+pub(super) fn reply_from_toast(hub: &super::PhoneHub, reply: state::phone::notify::RingReply) {
+    use state::phone::notify::RingReply;
+
+    use super::worker::{CallCommand, Command};
+
+    let (call, action) = match reply {
+        RingReply::Answer(call) => (call, CallAction::Accept),
+        RingReply::Decline(call) => (call, CallAction::Decline),
+    };
+    let (done, answer) = tokio::sync::oneshot::channel();
+    hub.request(Command::Calls(CallCommand::Act(call, action, done)));
+    app_base::runtime::handle().spawn(async move {
+        if let Ok(Err(key)) = answer.await {
+            log::warn!("phone: {action:?} from the desktop toast failed: {key}");
+        }
+    });
+}

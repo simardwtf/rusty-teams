@@ -446,10 +446,7 @@ mod tests {
     ) {
         cx.update(gpui_kit::init);
         let (commands, sent) = mpsc::unbounded_channel();
-        let hub = cx.new(|_| PhoneHub {
-            view: demo_snapshot(),
-            commands,
-        });
+        let hub = cx.new(|_| PhoneHub::new(demo_snapshot(), commands));
         let (pad, window_cx) =
             cx.add_window_view(|window, cx| DialPad::new(hub.clone(), mode, window, cx));
         (hub, pad, window_cx, sent)

@@ -8,6 +8,12 @@ mod new_message_dialog;
 mod panel;
 mod setup_card;
 mod thread_view;
+#[cfg(target_os = "linux")]
+#[cfg_attr(
+    test,
+    allow(dead_code, reason = "layout tests never open the desktop connection")
+)]
+mod toasts;
 #[cfg_attr(
     test,
     allow(
@@ -29,9 +35,20 @@ impl Global for PhoneGlobal {}
 pub(crate) struct PhoneHub {
     view: Snapshot,
     commands: mpsc::UnboundedSender<Command>,
+    #[cfg(target_os = "linux")]
+    toasts: toasts::Toasts,
 }
 
 impl PhoneHub {
+    fn new(view: Snapshot, commands: mpsc::UnboundedSender<Command>) -> Self {
+        Self {
+            view,
+            commands,
+            #[cfg(target_os = "linux")]
+            toasts: Default::default(),
+        }
+    }
+
     pub(crate) fn unread(&self) -> usize {
         self.view.model.total_unread() as usize
     }
@@ -43,6 +60,14 @@ impl PhoneHub {
 
 pub(crate) fn hub(cx: &App) -> Entity<PhoneHub> {
     cx.global::<PhoneGlobal>().0.clone()
+}
+
+/// A phone call is up or ringing, for "mute notifications during calls".
+pub(crate) fn call_active(cx: &App) -> bool {
+    cx.try_global::<PhoneGlobal>().is_some_and(|global| {
+        let live = &global.0.read(cx).view.live;
+        state::phone::notify::phone_in_call(live.iter().map(|call| &call.row))
+    })
 }
 
 #[cfg(not(test))]
@@ -76,6 +101,8 @@ pub(crate) fn install(demo: bool, cx: &mut App) -> Entity<PhoneHub> {
                 if this
                     .update(cx, |hub, cx| {
                         hub.view = next;
+                        #[cfg(target_os = "linux")]
+                        hub.toasts.on_view(&hub.view, cx);
                         cx.notify();
                     })
                     .is_err()
@@ -85,12 +112,13 @@ pub(crate) fn install(demo: bool, cx: &mut App) -> Entity<PhoneHub> {
             }
         })
         .detach();
-        PhoneHub {
-            view: initial,
-            commands,
-        }
+        PhoneHub::new(initial, commands)
     });
     cx.set_global(PhoneGlobal(entity.clone()));
+    #[cfg(all(target_os = "linux", not(test)))]
+    if !demo {
+        toasts::listen(&entity, cx);
+    }
     entity
 }
 
