@@ -197,3 +197,26 @@ async fn hanging_version_times_out() {
         "{took:?}"
     );
 }
+
+#[tokio::test]
+async fn unusable_cli_is_dropped_not_an_error() {
+    let bin = tempfile::tempdir().unwrap();
+    script(bin.path(), "mailcraft", "echo 'mailcraft 0.18.0 (x)'");
+    script(bin.path(), "mailcraft-cli", "echo 'mailcraft-cli 0.17.0'");
+    let install = detect_on(None, bin.path()).await.unwrap();
+    assert_eq!(install.cli, None);
+
+    script(bin.path(), "mailcraft-cli", "echo nonsense");
+    assert_eq!(detect_on(None, bin.path()).await.unwrap().cli, None);
+}
+
+#[tokio::test]
+async fn hanging_cli_is_dropped_within_the_timeout() {
+    let bin = tempfile::tempdir().unwrap();
+    script(bin.path(), "mailcraft", "echo 'mailcraft 0.18.0 (x)'");
+    script(bin.path(), "mailcraft-cli", "/bin/sleep 30");
+    let started = Instant::now();
+    let install = detect_on(None, bin.path()).await.unwrap();
+    assert_eq!(install.cli, None);
+    assert!(started.elapsed() < Duration::from_secs(6));
+}

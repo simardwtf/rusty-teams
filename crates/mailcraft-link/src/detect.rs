@@ -76,12 +76,30 @@ async fn native(path: PathBuf) -> Result<Install, DetectError> {
         return Err(DetectError::NotExecutable(path));
     }
     let version = check(read_version(path.as_os_str(), &["--version".into()]).await?)?;
-    let cli = sibling_cli(&path).or_else(|| agents::resolve_program("mailcraft-cli"));
+    let cli = match sibling_cli(&path).or_else(|| agents::resolve_program("mailcraft-cli")) {
+        Some(cli) => usable_cli(cli).await,
+        None => None,
+    };
     Ok(Install {
         launch: Launch::Native(path),
         cli,
         version,
     })
+}
+
+/// A CLI that is missing, too old or does not answer is simply not used.
+async fn usable_cli(cli: PathBuf) -> Option<PathBuf> {
+    let checked = match read_version(cli.as_os_str(), &["--version".into()]).await {
+        Ok(version) => check(version),
+        Err(error) => Err(error),
+    };
+    match checked {
+        Ok(_) => Some(cli),
+        Err(error) => {
+            log::debug!("ignoring {}: {error}", cli.display());
+            None
+        }
+    }
 }
 
 async fn flatpak() -> Result<Install, DetectError> {
