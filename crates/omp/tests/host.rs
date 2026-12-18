@@ -1364,4 +1364,119 @@ mod host {
             .unwrap();
         pinned.shutdown(false).await;
     }
+
+    /// The pids a child of the fake appended to `name` in its folder.
+    #[cfg(target_os = "linux")]
+    fn pids(fake: &Fake, name: &str) -> Vec<u32> {
+        std::fs::read_to_string(fake.dir().join(name))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| l.trim().parse().ok())
+            .collect()
+    }
+
+    /// Whether `pid` runs (a zombie waits only to be collected).
+    #[cfg(target_os = "linux")]
+    fn alive(pid: u32) -> bool {
+        std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+            stat.rsplit_once(')')
+                .and_then(|(_, rest)| rest.trim_start().chars().next())
+                != Some('Z')
+        })
+    }
+
+    #[cfg(target_os = "linux")]
+    fn grandchild(fake: &Fake, name: &str) -> Value {
+        let file = fake.dir().join(name).display().to_string();
+        json!({"spawn_grandchild": {"seconds": 300, "own_session": true, "pid_file": file}})
+    }
+
+    /// What a child started in a session of its own (as omp runs each
+    /// command of its bash tool) ends when the host evicts the child, and
+    /// when it shuts down.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn evicted_and_closed_children_leave_none_of_their_processes() {
+        let fake = Fake::new();
+        fake.script_n(0, steps(vec![grandchild(&fake, "pids.0")]));
+        fake.script_n(1, steps(vec![grandchild(&fake, "pids.1")]));
+        let host = fake.host(HostLimits {
+            max_live: 1,
+            ..defaults()
+        });
+        within(host.start_session(fake.cwd(), None)).await.unwrap();
+        until(|| pids(&fake, "pids.0").len() == 1).await;
+        let first = pids(&fake, "pids.0")[0];
+        // One slot: the second session evicts the first.
+        within(host.start_session(fake.cwd(), None)).await.unwrap();
+        until(|| pids(&fake, "pids.1").len() == 1).await;
+        let second = pids(&fake, "pids.1")[0];
+        let evicted_left = {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while alive(first) && std::time::Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            alive(first)
+        };
+        host.shutdown(false).await;
+        let closed_left = {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while alive(second) && std::time::Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            alive(second)
+        };
+        for pid in [first, second] {
+            let _ = std::process::Command::new("kill")
+                .args(["-KILL", &pid.to_string()])
+                .status();
+        }
+        assert!(!evicted_left, "the evicted child's process still runs");
+        assert!(!closed_left, "the closed child's process still runs");
+    }
+
+    /// The longest quit: a turn that never acknowledges `abort`, in a child
+    /// that ignores the end of its input. `shutdown(true)` waits both out and
+    /// still stops the profile's daemon, within [`omp::SHUTDOWN_LIMIT`]
+    /// (what the app's quit waits for it).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_longest_shutdown_still_stops_the_daemon_within_its_limit() {
+        let fake = Fake::new();
+        fake.script(steps(vec![agent_start(), json!({"sleep_ms": 60000})]));
+        let host = fake.host(defaults());
+        let id = within(host.start_session(fake.cwd(), None))
+            .await
+            .unwrap()
+            .session_id;
+        until(|| find(&host, &id).is_some_and(|s| s.busy)).await;
+        let profile = ProfileDir::new(fake.root.path());
+        let mut daemon = std::process::Command::new(env!("CARGO_BIN_EXE_fake_omp"))
+            .arg("__omp_worker_daemon")
+            .env_clear()
+            .envs(profile.child_env(std::iter::empty()))
+            .stdin(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+
+        let started = std::time::Instant::now();
+        let done = tokio::time::timeout(omp::SHUTDOWN_LIMIT, host.shutdown(true)).await;
+        let elapsed = started.elapsed();
+        let stopped = daemon.try_wait().unwrap().is_some();
+        if !stopped {
+            daemon.kill().unwrap();
+            daemon.wait().unwrap();
+        }
+        assert!(
+            done.is_ok(),
+            "shutdown took longer than {:?}",
+            omp::SHUTDOWN_LIMIT
+        );
+        assert!(
+            elapsed >= Duration::from_secs(9),
+            "the child did not need its whole abort and close time ({elapsed:?})"
+        );
+        assert_eq!(host.daemon_stop_error(), None);
+        assert!(stopped, "the daemon still runs");
+    }
 }

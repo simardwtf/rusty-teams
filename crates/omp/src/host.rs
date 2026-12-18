@@ -57,7 +57,7 @@
 //! read one state of the registration but started with the other pin.
 
 use crate::client::{
-    Backlog, MAX_BACKLOG_BYTES, RpcClient, RpcError, SpawnConfig, StreamingBehavior,
+    Backlog, EXIT_DRAIN, MAX_BACKLOG_BYTES, RpcClient, RpcError, SpawnConfig, StreamingBehavior,
 };
 use crate::event::{Event, ExitInfo};
 use crate::{OmpBinary, ProfileDir};
@@ -85,6 +85,14 @@ const DAEMON_STOP_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Longest `shutdown(true)` waits for a child to acknowledge `abort`.
 const ABORT_TIMEOUT: Duration = Duration::from_secs(5);
+/// Longest [`OmpHost::shutdown`] takes for children that are up: a running
+/// turn's abort, the close grace, the exit of a child that had to be killed,
+/// then the daemon (children run their steps side by side). The app's quit
+/// waits this long, so the daemon is stopped too.
+pub const SHUTDOWN_LIMIT: Duration = ABORT_TIMEOUT
+    .saturating_add(CLOSE_GRACE)
+    .saturating_add(EXIT_DRAIN)
+    .saturating_add(DAEMON_STOP_TIMEOUT);
 const APPROVAL_KEY: &str = "tools.approvalMode";
 const UNSAFE_APPROVAL_MODE: &str = "yolo";
 /// Per-tool approval rules; `allow` outranks every approval mode.

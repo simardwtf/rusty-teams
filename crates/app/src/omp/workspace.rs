@@ -40,8 +40,10 @@ const EVENT_BATCH: usize = 256;
 /// Time a closed session's child gets to exit before it is killed.
 pub(super) const CLOSE_GRACE: Duration = Duration::from_secs(5);
 const ABORT_WAIT: Duration = Duration::from_secs(5);
-/// Longest the app's quit waits for `shutdown(true)`: abort, close, daemon.
-const QUIT_WAIT: Duration = Duration::from_secs(8);
+/// Longest the app's quit waits for omp: the model-list probes (killed at
+/// once) and `shutdown(true)`, whose abort, close and daemon stop take at
+/// most [`::omp::SHUTDOWN_LIMIT`].
+const QUIT_WAIT: Duration = ::omp::SHUTDOWN_LIMIT.saturating_add(Duration::from_secs(1));
 /// What the app-quit hook waits for omp when the quit skipped the closing
 /// phase (a restart that quits directly): gpui gives quit hooks 200 ms.
 const QUIT_FALLBACK_WAIT: Duration = Duration::from_millis(150);

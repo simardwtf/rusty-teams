@@ -222,8 +222,13 @@ mod client {
         let started = &records[0];
         assert_eq!(
             started["env"],
-            json!(["FAKE_OMP_CAPTURE", "FAKE_OMP_SCRIPT"]),
-            "the child gets exactly the configured environment"
+            json!([
+                "FAKE_OMP_CAPTURE",
+                "FAKE_OMP_SCRIPT",
+                "RUSTY_TEAMS_OMP_TREE"
+            ]),
+            "the child gets the configured environment and the mark of its processes, \
+             nothing of this process's"
         );
         assert_eq!(
             started["argv"].as_array().unwrap()[1..],
@@ -1074,5 +1079,147 @@ mod client {
         };
         assert_eq!(info.status, None, "killed by a signal");
         assert_child_gone(&fake).await;
+    }
+
+    /// The processes a child started, read back from `pids`.
+    #[cfg(target_os = "linux")]
+    fn pids_in(path: &Path) -> Vec<u32> {
+        std::fs::read_to_string(path)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| l.trim().parse().ok())
+            .collect()
+    }
+
+    /// Whether `pid` runs (a zombie waits only to be collected).
+    #[cfg(target_os = "linux")]
+    fn alive(pid: u32) -> bool {
+        std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+            stat.rsplit_once(')')
+                .and_then(|(_, rest)| rest.trim_start().chars().next())
+                != Some('Z')
+        })
+    }
+
+    /// Waits for every process in `pids` to be gone; fails naming those left.
+    #[cfg(target_os = "linux")]
+    async fn assert_all_gone(pids: &[u32]) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while pids.iter().any(|pid| alive(*pid)) && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let left: Vec<u32> = pids.iter().copied().filter(|pid| alive(*pid)).collect();
+        for pid in &left {
+            let _ = std::process::Command::new("kill")
+                .args(["-KILL", &pid.to_string()])
+                .status();
+        }
+        assert!(left.is_empty(), "still running: {left:?}");
+    }
+
+    /// A child that starts two processes, `sleep` in a session of its own (as
+    /// omp 19.8.2 runs each command of its bash tool) and `sleep` in its own
+    /// process group, then runs `then`. The pids go to `pids`.
+    #[cfg(target_os = "linux")]
+    fn with_grandchildren(pids: &Path, then: Vec<Value>) -> Fake {
+        let file = pids.display().to_string();
+        let mut steps = handshake();
+        steps.extend([
+            json!({"spawn_grandchild": {"seconds": 300, "own_session": true, "pid_file": file}}),
+            json!({"spawn_grandchild": {"seconds": 300, "own_session": false, "pid_file": file}}),
+        ]);
+        steps.extend(then);
+        Fake::new(steps)
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn started(pids: &Path, count: usize) -> Vec<u32> {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let found = pids_in(pids);
+            if found.len() == count {
+                return found;
+            }
+            assert!(Instant::now() < deadline, "the child started {found:?}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_closed_child_leaves_none_of_its_processes() {
+        let dir = tempfile::tempdir().unwrap();
+        let pids = dir.path().join("pids");
+        // The fake exits by itself once its stdin closes.
+        let fake = with_grandchildren(&pids, Vec::new());
+        let (client, _rx) = spawn(&fake).await;
+        let grandchildren = started(&pids, 2).await;
+        let info = within(client.close(Duration::from_secs(5))).await;
+        assert_eq!(info.status, Some(0), "it closed, it was not killed");
+        assert_all_gone(&grandchildren).await;
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_child_killed_after_its_grace_leaves_none_of_its_processes() {
+        let dir = tempfile::tempdir().unwrap();
+        let pids = dir.path().join("pids");
+        // Ignores the end of its stdin.
+        let fake = with_grandchildren(&pids, vec![json!({"sleep_ms": 30000})]);
+        let (client, _rx) = spawn(&fake).await;
+        let grandchildren = started(&pids, 2).await;
+        let info = within(client.close(Duration::from_millis(200))).await;
+        assert_eq!(info.status, None, "killed by a signal");
+        assert_all_gone(&grandchildren).await;
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_crashed_child_leaves_none_of_its_processes() {
+        let dir = tempfile::tempdir().unwrap();
+        let pids = dir.path().join("pids");
+        let fake = with_grandchildren(&pids, vec![json!({"exit": 3})]);
+        let (_client, mut rx) = spawn(&fake).await;
+        let info = loop {
+            if let Event::Exited(info) = next(&mut rx).await {
+                break info;
+            }
+        };
+        assert_eq!(info.status, Some(3));
+        assert_all_gone(&pids_in(&pids)).await;
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_dropped_client_leaves_none_of_its_processes() {
+        let dir = tempfile::tempdir().unwrap();
+        let pids = dir.path().join("pids");
+        let fake = with_grandchildren(&pids, vec![json!({"sleep_ms": 30000})]);
+        let (client, mut rx) = spawn(&fake).await;
+        let grandchildren = started(&pids, 2).await;
+        drop(client);
+        while !matches!(next(&mut rx).await, Event::Exited(_)) {}
+        assert_all_gone(&grandchildren).await;
+    }
+
+    /// omp's daemon serves every child of the profile: the child that started
+    /// it goes without it (the host stops it when it shuts down).
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_daemon_a_child_started_outlives_the_child() {
+        let dir = tempfile::tempdir().unwrap();
+        let pids = dir.path().join("pids");
+        let mut steps = handshake();
+        steps.push(json!({"spawn_daemon": {"pid_file": pids.display().to_string()}}));
+        let fake = Fake::new(steps);
+        let (client, _rx) = spawn(&fake).await;
+        let daemon = started(&pids, 1).await[0];
+        within(client.close(Duration::from_secs(5))).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let survived = alive(daemon);
+        let _ = std::process::Command::new("kill")
+            .args(["-KILL", &daemon.to_string()])
+            .status();
+        assert!(survived, "the daemon went with the child");
     }
 }

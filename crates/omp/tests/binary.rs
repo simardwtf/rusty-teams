@@ -1,5 +1,4 @@
-use omp::{BinaryError, ProfileDir, Version, locate, locate_with_env};
-use std::ffi::OsString;
+use omp::{BinaryError, ProfileDir, Version, locate};
 use std::path::Path;
 
 #[cfg(unix)]
@@ -60,6 +59,8 @@ async fn parses_omp_slash_version() {
 #[cfg(unix)]
 #[tokio::test]
 async fn the_version_check_runs_in_the_childs_environment() {
+    use omp::locate_with_env;
+    use std::ffi::OsString;
     use std::os::unix::fs::PermissionsExt;
     let tmp = tempfile::tempdir().unwrap();
     let seen = tmp.path().join("env.txt");

@@ -425,6 +425,104 @@ async fn approval_blocks_bash_until_answered() {
     assert!(!run_bash_prompt(&bin, false).await, "deny ran the command");
 }
 
+/// Starts a session whose scripted `bash` call runs `command`, approves it,
+/// and waits until a `sleep 300` of the sandbox runs. The client and its
+/// events, and the stub (keep it alive).
+async fn run_sleep(
+    sb: &Sandbox,
+    bin: &Path,
+    command: &str,
+) -> (RpcClient, Receiver<Event>, StubProvider) {
+    let stub = StubProvider::start(command);
+    sb.write_stub_models(&stub.base_url());
+    let (client, mut events) = RpcClient::spawn(sb.config(bin, &["--model", "stub/stub-model"]))
+        .await
+        .unwrap();
+    client.prompt("start the sleep", None).await.unwrap();
+    let req = approval_request(&mut events).await;
+    let approve = req
+        .options
+        .iter()
+        .find(|o| o.to_lowercase().starts_with("approve"))
+        .unwrap_or_else(|| panic!("no Approve in {:?}", req.options))
+        .clone();
+    client
+        .answer_ui(&req.id, UiAnswer::Value(approve))
+        .await
+        .unwrap();
+    let agent = sb.profile.agent_dir();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while processes_for(&agent, Some("300")).is_empty() {
+        assert!(Instant::now() < deadline, "the sleep never started");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    (client, events, stub)
+}
+
+/// Waits up to 5 s for the sandbox's `sleep 300` to be gone; kills what is
+/// left (so a failure leaves nothing running) and returns it.
+async fn sleeps_left(sb: &Sandbox) -> Vec<u32> {
+    let agent = sb.profile.agent_dir();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let running = || -> Vec<u32> {
+        processes_for(&agent, Some("300"))
+            .into_iter()
+            .filter(|pid| {
+                std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+                    stat.rsplit_once(')')
+                        .and_then(|(_, rest)| rest.trim_start().chars().next())
+                        != Some('Z')
+                })
+            })
+            .collect()
+    };
+    while !running().is_empty() && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let left = running();
+    for pid in &left {
+        let _ = Command::new("kill")
+            .args(["-KILL", &pid.to_string()])
+            .status();
+    }
+    left
+}
+
+/// omp 19.8.2 runs each command of its bash tool in a session of its own:
+/// a command it put in the background outlives omp's own exit, and one in
+/// the foreground outlives omp when omp is killed. Neither outlives the
+/// child here.
+#[tokio::test]
+async fn a_closed_session_leaves_no_command_running() {
+    let bin = require_omp!();
+    let sb = Sandbox::new(&bin);
+    let (client, mut events, _stub) = run_sleep(&sb, &bin, "/usr/bin/sleep 300 &").await;
+    wait_prompt_done(&mut events).await;
+    client.close(Duration::from_secs(5)).await;
+    let left = sleeps_left(&sb).await;
+    assert!(
+        left.is_empty(),
+        "the background command still runs: {left:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_killed_session_leaves_no_command_running() {
+    let bin = require_omp!();
+    let sb = Sandbox::new(&bin);
+    let (client, mut events, _stub) = run_sleep(&sb, &bin, "/usr/bin/sleep 300").await;
+    drop(client);
+    while !matches!(
+        next_event(&mut events, Duration::from_secs(20)).await,
+        Event::Exited(_)
+    ) {}
+    let left = sleeps_left(&sb).await;
+    assert!(
+        left.is_empty(),
+        "the running command outlived omp: {left:?}"
+    );
+}
+
 /// Strace lines whose first quoted path is `home` or below it, minus lines
 /// naming exactly one of the `allowed` paths.
 fn real_home_accesses<'a>(trace: &'a [String], home: &str, allowed: &[&str]) -> Vec<&'a str> {

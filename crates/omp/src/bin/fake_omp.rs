@@ -21,6 +21,15 @@
 //! - `{"sleep_ms": <n>}` sleeps.
 //! - `{"spawn_sleeper_s": <n>}` starts `sleep <n>`, which inherits (and so
 //!   holds open) the fake's stdio after the fake has exited.
+//! - `{"spawn_grandchild": {"seconds": <n>, "own_session": <bool>,
+//!   "pid_file": "<path>"}}` starts `sleep <n>` with its stdio closed, in a
+//!   session of its own when `own_session` is true (as omp runs each command
+//!   of its bash tool), and appends its pid to `pid_file`. It inherits the
+//!   fake's environment.
+//! - `{"spawn_daemon": {"pid_file": "<path>"}}` starts this binary as
+//!   `__omp_worker_daemon` in a session of its own, with the fake's
+//!   environment (as omp starts its daemon), and appends its pid to
+//!   `pid_file`.
 //! - `{"exit": <code>}` exits at once.
 //!
 //! Waits for stdin give up after 10 s. After the last step the fake reads
@@ -532,10 +541,58 @@ fn run(
         {
             fail(&format!("cannot start sleep: {e}"));
         }
+    } else if let Some(spec) = step.get("spawn_grandchild") {
+        let seconds = spec["seconds"].as_u64().unwrap_or(300);
+        let mut command = std::process::Command::new("sleep");
+        command.arg(seconds.to_string());
+        let own_session = spec["own_session"].as_bool() == Some(true);
+        spawn_recorded(&mut command, own_session, &spec["pid_file"]);
+    } else if let Some(spec) = step.get("spawn_daemon") {
+        let me = std::env::current_exe()
+            .unwrap_or_else(|e| fail(&format!("cannot find this binary: {e}")));
+        let mut command = std::process::Command::new(me);
+        command.arg("__omp_worker_daemon");
+        spawn_recorded(&mut command, true, &spec["pid_file"]);
     } else if let Some(code) = step.get("exit").and_then(Value::as_i64) {
         std::process::exit(i32::try_from(code).unwrap_or(1));
     } else {
         fail(&format!("unknown step {step}"));
+    }
+}
+
+/// Starts `command` with its stdio closed (in a new session when
+/// `own_session`) and appends its pid to the file `pid_file` names.
+fn spawn_recorded(command: &mut std::process::Command, own_session: bool, pid_file: &Value) {
+    use std::process::Stdio;
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(not(unix))]
+    let _ = own_session;
+    #[cfg(unix)]
+    if own_session {
+        use std::os::unix::process::CommandExt;
+        // SAFETY: setsid is async-signal-safe and touches no memory.
+        unsafe {
+            command.pre_exec(|| {
+                libc::setsid();
+                Ok(())
+            });
+        }
+    }
+    // Not waited for: it is meant to outlive the fake.
+    let pid = command
+        .spawn()
+        .map(|child| child.id())
+        .unwrap_or_else(|e| fail(&format!("cannot start a grandchild: {e}")));
+    if let Some(path) = pid_file.as_str() {
+        let mut file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .unwrap_or_else(|e| fail(&format!("cannot open {path}: {e}")));
+        let _ = writeln!(file, "{pid}");
     }
 }
 

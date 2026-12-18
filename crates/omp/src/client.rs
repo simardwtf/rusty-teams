@@ -13,9 +13,13 @@
 //! - the stderr task keeps the last [`STDERR_TAIL_LINES`] lines;
 //! - the supervisor owns the [`Child`], kills it on request (client dropped,
 //!   `close` grace over, stdout framing lost) and publishes its exit status.
+//!   The child leads a process group of its own (Unix), and once it is gone,
+//!   however it ended, the supervisor ends what it left running (module
+//!   `tree`).
 
 use crate::event::{Event, ExitInfo, NoModelCause, PromptStatus, UiAnswer};
 use crate::frame::{FrameDecoder, FrameError, MAX_FRAME_BYTES};
+use crate::tree::Tree;
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
@@ -57,14 +61,18 @@ const EXIT_WAIT: Duration = Duration::from_secs(5);
 const STDOUT_DRAIN: Duration = Duration::from_secs(1);
 /// The same for stderr.
 const STDERR_DRAIN: Duration = Duration::from_secs(1);
+/// Longest the exit of a killed child takes to be reported: its output
+/// drained.
+pub(crate) const EXIT_DRAIN: Duration = STDOUT_DRAIN.saturating_add(STDERR_DRAIN);
 const PAGE_LIMIT: u64 = 100;
 const STALE_CURSOR_RESTARTS: usize = 3;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// How to start one omp child. `env` is the child's whole environment (see
-/// [`crate::ProfileDir::child_env`]); nothing else is inherited. Take the
-/// remaining fields from [`Default`] (`..Default::default()`).
+/// [`crate::ProfileDir::child_env`]) but for the variable that marks its
+/// processes (module `tree`); nothing else is inherited. Take the remaining
+/// fields from [`Default`] (`..Default::default()`).
 #[derive(Debug, Clone)]
 pub struct SpawnConfig {
     pub binary: PathBuf,
@@ -268,26 +276,32 @@ impl RpcClient {
     /// this returns, arrive on the receiver; [`Event::Exited`] is always the
     /// last one.
     pub async fn spawn(cfg: SpawnConfig) -> Result<(RpcClient, mpsc::Receiver<Event>), RpcError> {
+        let mut tree = Tree::new();
+        let (mark, value) = tree.env();
         let mut command = Command::new(&cfg.binary);
         command
             .args(&cfg.args)
             .env_clear()
             .envs(cfg.env.iter().map(|(k, v)| (k, v)))
+            .env(mark, value)
             .current_dir(&cfg.cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
+        #[cfg(unix)]
+        command.process_group(0);
         #[cfg(windows)]
         command.creation_flags(CREATE_NO_WINDOW);
         let mut child = command.spawn().map_err(RpcError::Spawn)?;
+        tree.lead(child.id());
         let stdin = child.stdin.take().expect("stdin is piped");
         let stdout = child.stdout.take().expect("stdout is piped");
         let stderr = child.stderr.take().expect("stderr is piped");
 
         let (proc_tx, proc_rx) = watch::channel(Proc::Running);
         let shared = Arc::new(Shared::new(proc_rx));
-        tokio::spawn(supervise(child, Arc::clone(&shared), proc_tx));
+        tokio::spawn(supervise(child, Arc::clone(&shared), proc_tx, tree));
         let stderr_task = tokio::spawn(read_stderr(stderr, Arc::clone(&shared)));
         let (events, events_rx) = mpsc::channel(EVENT_CAPACITY);
         let (ready_tx, ready_rx) = oneshot::channel();
@@ -513,16 +527,55 @@ fn is_json(bytes: &[u8]) -> bool {
     serde_json::from_slice::<serde::de::IgnoredAny>(bytes).is_ok()
 }
 
-async fn supervise(mut child: Child, shared: Arc<Shared>, proc: watch::Sender<Proc>) {
+async fn supervise(mut child: Child, shared: Arc<Shared>, proc: watch::Sender<Proc>, tree: Tree) {
+    // Ends the tree however this task ends, a runtime that drops it included.
+    let tree = TreeGuard(Some(Arc::new(tree)));
     let status = tokio::select! {
         status = child.wait() => status,
         () = shared.kill.notified() => {
+            tree.kill_group();
             // Fails only when the child is gone already, which wait() reports.
             let _ = child.start_kill();
             child.wait().await
         }
     };
+    // The child is gone: what it started goes too, before anyone hears of
+    // the exit.
+    tree.end().await;
     proc.send_replace(Proc::Exited(status.ok().and_then(|s| s.code())));
+}
+
+/// A child's [`Tree`], ended when the guard goes unless [`TreeGuard::end`]
+/// ended it.
+struct TreeGuard(Option<Arc<Tree>>);
+
+impl TreeGuard {
+    fn kill_group(&self) {
+        if let Some(tree) = &self.0 {
+            tree.kill_group();
+        }
+    }
+
+    /// Ends the tree off the async threads (it reads `/proc`).
+    async fn end(mut self) {
+        let Some(tree) = self.0.as_ref().map(Arc::clone) else {
+            return;
+        };
+        if tokio::task::spawn_blocking(move || tree.end())
+            .await
+            .is_ok()
+        {
+            self.0 = None;
+        }
+    }
+}
+
+impl Drop for TreeGuard {
+    fn drop(&mut self) {
+        if let Some(tree) = self.0.take() {
+            tree.end();
+        }
+    }
 }
 
 async fn write_stdin(

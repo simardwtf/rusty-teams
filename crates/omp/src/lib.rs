@@ -11,6 +11,7 @@ pub mod host;
 pub mod login;
 pub mod models;
 pub mod profile;
+mod tree;
 
 pub use binary::{BinaryError, MIN_OMP_VERSION, OmpBinary, Version, locate, locate_with_env};
 pub use bridge::{
@@ -23,7 +24,8 @@ pub use daemon::{DaemonError, stop_daemon};
 pub use event::{Event, ExitInfo, NoModelCause, PromptStatus, UiAnswer, UiRequest};
 pub use history::{SessionSummary, scan_sessions};
 pub use host::{
-    EndReason, HostError, HostEvent, HostLimits, LiveSession, ModelRef, OmpHost, SessionHandle,
+    EndReason, HostError, HostEvent, HostLimits, LiveSession, ModelRef, OmpHost, SHUTDOWN_LIMIT,
+    SessionHandle,
 };
 pub use login::{
     LoginError, LoginOptions, LogoutAccount, ProviderInfo, SecretString, SignInPage,

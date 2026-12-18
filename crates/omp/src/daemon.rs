@@ -13,6 +13,10 @@ use crate::{OmpBinary, ProfileDir};
 #[cfg(unix)]
 use std::time::Duration;
 
+/// The daemon's first argument.
+#[cfg(unix)]
+pub(crate) const DAEMON_ARG: &str = "__omp_worker_daemon";
+
 /// How long [`stop_daemon`] waits for the daemon to exit after SIGTERM.
 #[cfg(unix)]
 const STOP_GRACE: Duration = Duration::from_secs(5);
@@ -55,6 +59,7 @@ pub async fn stop_daemon(binary: &OmpBinary, profile: &ProfileDir) -> Result<(),
 
 #[cfg(unix)]
 mod unix {
+    use super::DAEMON_ARG;
     use crate::OMP_CONFIG_DIRNAME;
     use std::path::Path;
 
@@ -80,7 +85,7 @@ mod unix {
                     return None;
                 }
                 let cmdline = std::fs::read(dir.join("cmdline")).ok()?;
-                if cmdline.split(|b| *b == 0).nth(1) != Some(b"__omp_worker_daemon") {
+                if cmdline.split(|b| *b == 0).nth(1) != Some(DAEMON_ARG.as_bytes()) {
                     return None;
                 }
                 let environ = std::fs::read(dir.join("environ")).ok()?;
