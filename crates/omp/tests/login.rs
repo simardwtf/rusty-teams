@@ -1,7 +1,12 @@
 //! Provider login against the scripted fake omp (`src/bin/fake_omp.rs`) and,
 //! when `OMP_BIN` names a real omp, against that binary in a throwaway HOME.
-//! Run with `cargo test -p omp --features fake-omp --test login`.
+//! Run with `cargo test -p omp --features fake-omp --test login`. The real
+//! tests need nothing else on the machine: their profile's model is the stub
+//! provider, or none at all where a test says so.
 #![cfg(all(feature = "fake-omp", unix))]
+
+#[path = "support/stub_provider.rs"]
+mod stub_provider;
 
 use omp::login::{self, LoginError, LoginOptions, SecretString};
 use omp::{OmpBinary, ProfileDir, Version};
@@ -854,6 +859,9 @@ mod real {
         dir: tempfile::TempDir,
         profile: ProfileDir,
         binary: OmpBinary,
+        /// The profile's model: omp's RPC mode starts with it, and whatever
+        /// omp sends a model is on record here.
+        stub: stub_provider::StubProvider,
     }
 
     impl Drop for Sandbox {
@@ -896,6 +904,8 @@ mod real {
                 .unwrap();
             let profile = ProfileDir::new(dir.path().join("profile"));
             profile.ensure().unwrap();
+            let stub = stub_provider::StubProvider::start("true");
+            std::fs::write(profile.agent_dir().join("models.yml"), stub.models_yml()).unwrap();
             Self {
                 dir,
                 profile,
@@ -903,6 +913,7 @@ mod real {
                     path: bin.to_path_buf(),
                     version: version(),
                 },
+                stub,
             }
         }
 
@@ -910,13 +921,14 @@ mod real {
             let p = self.dir.path();
             let mut path = p.join("bin").into_os_string();
             path.push(":/usr/bin:/bin");
-            let env: [(&str, OsString); 6] = [
+            let env: [(&str, OsString); 7] = [
                 ("PATH", path),
                 ("HOME", p.join("home").into()),
                 ("XDG_CONFIG_HOME", p.join("xdg/config").into()),
                 ("XDG_DATA_HOME", p.join("xdg/data").into()),
                 ("XDG_CACHE_HOME", p.join("xdg/cache").into()),
                 ("XDG_STATE_HOME", p.join("xdg/state").into()),
+                ("STUB_API_KEY", "stub-key".into()),
             ];
             LoginOptions {
                 timeout,
@@ -924,10 +936,21 @@ mod real {
             }
         }
 
-        /// Switches the local engines omp looks for off, so the profile has
-        /// no model on any machine, whatever listens on its loopback ports.
+        /// The prompts omp sent the profile's model.
+        fn prompts(&self) -> Vec<String> {
+            self.stub
+                .requests()
+                .into_iter()
+                .filter(|request| request.contains("chat/completions"))
+                .collect()
+        }
+
+        /// Takes the stub model away and switches the local engines omp
+        /// looks for off, so the profile has no model on any machine,
+        /// whatever listens on its loopback ports.
         fn without_model(&self) {
             use std::io::Write;
+            std::fs::remove_file(self.profile.agent_dir().join("models.yml")).unwrap();
             let config = self.profile.agent_dir().join("config.yml");
             let mut file = std::fs::OpenOptions::new()
                 .append(true)
@@ -1033,6 +1056,12 @@ mod real {
         assert_eq!(
             *urls.lock().unwrap(),
             ["https://platform.deepseek.com/api_keys"]
+        );
+        // The child started for the sign-in never prompted the model.
+        assert!(
+            sb.prompts().is_empty(),
+            "omp prompted the model: {:?}",
+            sb.prompts()
         );
     }
 

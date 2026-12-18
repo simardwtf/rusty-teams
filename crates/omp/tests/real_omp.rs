@@ -2,6 +2,13 @@
 //! `OMP_BIN` names the binary; the isolation test also needs `OMP_ISOLATION=1`
 //! and `strace` on `PATH`. Run with
 //! `OMP_BIN=$(which omp) cargo test -p omp --features fake-omp --test real_omp`.
+//!
+//! omp starts no child on a profile without a model, and a new profile has
+//! one only where a local model server listens. So every sandbox declares
+//! the stub provider (`support/stub_provider.rs`) as its model: the tests
+//! pass with nothing else on the machine, also in a network namespace that
+//! has only its own loopback
+//! (`unshare -rn sh -c 'ip link set lo up; exec cargo test ...'`).
 
 #[path = "support/stub_provider.rs"]
 mod stub_provider;
@@ -36,6 +43,9 @@ struct Sandbox {
     dir: tempfile::TempDir,
     profile: ProfileDir,
     bin: PathBuf,
+    /// The profile's model until a test declares its own: a child starts
+    /// with it, and whatever omp sends a model is on record here.
+    stub: StubProvider,
 }
 
 impl Drop for Sandbox {
@@ -60,11 +70,23 @@ impl Sandbox {
         }
         let profile = ProfileDir::new(dir.path().join("profile"));
         profile.ensure().unwrap();
-        Self {
+        let sandbox = Self {
             dir,
             profile,
             bin: bin.to_path_buf(),
-        }
+            stub: StubProvider::start("true"),
+        };
+        sandbox.write_stub_models(&sandbox.stub.base_url());
+        sandbox
+    }
+
+    /// The prompts omp sent this sandbox's stub model.
+    fn prompts(&self) -> Vec<String> {
+        self.stub
+            .requests()
+            .into_iter()
+            .filter(|request| request.contains("chat/completions"))
+            .collect()
     }
 
     /// Stops this sandbox's omp daemon (on its own thread and runtime, so it
@@ -89,6 +111,32 @@ impl Sandbox {
         .join();
         if !matches!(result, Ok(Ok(()))) {
             eprintln!("could not stop the omp daemon: {result:?}");
+        }
+    }
+
+    /// Ends whatever still runs with this sandbox's profile and waits until
+    /// it is gone. An omp that outlives its test (strace was killed, its
+    /// tracee goes on until it has read the end of its input) would write
+    /// its log under the config root after that was cleaned up.
+    fn end_processes(&self) {
+        let agent = self.profile.agent_dir();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let pids = processes_for(&agent, None);
+            if pids.is_empty() {
+                return;
+            }
+            if Instant::now() >= deadline {
+                eprintln!("still running with the sandbox's profile: {pids:?}");
+                return;
+            }
+            for pid in pids {
+                let _ = Command::new("kill")
+                    .args(["-KILL", &pid.to_string()])
+                    .stderr(Stdio::null())
+                    .status();
+            }
+            std::thread::sleep(Duration::from_millis(50));
         }
     }
 
@@ -178,19 +226,28 @@ async fn real_ready_state_and_providers() {
         eprintln!("login_providers.tsv lacks {missing} providers of this omp");
     }
     client.close(Duration::from_secs(2)).await;
+    // A child that only answers questions never prompts the model.
+    assert!(
+        sb.prompts().is_empty(),
+        "omp prompted the model: {:?}",
+        sb.prompts()
+    );
 }
 
-/// Pids of `omp __omp_worker_daemon` processes whose environment names `agent_dir`.
-fn daemons_for(agent_dir: &Path) -> Vec<u32> {
+/// Pids of the processes whose environment names `agent_dir`; with `arg`,
+/// only those with that argument on their command line.
+fn processes_for(agent_dir: &Path, arg: Option<&str>) -> Vec<u32> {
     let want = format!("PI_CODING_AGENT_DIR={}", agent_dir.display());
     std::fs::read_dir("/proc")
         .unwrap()
         .flatten()
         .filter_map(|e| {
             let pid: u32 = e.file_name().to_str()?.parse().ok()?;
-            let cmd = std::fs::read(e.path().join("cmdline")).ok()?;
-            if !cmd.split(|b| *b == 0).any(|a| a == b"__omp_worker_daemon") {
-                return None;
+            if let Some(arg) = arg {
+                let cmd = std::fs::read(e.path().join("cmdline")).ok()?;
+                if !cmd.split(|b| *b == 0).any(|a| a == arg.as_bytes()) {
+                    return None;
+                }
             }
             let env = std::fs::read(e.path().join("environ")).ok()?;
             env.split(|b| *b == 0)
@@ -198,6 +255,11 @@ fn daemons_for(agent_dir: &Path) -> Vec<u32> {
                 .then_some(pid)
         })
         .collect()
+}
+
+/// Pids of `omp __omp_worker_daemon` processes whose environment names `agent_dir`.
+fn daemons_for(agent_dir: &Path) -> Vec<u32> {
+    processes_for(agent_dir, Some("__omp_worker_daemon"))
 }
 
 #[tokio::test]
@@ -616,6 +678,77 @@ fn isolation_root_checker_flags_writes_outside_natives() {
     );
 }
 
+/// What a test's omp leaves under a config root of the home it runs with.
+/// Cleaned up when the guard goes, on every way out of the test, a failed
+/// assertion included: the sandbox's daemon is stopped and whatever else
+/// still runs with its profile is ended first, because they write there,
+/// then the root is removed. A root that was there before the test is not
+/// the test's: nothing of it is deleted.
+struct OwnRoot<'a> {
+    path: PathBuf,
+    existed: bool,
+    sandbox: Option<&'a Sandbox>,
+}
+
+impl<'a> OwnRoot<'a> {
+    /// Call before anything can create `path`.
+    fn watch(path: PathBuf, sandbox: Option<&'a Sandbox>) -> Self {
+        // A dangling link counts as there.
+        let existed = path.symlink_metadata().is_ok();
+        Self {
+            path,
+            existed,
+            sandbox,
+        }
+    }
+}
+
+impl Drop for OwnRoot<'_> {
+    fn drop(&mut self) {
+        if let Some(sandbox) = self.sandbox {
+            sandbox.stop_daemon();
+            sandbox.end_processes();
+        }
+        if !self.existed {
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
+    }
+}
+
+#[test]
+fn a_root_the_test_made_goes_on_every_way_out_and_one_that_was_there_stays() {
+    let dir = tempfile::tempdir().unwrap();
+    // Made during the test, which then fails.
+    let made = dir.path().join("made");
+    let failed = std::panic::catch_unwind(|| {
+        let _root = OwnRoot::watch(made.clone(), None);
+        std::fs::create_dir_all(made.join("debug")).unwrap();
+        std::fs::write(made.join("debug/omp.log"), "log").unwrap();
+        panic!("the test's assertion failed");
+    });
+    assert!(failed.is_err());
+    assert!(!made.exists(), "left behind after a failed assertion");
+    // And when the test passes.
+    {
+        let _root = OwnRoot::watch(made.clone(), None);
+        std::fs::create_dir_all(made.join("logs")).unwrap();
+    }
+    assert!(!made.exists(), "left behind after a pass");
+
+    // There before the test: kept, with what the test added to it.
+    let old = dir.path().join("old");
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::write(old.join("token"), "the owner's").unwrap();
+    {
+        let _root = OwnRoot::watch(old.clone(), None);
+        std::fs::write(old.join("added"), "by the test").unwrap();
+    }
+    assert_eq!(
+        std::fs::read_to_string(old.join("token")).unwrap(),
+        "the owner's"
+    );
+}
+
 /// Production layout: the REAL HOME, with `PI_CODING_AGENT_DIR` and
 /// `PI_CONFIG_DIR` from `child_env`. Only `~/.omp/natives` may be written and
 /// nothing of the terminal omp's `run/`, `logs/`, `debug/`, `agent/` may be
@@ -629,8 +762,12 @@ fn production_env_leaves_the_terminal_omp_root_alone() {
     let real_home = std::env::var("HOME").expect("HOME");
     let bin = bin.canonicalize().unwrap();
     let sb = Sandbox::new(&bin);
-    let own_root = Path::new(&real_home).join(omp::OMP_CONFIG_DIRNAME);
-    let own_root_existed = own_root.exists();
+    // omp puts its daemon, logs and debug files there. Declared after the
+    // sandbox, so it goes first, whatever ends this test.
+    let _own_root = OwnRoot::watch(
+        Path::new(&real_home).join(omp::OMP_CONFIG_DIRNAME),
+        Some(&sb),
+    );
     let mut env: Vec<(OsString, OsString)> = sb
         .env()
         .into_iter()
@@ -651,11 +788,6 @@ fn production_env_leaves_the_terminal_omp_root_alone() {
         env.push(("XDG_RUNTIME_DIR".into(), v));
     }
     let (_, trace) = get_state_under_strace(&bin, env, &sb.work());
-    // omp leaves a detached `__omp_worker_daemon` for this config root behind.
-    sb.stop_daemon();
-    if !own_root_existed {
-        std::fs::remove_dir_all(&own_root).ok();
-    }
 
     let terminal_root = format!("{real_home}/.omp");
     let used = root_use(&trace, &terminal_root);

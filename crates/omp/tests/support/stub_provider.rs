@@ -77,6 +77,15 @@ impl StubProvider {
     pub fn bodies(&self) -> Vec<String> {
         self.bodies.lock().unwrap().clone()
     }
+
+    /// A `models.yml` that declares this server as provider `stub` with the
+    /// model `stub-model`; its key is read from `STUB_API_KEY`.
+    pub fn models_yml(&self) -> String {
+        format!(
+            "providers:\n  stub:\n    baseUrl: {}\n    apiKey: STUB_API_KEY\n    api: openai-completions\n    models:\n      - id: stub-model\n        name: Stub\n        reasoning: false\n        input: [text]\n        contextWindow: 32000\n        maxTokens: 4096\n",
+            self.base_url()
+        )
+    }
 }
 
 impl Drop for StubProvider {
