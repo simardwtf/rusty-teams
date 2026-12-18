@@ -151,7 +151,69 @@ read -rs P; printf %s "$P" | curl -sS --fail-with-body --get https://voip.ms/api
 | Step 4 | allowlist entry type in use, whether the owner's DDNS hostname is accepted, re-resolve delay if the address changes ("not observed" otherwise) |
 | optional, only with a second explicit yes | `getSMS` (read-only, `from`/`to` today, `timezone=0` vs `-5`) to settle the date and time-zone rule; **no `sendSMS`** unless the owner decides to send himself to his own number |
 
+```sh
+# P4: getMMS for one day (read-only; GET). Replace the date with a day that had an MMS.
+read -rs P; printf %s "$P" | curl -sS --fail-with-body --get https://voip.ms/api/v1/rest.php \
+  --data-urlencode api_username=<email> --data-urlencode api_password@- \
+  --data-urlencode method=getMMS --data-urlencode from=2026-12-17 --data-urlencode to=2026-12-17 \
+  --data-urlencode timezone=0 --data-urlencode limit=20; unset P
+
+# P5: getMediaMMS for one id from P4 (output may be large: redirect to a file, do not paste it back).
+read -rs P; printf %s "$P" | curl -sS --fail-with-body --get https://voip.ms/api/v1/rest.php \
+  --data-urlencode api_username=<email> --data-urlencode api_password@- \
+  --data-urlencode method=getMediaMMS --data-urlencode id=<mms id> > /tmp/p5.json; unset P
+
+# P6: getCDR for one day, UTC, every disposition.
+read -rs P; printf %s "$P" | curl -sS --fail-with-body --get https://voip.ms/api/v1/rest.php \
+  --data-urlencode api_username=<email> --data-urlencode api_password@- \
+  --data-urlencode method=getCDR --data-urlencode date_from=2026-12-17 --data-urlencode date_to=2026-12-17 \
+  --data-urlencode timezone=0 --data-urlencode answered=1 --data-urlencode noanswer=1 \
+  --data-urlencode busy=1 --data-urlencode failed=1; unset P
+```
+
+| Probe | Must confirm |
+|---|---|
+| P4 | `getMMS` row fields, media indicator, empty-day status (Task 19 Step 2) |
+| P5 | media encoding (base64 vs URL), size, MIME, lifetime on a second call (Task 19 Step 2) |
+| P6 | CDR fields, direction, `date` format in UTC, `duration`/`seconds`, `no_cdr` body (Task 19 Step 3) |
+
 **Stop condition (brief):** if the account cannot list DIDs with an SMS status, cannot use `sendSMS`/`getSMS` through REST, or the allowlist rejects the DDNS hostname, stop and report before Task 4. Nothing in the documentation contradicts these three; none is confirmed either. The one documentation finding that bears on them: if the probe shows POST is unusable, the HTTP client must use GET, which puts the API password in the URL, so log redaction in `phone-voipms` is mandatory (not a stop).
+
+### MMS and call-detail records (Task 19)
+
+Spike only (controller ruling S44): Steps 2 and 3 are **not implemented**; no code changed. The official docs were unreachable and no `docs/specs/phone-spike-transcripts/voipms-apidocs*.html` exists, so everything below is S1 (`internal/catalog/methods.json`, fetched from `raw.githubusercontent.com/maxdubrinsky/voipms/main/`) and S2 (`voipms` 0.2.6 wheel, `entities/callsget.py`, `didsget.py`). Both carry **parameters and one-line summaries only; neither documents any response field**. Every response-side fact is therefore **unconfirmed** until the owner probe.
+
+| Method | Parameters (S1/S2, official-derived) | Summary |
+|---|---|---|
+| `getMMS` | `mms` (one id), `from`, `to` (`yyyy-mm-dd`, default today), `type` (1 received / 0 sent), `did`, `contact`, `limit` (default 50), `timezone` (-12..13), `all_messages` (1 = SMS and MMS, "sms ID must be 0") | "Retrieves a list of MMS messages by: date range, mms type, DID number, and contact." |
+| `getMediaMMS` | `id` (one MMS id), `media_as_array` (1 = array, 0 = JSON object, default 0) | "Retrieves media files from the message." |
+| `getCDR` | `date_from`, `date_to`, `timezone` (all required), `answered`, `noanswer`, `busy`, `failed` (1/0), `calltype`, `callbilling`, `account` | "Retrieves the Call Detail Records of all your calls." |
+
+Findings, per question in the brief:
+
+| Question | Finding | Confidence |
+|---|---|---|
+| Media as URLs or base64? | **Not documented.** Two-step shape: `getMMS` lists messages, `getMediaMMS` is a separate call per MMS id returning "media files" (object or array via `media_as_array`). `sendMMS` takes base64 media in the query (S1 README line 131), which hints the media field is base64 too, but that is inference. S3 recollection (unverified): `getMediaMMS` returns base64 content, not a URL. | **doc only** |
+| Media lifetime | **Not stated anywhere reachable.** Design assumption: media are fetched once, on click, and stored locally; never rely on being able to refetch. | **doc only** |
+| `getMMS` row fields | Not documented. By analogy with `getSMS` (S3 recollection): `id`, `date`, `type`, `did`, `contact`, `message`, plus a media indicator. | **doc only** |
+| CDR row direction | **Not documented.** Parameters offer no direction filter (`calltype`, `callbilling`, `account` are lookup ids from `getCallTypes`, `getCallBilling`, `getCallAccounts`, not inbound/outbound). S3 recollection: rows carry `callerid`, `destination`, `description`, `account`, `disposition`, `duration`, `seconds`, `rate`, `total`, `uniqueid`; direction is then inferred from `callerid`/`destination` against the owner's DID, or from `calltype`. | **doc only; infer, confirm by probe** |
+| CDR start time and zone | **Not documented.** `timezone` is a required numeric offset and "adjusts time of calls". S3: `date` as `yyyy-mm-dd hh:mm:ss`, no zone marker, in the requested zone. The rail must pass `timezone=0` and treat the value as UTC. Only `date_from`/`date_to` dates filter, so one day is the smallest window. | **doc only** |
+| CDR duration | Not documented; S3: `duration` as `hh:mm:ss` and `seconds` as integer. | **doc only** |
+| Match to baresip history | Plan rule (peer + start within 60 s) is **plausible but unproven**. Risks: (a) CDR time has second precision and is the provider's leg start (ring start), baresip's is its own clock; (b) VoIP.ms CDR only holds calls that reached the platform, so purely local or failed-to-register attempts never appear; (c) peer must be normalised to E.164 on both sides (`callerid` may be a 10-digit national number with name text); (d) unanswered inbound calls may or may not be present (`noanswer=1` needed). | inference |
+
+Decision for the plan steps, pending the probe:
+
+- **Step 2 (MMS receive):** feasible in shape (list plus per-id media call) but **not buildable yet**: the media encoding, size and lifetime, the media indicator in `getMMS` rows, and the empty-result status are unknown. Nothing changes until P4 and P5 are read.
+- **Step 3 (CDR reconcile):** same: direction, time zone, duration and peer formatting must be seen on real rows (P6). If direction cannot be derived reliably from `callerid`/`destination`/`calltype`, record "not supported" and change nothing.
+
+What the owner probe must confirm before any code (added to the pending list above as P4 to P6):
+
+1. P4 `getMMS`, one day: that `status` is `success`, the row field names, whether a media list or only a count/flag is present, whether rows appear with `all_messages=0`; or the status for no MMS (probably `no_mms`; **unknown**).
+2. P5 `getMediaMMS` for one id found in P4: whether the payload is base64 or a URL (and if a URL, whether it needs credentials and an expiry), size, MIME field, behaviour of `media_as_array`, and whether a second call later returns the same content (lifetime). Needs an MMS the owner already has; do not ask anyone to send one.
+3. P6 `getCDR`, one day, `timezone=0`, `answered=1&noanswer=1&busy=1&failed=1`: the row field names, whether direction exists or can be inferred, the `date` format and whether it matches the known local time of a real call (compare with the baresip history line for the same call), `duration` vs `seconds`, and the `no_cdr` body for an empty day.
+4. A byte-level fixture for each (redacted by the owner: numbers replaced by `+1438555xxxx`, no media content) so the client tests use real shapes.
+
+Stop condition: if P4 shows no media in `getMMS`/`getMediaMMS`, record "MMS receive not supported" and Step 2 stays unbuilt; if P6 shows no usable direction or time, record "CDR reconcile not supported" and Step 3 stays unbuilt.
 
 <!-- end of VoIP.ms section -->
 
