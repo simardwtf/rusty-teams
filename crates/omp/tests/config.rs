@@ -540,15 +540,30 @@ async fn a_hung_omp_times_out() {
     }
 }
 
-fn pgrep_daemons() -> usize {
-    let out = std::process::Command::new("pgrep")
-        .args(["-fc", "__omp_worker_daemon"])
-        .output()
-        .unwrap();
-    String::from_utf8_lossy(&out.stdout)
-        .trim()
-        .parse()
-        .unwrap_or(0)
+/// Daemons of this profile only, matched the way `daemon.rs` matches them.
+fn daemons_of(agent_dir: &std::path::Path) -> usize {
+    let want = format!("PI_CODING_AGENT_DIR={}", agent_dir.display());
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .filter(|entry| {
+            let Ok(cmd) = std::fs::read(entry.path().join("cmdline")) else {
+                return false;
+            };
+            if !cmd
+                .split(|b| *b == 0)
+                .any(|arg| arg == b"__omp_worker_daemon")
+            {
+                return false;
+            }
+            let Ok(env) = std::fs::read(entry.path().join("environ")) else {
+                return false;
+            };
+            env.split(|b| *b == 0).any(|var| var == want.as_bytes())
+        })
+        .count()
 }
 
 /// Real omp, throwaway HOME and profile. Skipped without `OMP_BIN`.
@@ -558,7 +573,6 @@ async fn real_omp_round_trip() {
         eprintln!("skipped: OMP_BIN is not set");
         return;
     };
-    let daemons_before = pgrep_daemons();
     let dir = tempfile::tempdir().unwrap();
     for sub in ["home", "xdg/config", "xdg/data", "xdg/cache", "xdg/state"] {
         std::fs::create_dir_all(dir.path().join(sub)).unwrap();
@@ -657,7 +671,11 @@ async fn real_omp_round_trip() {
 
     // The daemon cleanup every real-omp test owes; config never starts one.
     omp::stop_daemon(&binary, &profile).await.unwrap();
-    assert_eq!(pgrep_daemons(), daemons_before, "omp daemon count changed");
+    assert_eq!(
+        daemons_of(&profile.agent_dir()),
+        0,
+        "this profile's omp daemon is still running"
+    );
 }
 
 #[tokio::test]
