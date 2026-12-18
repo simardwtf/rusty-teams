@@ -50,6 +50,15 @@ impl PhoneHub {
         }
     }
 
+    /// A hub with an account email, for settings tests. No worker is running.
+    #[cfg(test)]
+    pub(crate) fn test_hub(email: &str, cx: &mut App) -> Entity<Self> {
+        let (commands, _) = mpsc::unbounded_channel();
+        let mut view = worker::Snapshot::initial();
+        view.email = email.to_owned();
+        cx.new(|_| Self::new(view, commands))
+    }
+
     pub(crate) fn unread(&self) -> usize {
         self.view.model.total_unread() as usize
     }

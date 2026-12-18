@@ -224,6 +224,15 @@ impl PhoneView {
         .detach();
     }
 
+    /// A SIP secret is typed masked and never revealed into a selectable field.
+    fn conceal_sip_secret(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sip_password.update(cx, |field, cx| {
+            if !field.value().is_empty() && !field.presentation().is_masked() {
+                field.set_masked(true, window, cx);
+            }
+        });
+    }
+
     /// New passwords go to the keyring; the fields are emptied as soon as they are read.
     fn replace_credentials(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.hub.read(cx).email().is_empty() {
@@ -335,9 +344,7 @@ impl PhoneView {
             .child(stacked_field(
                 tr("phone.settings.sip_password"),
                 "",
-                Input::new(&self.sip_password)
-                    .content_type(InputContentType::Password)
-                    .mask_toggle(),
+                Input::new(&self.sip_password).content_type(InputContentType::Password),
             ))
             .child(control_row(
                 tr("phone.settings.replace_credentials"),
@@ -558,6 +565,7 @@ fn ringtone_label(ringtone: Ringtone) -> String {
 
 impl Render for PhoneView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.conceal_sip_secret(window, cx);
         if let Some(host) = self.picked.take() {
             self.sip_server
                 .update(cx, |input, cx| input.set_value(host, window, cx));
@@ -588,5 +596,45 @@ impl Render for PhoneView {
             .child(self.messages_section(&settings, cx))
             .child(self.calls_section(&settings, cx))
             .child(self.contacts_section(&contacts))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::TestAppContext;
+
+    use super::PhoneView;
+
+    #[gpui_kit::test]
+    fn a_saved_sip_secret_is_not_left_selectable(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let hub = cx.update(|cx| crate::phone::PhoneHub::test_hub("owner@example.com", cx));
+        let (view, window_cx) = cx.add_window_view(|window, cx| PhoneView::new(hub, window, cx));
+        let secret = "sip-secret-not-for-clipboard";
+        window_cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.sip_password.update(cx, |field, cx| {
+                    field.set_value(secret, window, cx);
+                    field.set_masked(false, window, cx);
+                    field.select_all(window, cx);
+                });
+            });
+            window.draw(cx).clear(cx);
+            view.update(cx, |this, cx| {
+                let field = this.sip_password.read(cx);
+                let holds_secret = field.value().contains(secret);
+                assert!(
+                    !holds_secret || (field.presentation().is_masked() && !field.is_copyable()),
+                    "SIP secret is in a selectable unmasked field"
+                );
+            });
+            view.update(cx, |this, cx| this.replace_credentials(window, cx));
+            view.update(cx, |this, cx| {
+                assert!(
+                    !this.sip_password.read(cx).value().contains(secret),
+                    "saving left the SIP secret in the field"
+                );
+            });
+        });
     }
 }
