@@ -301,12 +301,26 @@ struct State {
 struct Inner {
     binary: OmpBinary,
     profile: ProfileDir,
+    /// The environment every child and CLI call starts from, before
+    /// [`ProfileDir::child_env`] filters it. `None`: this process's own,
+    /// read at each start.
+    parent_env: Option<Vec<(OsString, OsString)>>,
     limits: HostLimits,
     /// See [`OmpHost::repin`].
     approval_pin: tokio::sync::RwLock<Option<String>>,
     state: Mutex<State>,
     /// Why the last shutdown could not stop the profile's omp daemon.
     daemon_stop_error: Mutex<Option<String>>,
+}
+
+impl Inner {
+    /// What a child or CLI call of this host starts with.
+    fn child_env(&self) -> Vec<(OsString, OsString)> {
+        match &self.parent_env {
+            Some(parent) => self.profile.child_env(parent.iter().cloned()),
+            None => self.profile.child_env(std::env::vars_os()),
+        }
+    }
 }
 
 fn lock(inner: &Inner) -> MutexGuard<'_, State> {
@@ -480,12 +494,24 @@ impl OmpHost {
             inner: Arc::new(Inner {
                 binary,
                 profile,
+                parent_env: None,
                 limits,
                 approval_pin: tokio::sync::RwLock::new(None),
                 state: Mutex::default(),
                 daemon_stop_error: Mutex::default(),
             }),
         }
+    }
+
+    /// Starts every child and CLI call from `parent_env` (as
+    /// [`ProfileDir::child_env`] filters it) instead of this process's
+    /// environment, in the manner of [`crate::ConfigStore::with_env`]: a
+    /// test gives it a throwaway HOME. Call it right after `new`.
+    pub fn with_env(mut self, parent_env: Vec<(OsString, OsString)>) -> Self {
+        Arc::get_mut(&mut self.inner)
+            .expect("the host is configured before it starts children")
+            .parent_env = Some(parent_env);
+        self
     }
 
     /// The approval mode children start with until [`OmpHost::repin`]
@@ -703,7 +729,7 @@ impl OmpHost {
         let cfg = SpawnConfig {
             binary: inner.binary.path.clone(),
             args,
-            env: inner.profile.child_env(std::env::vars_os()),
+            env: inner.child_env(),
             cwd: cwd.clone(),
             ..SpawnConfig::default()
         };
@@ -945,7 +971,7 @@ impl OmpHost {
         command
             .args(args)
             .env_clear()
-            .envs(inner.profile.child_env(std::env::vars_os()))
+            .envs(inner.child_env())
             .current_dir(cwd)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())

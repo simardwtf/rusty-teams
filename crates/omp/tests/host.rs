@@ -233,6 +233,58 @@ mod host {
         assert!(host.live().is_empty());
     }
 
+    /// The variable names of the first `omp config get` the fake served.
+    fn cli_env(fake: &Fake) -> Vec<String> {
+        fake.lines("calls.jsonl")[0]["env"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_host_over_an_explicit_environment_starts_every_child_and_cli_call_in_it() {
+        let fake = Fake::new();
+        fake.script(handshake());
+        let host = fake.host(defaults()).with_env(vec![
+            ("FAKE_BASE".into(), "present".into()),
+            ("TEAMS_TOKEN".into(), "never".into()),
+        ]);
+        within(host.start_session(fake.cwd(), None)).await.unwrap();
+        let wanted = |names: &[String]| {
+            assert!(names.iter().any(|n| n == "FAKE_BASE"), "{names:?}");
+            assert!(
+                names.iter().any(|n| n == "PI_CODING_AGENT_DIR"),
+                "{names:?}"
+            );
+            // Nothing of this process's own environment, and TEAMS_* is
+            // filtered here as it is everywhere.
+            for other in ["PATH", "HOME", "TEAMS_TOKEN"] {
+                assert!(!names.iter().any(|n| n == other), "{other} in {names:?}");
+            }
+        };
+        wanted(&cli_env(&fake));
+        let child: Vec<String> = fake.spawns()[0]["env"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap().to_owned())
+            .collect();
+        wanted(&child);
+        host.shutdown(false).await;
+    }
+
+    #[tokio::test]
+    async fn a_host_without_an_override_inherits_this_processs_environment() {
+        let fake = Fake::new();
+        fake.script(handshake());
+        let host = fake.host(defaults());
+        within(host.start_session(fake.cwd(), None)).await.unwrap();
+        assert!(cli_env(&fake).iter().any(|n| n == "PATH"));
+        host.shutdown(false).await;
+    }
+
     #[tokio::test]
     async fn yolo_approval_mode_refuses_to_spawn() {
         let fake = Fake::new();

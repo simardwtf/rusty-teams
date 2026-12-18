@@ -42,7 +42,8 @@
 //! capturing to `capture.jsonl`. `lease.json` may also be
 //! `{"held_while_alive": [<id>...]}`: those ids are held for as long as the
 //! first child started is still running (Linux). Every config and lease call appends its argv
-//! to `calls.jsonl`.
+//! and the names of its environment variables (`env`, sorted) to
+//! `calls.jsonl`.
 //!
 //! `omp login <provider>` (profile mode) behaves as omp 19.7.1 does for an
 //! API-key provider, scripted by `login.json`: it prints a banner, then the
@@ -147,7 +148,11 @@ fn answer_cli(dir: &Path) -> bool {
         .append(true)
         .open(dir.join("calls.jsonl"))
         .unwrap_or_else(|e| fail(&format!("cannot open calls.jsonl: {e}")));
-    record(&calls, &json!({"argv": argv}));
+    let mut env: Vec<String> = std::env::vars_os()
+        .map(|(k, _)| k.to_string_lossy().into_owned())
+        .collect();
+    env.sort();
+    record(&calls, &json!({"argv": argv, "env": env}));
     println!("{}", answer.trim());
     true
 }

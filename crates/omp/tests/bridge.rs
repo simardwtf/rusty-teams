@@ -1024,7 +1024,9 @@ mod real {
             path: bin.clone(),
             version: version(),
         };
+        // The start checks run `omp config get` in the sandbox's HOME.
         let host = OmpHost::new(binary, sb.profile.clone(), HostLimits::default())
+            .with_env(sb.parent_env())
             .with_approval_pin(Some(SAFE_APPROVAL_MODE.to_owned()));
         let err = host.start_session(sb.work(), None).await.err().unwrap();
         assert!(
