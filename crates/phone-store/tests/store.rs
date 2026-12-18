@@ -435,13 +435,19 @@ fn calls_settings_and_last_seen_round_trip() {
     let store = PhoneStore::open_in_memory().unwrap();
     let t = Utc.with_ymd_and_hms(2026, 12, 2, 8, 30, 0).unwrap();
     let a = store
-        .insert_call(DEFAULT_ACCOUNT, &own(), &peer(), CallDirection::Outgoing, t)
+        .insert_call(
+            DEFAULT_ACCOUNT,
+            &own(),
+            &SmsPeer::Number(peer()),
+            CallDirection::Outgoing,
+            t,
+        )
         .unwrap();
     let b = store
         .insert_call(
             DEFAULT_ACCOUNT,
             &own(),
-            &peer(),
+            &SmsPeer::other("anonymous").unwrap(),
             CallDirection::Incoming,
             t + Duration::hours(1),
         )
@@ -449,6 +455,8 @@ fn calls_settings_and_last_seen_round_trip() {
     assert!(store.finish_call(a, 42, CallResult::Answered).unwrap());
     let calls = store.recent_calls(10).unwrap();
     assert_eq!(calls[0].id, b);
+    assert_eq!(calls[0].peer, SmsPeer::other("anonymous").unwrap());
+    assert_eq!(calls[1].peer, SmsPeer::Number(peer()));
     assert_eq!(calls[0].result, None);
     assert_eq!(calls[1].duration_s, Some(42));
     assert_eq!(calls[1].result, Some(CallResult::Answered));

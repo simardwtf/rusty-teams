@@ -5,10 +5,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chrono::{DateTime, TimeDelta, TimeZone, Utc};
-use phone_core::{CountryCode, PhoneNumber};
+use phone_core::{CountryCode, PhoneNumber, SmsPeer};
 use phone_sip::{BinaryError, CallId, Command, ControlError, EngineState, Response, SipEvent};
 use phone_store::{CallDirection, CallResult, PhoneStore};
-use state::phone::call_model::{CallModel, CallState, peer_user};
+use state::phone::call_model::{CallModel, CallNotice, CallState, peer_user};
 use state::phone::setup::{
     BaresipStatus, CERTIFICATE_REJECTED_REASON, RegState, SetupStep, setup_step,
 };
@@ -180,6 +180,10 @@ fn peer_user_forms() {
 #[derive(Default)]
 struct Recorder {
     sent: Mutex<Vec<String>>,
+    /// Replaces the answer to `dial` when set.
+    dial_reply: Mutex<Option<Result<Response, ControlError>>>,
+    /// `dial` never answers.
+    dial_hangs: std::sync::atomic::AtomicBool,
 }
 
 impl Recorder {
@@ -201,6 +205,14 @@ impl Engine for Recorder {
             Command::UaNew(_) => ("uanew", ""),
         };
         self.sent.lock().unwrap().push(name.into());
+        if name == "dial" {
+            if self.dial_hangs.load(std::sync::atomic::Ordering::SeqCst) {
+                return Box::pin(std::future::pending());
+            }
+            if let Some(r) = self.dial_reply.lock().unwrap().clone() {
+                return Box::pin(async move { r });
+            }
+        }
         let ok = name != "resume";
         let r: Result<Response, ControlError> = Ok(Response {
             ok,
@@ -294,7 +306,7 @@ async fn outgoing_lifecycle_writes_one_history_row() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].direction, CallDirection::Outgoing);
     assert_eq!(rows[0].result, Some(CallResult::Answered));
-    assert_eq!(rows[0].peer, num("+1 438 555 0102"));
+    assert_eq!(rows[0].peer, SmsPeer::Number(num("+1 438 555 0102")));
     assert_eq!(rows[0].own, num("+1 438 555 0101"));
     assert!(rows[0].duration_s.is_some());
 }
@@ -321,7 +333,11 @@ async fn incoming_declined_is_declined_missed_is_missed() {
         .await;
     let rows = r.history();
     assert_eq!(rows.len(), 2);
-    let by_peer = |n: &str| rows.iter().find(|c| c.peer == num(n)).unwrap();
+    let by_peer = |n: &str| {
+        rows.iter()
+            .find(|c| c.peer == SmsPeer::Number(num(n)))
+            .unwrap()
+    };
     assert_eq!(
         by_peer("+1 438 555 0102").result,
         Some(CallResult::Declined)
@@ -350,7 +366,7 @@ async fn engine_restart_closes_calls_with_notice() {
         })
         .unwrap();
     r.until("closed with notice", |s| {
-        is_closed(s, "a") && s.notice.is_some()
+        is_closed(s, "a") && s.notice == Some(CallNotice::EngineRestarted)
     })
     .await;
     // The supervisor's own Closed that follows must not add a second row.
@@ -559,4 +575,124 @@ fn min_baresip_version_matches_phone_sip() {
         state::phone::setup::MIN_BARESIP_VERSION,
         phone_sip::MIN_BARESIP_VERSION
     );
+}
+
+// ---------- anonymous and odd peers ----------
+
+#[tokio::test]
+async fn anonymous_and_odd_callers_still_get_one_row_each() {
+    let mut r = rig();
+    for (id, uri) in [
+        ("n", "sip:anonymous@anonymous.invalid"),
+        ("e", "sip:@192.0.2.10"),
+        ("x", "sip:101@192.0.2.10"),
+        ("u", "\"Unknown\" <sip:unknown-caller@192.0.2.10>"),
+    ] {
+        r.event(SipEvent::Incoming {
+            call: cid(id),
+            peer: uri.into(),
+        })
+        .await;
+        r.event(closed(id, "Connection reset by peer")).await;
+    }
+    r.until("all closed", |s| {
+        ["n", "e", "x", "u"].iter().all(|i| is_closed(s, i))
+    })
+    .await;
+    let rows = r.history();
+    assert_eq!(rows.len(), 4);
+    assert!(rows.iter().all(|c| c.result == Some(CallResult::Missed)));
+    let peers: Vec<SmsPeer> = rows.iter().map(|c| c.peer.clone()).collect();
+    for want in ["anonymous", "101", "unknowncaller"] {
+        assert!(peers.contains(&SmsPeer::other(want).unwrap()), "{want}");
+    }
+    // `anonymous` appears for both the named and the empty user.
+    assert_eq!(
+        peers
+            .iter()
+            .filter(|p| **p == SmsPeer::other("anonymous").unwrap())
+            .count(),
+        2
+    );
+}
+
+// ---------- dial failure branches ----------
+
+#[tokio::test]
+async fn dial_failures_report_and_leave_no_call() {
+    let r = rig();
+    *r.engine.dial_reply.lock().unwrap() = Some(Ok(Response {
+        ok: false,
+        data: "no account".into(),
+    }));
+    assert_eq!(
+        r.svc.dial("+1 438 555 0102").await,
+        Err(DialUiError::Refused("no account".into()))
+    );
+    *r.engine.dial_reply.lock().unwrap() = Some(Ok(Response {
+        ok: true,
+        data: "ok\n".into(),
+    }));
+    assert!(matches!(
+        r.svc.dial("+1 438 555 0102").await,
+        Err(DialUiError::Engine(_))
+    ));
+    *r.engine.dial_reply.lock().unwrap() = Some(Err(ControlError::NotRunning));
+    assert!(matches!(
+        r.svc.dial("+1 438 555 0102").await,
+        Err(DialUiError::Engine(_))
+    ));
+    assert!(r.svc.snapshot().calls.is_empty());
+}
+
+#[tokio::test]
+async fn a_cancelled_dial_does_not_leave_the_model_expecting_an_answer() {
+    let r = rig();
+    r.engine
+        .dial_hangs
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let cancelled =
+        tokio::time::timeout(Duration::from_millis(50), r.svc.dial("+1 438 555 0102")).await;
+    assert!(cancelled.is_err());
+    r.engine
+        .dial_hangs
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    // With no dial pending this event is ignored, not held for a later dial.
+    r.event(SipEvent::Ringing { call: cid("out1") }).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    r.svc.dial("+1 438 555 0102").await.unwrap();
+    assert_eq!(
+        r.svc.snapshot().calls[0].state,
+        CallState::Dialing,
+        "a stale event was replayed"
+    );
+}
+
+// ---------- explicit current call ----------
+
+#[test]
+fn current_call_follows_answer_and_resume_not_age() {
+    let mut m = CallModel::new();
+    for (id, t) in [("a", 0), ("b", 10)] {
+        m.apply(
+            &SipEvent::Incoming {
+                call: cid(id),
+                peer: PEER.into(),
+            },
+            at(t),
+        );
+        m.apply(&SipEvent::Established { call: cid(id) }, at(t + 1));
+    }
+    assert_eq!(m.current().unwrap().id, cid("b"));
+    // Hold b, resume the older a: a is current although it came up first.
+    m.apply(&SipEvent::Held { call: cid("b") }, at(20));
+    assert!(m.current().is_none());
+    m.apply(&SipEvent::Held { call: cid("a") }, at(21));
+    m.apply(&SipEvent::Resumed { call: cid("a") }, at(22));
+    assert_eq!(m.current().unwrap().id, cid("a"));
+    m.apply(&SipEvent::Resumed { call: cid("b") }, at(23));
+    assert_eq!(m.current().unwrap().id, cid("b"));
+    // When the current call ends, the single remaining established call takes over.
+    m.apply(&closed("b", "Connection reset by peer"), at(30));
+    assert_eq!(m.current().unwrap().id, cid("a"));
 }

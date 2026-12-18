@@ -13,7 +13,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use chrono::Utc;
 use phone_core::Transport;
-use phone_core::{CountryCode, DialError, Dialable, NumberError, PhoneNumber, SipRegistration};
+use phone_core::{
+    CountryCode, DialError, Dialable, NumberError, PhoneNumber, SipRegistration, SmsPeer,
+};
 use phone_sip::{
     AccountError, AccountLine, BaresipBinary, BinaryError, CallId, Command, ControlError,
     DtmfDigits, EngineState, PrivateProfile, ProfileConfig, Response, SipEvent, Supervisor,
@@ -23,7 +25,7 @@ use phone_store::PhoneStore;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
-use super::call_model::{CallEnd, CallModel, CallRow, CallState};
+use super::call_model::{CallEnd, CallModel, CallNotice, CallRow, CallState};
 use super::credentials::{CredError, load_sip_password_async, scrubber_for_async};
 use super::setup::{BaresipStatus, RegState};
 
@@ -190,7 +192,7 @@ impl RegTracker {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CallsSnapshot {
     pub calls: Vec<CallRow>,
-    pub notice: Option<String>,
+    pub notice: Option<CallNotice>,
     pub registration: RegState,
 }
 
@@ -252,7 +254,7 @@ impl Inner {
     fn publish(&self) {
         let (calls, notice) = {
             let m = lock(&self.model);
-            (m.calls().to_vec(), m.notice().map(str::to_owned))
+            (m.calls().to_vec(), m.notice())
         };
         let registration = lock(&self.reg).state();
         self.snapshot.send_replace(CallsSnapshot {
@@ -273,10 +275,7 @@ impl Inner {
         let country = self.country;
         let wrote = tokio::task::spawn_blocking(move || {
             for end in ends {
-                let Ok(peer) = PhoneNumber::parse(&end.peer, country) else {
-                    log::warn!("call history: peer is not a phone number; row skipped");
-                    continue;
-                };
+                let peer = history_peer(&end.peer, country);
                 let store = lock(&store);
                 let id = store.insert_call(&account, &own, &peer, end.direction, end.started_at);
                 match id {
@@ -304,13 +303,13 @@ impl Inner {
 
     async fn on_engine(&self, state: EngineState) {
         lock(&self.reg).apply_engine(&state);
-        let reason = match &state {
-            EngineState::Restarting { .. } => Some("the phone engine restarted"),
-            EngineState::Failed(_) => Some("the phone engine stopped"),
+        let notice = match &state {
+            EngineState::Restarting { .. } => Some(CallNotice::EngineRestarted),
+            EngineState::Failed(_) => Some(CallNotice::EngineStopped),
             _ => None,
         };
-        if let Some(reason) = reason {
-            let ends = lock(&self.model).engine_down(reason, Utc::now());
+        if let Some(notice) = notice {
+            let ends = lock(&self.model).engine_down(notice, Utc::now());
             self.record(ends).await;
         }
         self.publish();
@@ -329,7 +328,7 @@ impl Inner {
                 ev = events.recv() => match ev {
                     Some(ev) => self.on_event(ev).await,
                     None => {
-                        let ends = lock(&self.model).engine_down("the phone engine stopped", Utc::now());
+                        let ends = lock(&self.model).engine_down(CallNotice::EngineStopped, Utc::now());
                         self.record(ends).await;
                         self.publish();
                         break;
@@ -343,6 +342,30 @@ impl Inner {
                     Err(_) => state_open = false,
                 },
             }
+        }
+    }
+}
+
+/// The history peer for a SIP user part: a phone number when it is one, otherwise the
+/// sanitised text (extension, alphanumeric id), and `anonymous` when nothing usable is left.
+/// Every call gets a row.
+pub fn history_peer(raw: &str, country: CountryCode) -> SmsPeer {
+    PhoneNumber::parse(raw, country)
+        .map(SmsPeer::Number)
+        .ok()
+        .or_else(|| SmsPeer::other(raw))
+        .unwrap_or_else(|| SmsPeer::Other("anonymous".into()))
+}
+
+struct DialGuard<'a> {
+    inner: &'a Inner,
+    armed: bool,
+}
+
+impl Drop for DialGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            lock(&self.inner.model).dial_failed();
         }
     }
 }
@@ -387,10 +410,15 @@ impl SipService {
         let secret = load_sip_password_async(cfg.account.clone(), registration.username.clone())
             .await
             .map_err(StartError::Password)?;
-        let (scrubber, _complete) =
+        let (scrubber, complete) =
             scrubber_for_async(cfg.account.clone(), vec![registration.username.clone()])
                 .await
                 .map_err(StartError::Password)?;
+        if !complete {
+            log::warn!(
+                "phone: the keyring could not be read in full; log scrubbing may be incomplete"
+            );
+        }
         let root = profile_dir(&cfg.data_dir, &cfg.account);
         let profile = tokio::task::spawn_blocking(move || -> io::Result<PrivateProfile> {
             PrivateProfile::create(&root, &ProfileConfig::new(pick_loopback_port()?))
@@ -480,26 +508,28 @@ impl SipService {
         })?;
         let peer = dialable.number().as_e164().to_owned();
         lock(&self.inner.model).dial_started();
-        let answer = self.inner.engine.send(Command::Dial(dialable)).await;
-        let fail = |e: DialUiError| {
-            lock(&self.inner.model).dial_failed();
-            e
+        // Releases the in-flight count if this future is dropped before the dial resolves.
+        let mut pending = DialGuard {
+            inner: &self.inner,
+            armed: true,
         };
+        let answer = self.inner.engine.send(Command::Dial(dialable)).await;
         match answer {
             Ok(resp) if resp.ok => match parse_call_id(&resp.data) {
                 Some(id) => {
+                    pending.armed = false;
                     let ends = lock(&self.inner.model).begin_outgoing(id, &peer, Utc::now());
                     self.inner.record(ends).await;
                     self.inner.publish();
                     Ok(())
                 }
-                None => Err(fail(DialUiError::Engine(
+                None => Err(DialUiError::Engine(
                     "the phone engine did not name the call".into(),
-                ))),
+                )),
             },
-            Ok(resp) => Err(fail(DialUiError::Refused(resp.data))),
-            Err(ControlError::Emergency) => Err(fail(DialUiError::Emergency)),
-            Err(e) => Err(fail(DialUiError::Engine(e.to_string()))),
+            Ok(resp) => Err(DialUiError::Refused(resp.data)),
+            Err(ControlError::Emergency) => Err(DialUiError::Emergency),
+            Err(e) => Err(DialUiError::Engine(e.to_string())),
         }
     }
 

@@ -19,6 +19,23 @@ const KEEP_CLOSED: usize = 20;
 /// Call events held while a dial answer is pending.
 const ORPHAN_CAP: usize = 16;
 
+/// Why calls ended without the user's doing; the view localizes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallNotice {
+    EngineRestarted,
+    EngineStopped,
+}
+
+impl CallNotice {
+    /// Locale key for the view.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::EngineRestarted => "phone.calls.engine_restarted",
+            Self::EngineStopped => "phone.calls.engine_stopped",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CallState {
     Dialing,
@@ -32,7 +49,8 @@ pub enum CallState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CallRow {
     pub id: CallId,
-    /// The user part of the peer's SIP URI (usually an E.164 number), or the whole URI.
+    /// The user part of the peer's SIP URI (usually an E.164 number); empty when the caller
+    /// sent none (anonymous).
     pub peer: String,
     pub direction: CallDirection,
     pub state: CallState,
@@ -64,7 +82,9 @@ pub struct CallModel {
     meta: HashMap<CallId, Meta>,
     dials_in_flight: u32,
     orphans: Vec<SipEvent>,
-    notice: Option<String>,
+    notice: Option<CallNotice>,
+    /// The call baresip's id-less commands act on.
+    current: Option<CallId>,
 }
 
 /// `sip:+14385550102@host;transport=tls`, `"Name" <sip:alice@host>` and bare numbers all give
@@ -79,7 +99,7 @@ pub fn peer_user(uri: &str) -> String {
         .find_map(|p| inner.strip_prefix(p))
         .unwrap_or(inner);
     match rest.split_once('@') {
-        Some((user, _)) if !user.is_empty() => user.to_owned(),
+        Some((user, _)) => user.to_owned(),
         _ => rest.split([';', '?']).next().unwrap_or(rest).to_owned(),
     }
 }
@@ -104,28 +124,22 @@ impl CallModel {
         self.rows.iter().find(|r| &r.id == id)
     }
 
-    /// The call baresip's id-less commands (`mute`, `sndcode`) act on: the established call
-    /// that came up last (baresip makes an answered call current). Ringing, held and
-    /// finished calls are never it.
+    /// The call baresip's id-less commands (`mute`, `sndcode`) act on: the call last answered,
+    /// dialled-and-established or resumed, when it is established. A held, ringing or finished
+    /// call is never it.
     pub fn current(&self) -> Option<&CallRow> {
-        self.rows
-            .iter()
-            .enumerate()
-            .filter_map(|(i, r)| match r.state {
-                CallState::Established { since } => Some(((since, i), r)),
-                _ => None,
-            })
-            .max_by_key(|(k, _)| *k)
-            .map(|(_, r)| r)
+        let id = self.current.as_ref()?;
+        self.call(id)
+            .filter(|r| matches!(r.state, CallState::Established { .. }))
     }
 
     /// The last notice (for example "calls ended: the phone engine stopped"); cleared by
     /// [`take_notice`](Self::take_notice).
-    pub fn notice(&self) -> Option<&str> {
-        self.notice.as_deref()
+    pub fn notice(&self) -> Option<CallNotice> {
+        self.notice
     }
 
-    pub fn take_notice(&mut self) -> Option<String> {
+    pub fn take_notice(&mut self) -> Option<CallNotice> {
         self.notice.take()
     }
 
@@ -177,6 +191,9 @@ impl CallModel {
     pub fn mark_accepted(&mut self, id: &CallId, accepted: bool) {
         if let Some(m) = self.meta.get_mut(id) {
             m.accepted = accepted;
+            if accepted {
+                self.current = Some(id.clone());
+            }
         }
     }
 
@@ -262,6 +279,7 @@ impl CallModel {
             {
                 meta.established_at = Some(now);
                 row.state = CallState::Established { since: now };
+                self.current = Some(id.clone());
             }
             SipEvent::Held { .. } if matches!(row.state, CallState::Established { .. }) => {
                 row.state = CallState::Held;
@@ -270,6 +288,7 @@ impl CallModel {
             SipEvent::Resumed { .. } if row.state == CallState::Held => {
                 let since = meta.established_at.unwrap_or(now);
                 row.state = CallState::Established { since };
+                self.current = Some(id.clone());
             }
             SipEvent::Closed { reason, .. } => {
                 let result = if meta.established_at.is_some() {
@@ -297,6 +316,17 @@ impl CallModel {
                     reason: reason.clone(),
                 };
                 row.muted = false;
+                let id = row.id.clone();
+                if self.current.as_ref() == Some(&id) {
+                    self.current = None;
+                    let mut up = self
+                        .rows
+                        .iter()
+                        .filter(|r| matches!(r.state, CallState::Established { .. }));
+                    if let (Some(only), None) = (up.next(), up.next()) {
+                        self.current = Some(only.id.clone());
+                    }
+                }
                 return vec![end];
             }
             _ => {}
@@ -304,8 +334,9 @@ impl CallModel {
         Vec::new()
     }
 
-    /// baresip stopped or is restarting: every unfinished call ends, with a notice.
-    pub fn engine_down(&mut self, reason: &str, now: DateTime<Utc>) -> Vec<CallEnd> {
+    /// baresip stopped or is restarting: every unfinished call ends, with a notice (the closed
+    /// reason is the notice's locale key).
+    pub fn engine_down(&mut self, notice: CallNotice, now: DateTime<Utc>) -> Vec<CallEnd> {
         let open: Vec<CallId> = self
             .rows
             .iter()
@@ -317,14 +348,14 @@ impl CallModel {
             ends.extend(self.call_event(
                 &SipEvent::Closed {
                     call: id,
-                    reason: reason.to_owned(),
+                    reason: notice.key().to_owned(),
                 },
                 now,
             ));
         }
         self.orphans.clear();
         if !ends.is_empty() {
-            self.notice = Some(format!("Calls ended: {reason}"));
+            self.notice = Some(notice);
         }
         ends
     }

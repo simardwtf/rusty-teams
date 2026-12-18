@@ -1,5 +1,5 @@
 use chrono::{DateTime, Utc};
-use phone_core::PhoneNumber;
+use phone_core::{PhoneNumber, SmsPeer};
 use rusqlite::params;
 
 use crate::error::{Error, Result};
@@ -47,7 +47,7 @@ pub struct CallRow {
     pub id: CallId,
     pub account_id: String,
     pub own: PhoneNumber,
-    pub peer: PhoneNumber,
+    pub peer: SmsPeer,
     pub direction: CallDirection,
     pub started_at: DateTime<Utc>,
     /// `None` while the call has not finished.
@@ -60,7 +60,7 @@ impl PhoneStore {
         &self,
         account: &str,
         own: &PhoneNumber,
-        peer: &PhoneNumber,
+        peer: &SmsPeer,
         direction: CallDirection,
         started_at: DateTime<Utc>,
     ) -> Result<CallId> {
@@ -71,7 +71,7 @@ impl PhoneStore {
             params![
                 account,
                 own.as_e164(),
-                peer.as_e164(),
+                peer.key(),
                 direction.as_str(),
                 ts(started_at)
             ],
@@ -115,7 +115,8 @@ impl PhoneStore {
                         id: CallId(id),
                         account_id,
                         own: parse_number(&own)?,
-                        peer: parse_number(&peer)?,
+                        peer: SmsPeer::from_key(&peer)
+                            .ok_or_else(|| Error::Corrupt("call peer".into()))?,
                         direction: match dir.as_str() {
                             "incoming" => CallDirection::Incoming,
                             "outgoing" => CallDirection::Outgoing,

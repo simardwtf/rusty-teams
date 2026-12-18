@@ -90,7 +90,7 @@ pub fn seed(store: &PhoneStore) -> Result<()> {
         let id = store.insert_call(
             DEFAULT_ACCOUNT,
             &own,
-            &num(peer),
+            &SmsPeer::Number(num(peer)),
             dir,
             t + Duration::hours(26 - ago),
         )?;
