@@ -1,0 +1,7 @@
+{"status":"success","dids":[
+  {"did":"4385550100","description":"Test line","routing":"account:100000_example",
+   "sms_available":"1","sms_enabled":"1","sms_email_enabled":"0","sms_forward_enable":"0",
+   "sms_url_callback_enable":"0","unknown_future_field":{"a":1}},
+  {"did":"4385550101","description":"No SMS","routing":"sip:someone@192.0.2.20",
+   "sms_available":"0","sms_enabled":"0"}
+]}

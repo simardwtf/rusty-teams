@@ -1,0 +1,4 @@
+{"status":"success","sms":[
+  {"id":"1001","date":"2026-12-17 09:30:00","type":"1","did":"4385550100","contact":"4385550101","message":"hello"},
+  {"id":1002,"date":"2026-12-17 09:31:10","type":0,"did":"4385550100","contact":"4385550101","message":"on my way","extra":null}
+]}
