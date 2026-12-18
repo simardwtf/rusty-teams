@@ -1,7 +1,7 @@
 //! Wire formats: phone numbers, dates and response shapes (fictional, doc-only until probed).
 
 use chrono::{DateTime, NaiveDateTime, Utc};
-use phone_core::{CountryCode, Direction, PhoneNumber, ProviderNumber, ProviderSms};
+use phone_core::{CountryCode, Direction, PhoneNumber, ProviderNumber, ProviderSms, SmsPeer};
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
@@ -87,9 +87,9 @@ fn array<'a>(body: &'a Value, key: &str) -> Option<&'a Vec<Value>> {
     body.get(key)?.as_array()
 }
 
-/// Parsed rows plus the raw row count (the limit check needs the latter).
-/// `None` when the shape is wrong. Rows whose contact is not representable as E.164
-/// (alphanumeric senders, short codes) are skipped; every other defect fails the response.
+/// Parsed rows plus the raw row count (the limit check needs the latter). `None` when the
+/// shape is wrong or any row is unusable. Non-number contacts (short codes, alphanumeric
+/// senders) become `SmsPeer::Other`.
 pub(crate) fn parse_sms(body: &Value) -> Option<(Vec<ProviderSms>, usize)> {
     let rows = array(body, "sms")?;
     let mut out = Vec::new();
@@ -105,8 +105,11 @@ pub(crate) fn parse_sms(body: &Value) -> Option<(Vec<ProviderSms>, usize)> {
         };
         let at = NaiveDateTime::parse_from_str(r.date.trim(), "%Y-%m-%d %H:%M:%S").ok()?;
         let own = from_wire(&r.did)?;
-        let Some(peer) = from_wire(&r.contact) else {
-            continue;
+        // A contact that is neither a number nor a usable sender fails the response: a
+        // message must never be dropped silently.
+        let peer = match from_wire(&r.contact) {
+            Some(n) => SmsPeer::Number(n),
+            None => SmsPeer::other(&r.contact)?,
         };
         out.push(ProviderSms {
             provider_id: r.id,

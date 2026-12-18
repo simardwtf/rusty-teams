@@ -2,7 +2,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use chrono::{DateTime, SecondsFormat, Utc};
-use phone_core::{CountryCode, PhoneNumber};
+use phone_core::{CountryCode, PhoneNumber, SmsPeer};
 use rusqlite::Connection;
 
 use crate::error::{Error, Result};
@@ -116,6 +116,10 @@ pub(crate) fn parse_ts(s: &str) -> Result<DateTime<Utc>> {
     DateTime::parse_from_rfc3339(s)
         .map(|t| t.with_timezone(&Utc))
         .map_err(|_| Error::Corrupt("timestamp".into()))
+}
+
+pub(crate) fn parse_peer(s: &str) -> Result<SmsPeer> {
+    SmsPeer::from_key(s).ok_or_else(|| Error::Corrupt("phone peer".into()))
 }
 
 pub(crate) fn parse_number(s: &str) -> Result<PhoneNumber> {

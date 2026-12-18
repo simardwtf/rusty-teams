@@ -10,12 +10,16 @@ pub(crate) enum Failure {
     /// The request may have reached the provider (timeout or broken connection after the
     /// request was written). For reads this is `Unavailable`; for a send it is `Unknown`.
     Ambiguous,
+    /// A response arrived but is not a clear provider JSON status (5xx, 3xx, 4xx other than
+    /// 429, non-JSON, oversized, no string `status`). Reads report the inner error; a send
+    /// may have been processed, so it is `Unknown`.
+    Unclear(ProviderError),
 }
 
 impl Failure {
     pub(crate) fn into_provider(self) -> ProviderError {
         match self {
-            Self::Provider(e) => e,
+            Self::Provider(e) | Self::Unclear(e) => e,
             Self::Ambiguous => ProviderError::Unavailable,
         }
     }
@@ -72,7 +76,12 @@ pub(crate) fn classify_status(status: &str) -> Status {
 /// Unknown statuses are returned as received.
 pub(crate) fn reason_text(status: &str) -> String {
     match status {
-        "sms_toolong" => "the message exceeds 160 characters",
+        "sms_toolong" => {
+            return format!(
+                "the message exceeds {} characters",
+                phone_core::SMS_MAX_CHARS
+            );
+        }
         "sms_failed" => "the provider could not send the message",
         "invalid_did" => "the sending number is not a valid number on this account",
         "invalid_dst" => "the destination number is not valid",
@@ -80,7 +89,7 @@ pub(crate) fn reason_text(status: &str) -> String {
         "invalid_date" => "invalid date",
         "invalid_daterange" => "the date range exceeds 92 days",
         "invalid_timezone" => "invalid time zone",
-        other => return other.chars().take(80).collect(),
+        other => other,
     }
     .to_owned()
 }

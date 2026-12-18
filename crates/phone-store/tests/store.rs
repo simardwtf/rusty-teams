@@ -1,5 +1,5 @@
 use chrono::{Duration, TimeZone, Utc};
-use phone_core::{CountryCode, Direction, PhoneNumber, ProviderSms};
+use phone_core::{CountryCode, Direction, PhoneNumber, ProviderSms, SmsPeer};
 use phone_store::migrations::{self, Migration};
 use phone_store::{CallDirection, CallResult, DEFAULT_ACCOUNT, MessageStatus, PhoneStore, Upsert};
 use rusqlite::Connection;
@@ -21,7 +21,7 @@ fn sms(id: &str, direction: Direction, body: &str, minute: i64) -> ProviderSms {
         provider_id: id.into(),
         direction,
         own: own(),
-        peer: peer(),
+        peer: SmsPeer::Number(peer()),
         body: body.into(),
         at: Utc.with_ymd_and_hms(2026, 12, 1, 10, 0, 0).unwrap() + Duration::minutes(minute),
     }
@@ -171,7 +171,7 @@ fn sending_rows_become_unknown_on_start() {
     let cands = store.unknown_candidates().unwrap();
     assert_eq!(cands.len(), 1);
     assert_eq!(cands[0].id, a);
-    assert_eq!(cands[0].peer, peer());
+    assert_eq!(cands[0].peer, SmsPeer::Number(peer()));
     // never claimed again automatically
     assert!(!store.claim_for_send(a).unwrap());
 }
@@ -289,7 +289,7 @@ fn unknown_candidates_carry_fields_for_windowed_matching() {
     assert_eq!((row.id, row.conversation_id), (id, c));
     assert_eq!(
         (&row.own, &row.peer, row.body.as_str()),
-        (&own(), &peer(), "ok")
+        (&own(), &SmsPeer::Number(peer()), "ok")
     );
     assert_eq!(
         row.created_at,
@@ -364,13 +364,13 @@ fn conversations_sort_newest_first_with_alias() {
         .upsert_provider(&sms("p1", Direction::Incoming, "old", 0))
         .unwrap();
     let other = ProviderSms {
-        peer: num("+1 438 555 0103"),
+        peer: SmsPeer::Number(num("+1 438 555 0103")),
         ..sms("p2", Direction::Incoming, "new", 10)
     };
     store.upsert_provider(&other).unwrap();
     store.set_alias(&peer(), "Ada").unwrap();
     let list = store.list_conversations(DEFAULT_ACCOUNT).unwrap();
-    assert_eq!(list[0].peer, num("+1 438 555 0103"));
+    assert_eq!(list[0].peer, SmsPeer::Number(num("+1 438 555 0103")));
     assert_eq!(list[1].alias.as_deref(), Some("Ada"));
     store.set_alias(&peer(), " ").unwrap();
     assert_eq!(
@@ -411,4 +411,24 @@ fn calls_settings_and_last_seen_round_trip() {
     store.set_last_seen("acc", t).unwrap();
     assert_eq!(store.last_seen("acc").unwrap(), Some(t));
     assert_eq!(store.last_seen("other").unwrap(), None);
+}
+
+#[test]
+fn short_code_and_alphanumeric_senders_are_stored_and_listed() {
+    let store = PhoneStore::open_in_memory().unwrap();
+    for (id, raw, minute) in [("s1", "12345", 0), ("s2", "BELLALERTS", 5)] {
+        let m = ProviderSms {
+            peer: SmsPeer::other(raw).unwrap(),
+            ..sms(id, Direction::Incoming, "your code", minute)
+        };
+        assert_eq!(store.upsert_provider(&m).unwrap(), Upsert::Inserted);
+        assert_eq!(store.upsert_provider(&m).unwrap(), Upsert::Duplicate);
+    }
+    let list = store.list_conversations(DEFAULT_ACCOUNT).unwrap();
+    assert_eq!(list.len(), 2);
+    assert_eq!(list[0].peer, SmsPeer::Other("BELLALERTS".into()));
+    assert_eq!(list[1].peer, SmsPeer::Other("12345".into()));
+    assert_eq!(list[1].unread, 1);
+    let msgs = store.list_messages(list[1].id).unwrap();
+    assert_eq!(msgs[0].body, "your code");
 }

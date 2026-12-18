@@ -1,10 +1,10 @@
 use chrono::{DateTime, Utc};
-use phone_core::{Direction, PhoneNumber, ProviderSms};
+use phone_core::{Direction, PhoneNumber, ProviderSms, SmsPeer};
 use rusqlite::{OptionalExtension, params};
 
 use crate::conversations::{ConversationId, DEFAULT_ACCOUNT, ensure_tx};
 use crate::error::{Error, Result};
-use crate::store::{PhoneStore, parse_number, parse_ts, ts};
+use crate::store::{PhoneStore, parse_number, parse_peer, parse_ts, ts};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct MessageId(pub i64);
@@ -62,7 +62,7 @@ pub struct OutgoingRow {
     pub conversation_id: ConversationId,
     pub account_id: String,
     pub own: PhoneNumber,
-    pub peer: PhoneNumber,
+    pub peer: SmsPeer,
     pub body: String,
     pub created_at: DateTime<Utc>,
 }
@@ -143,7 +143,7 @@ fn outgoing_rows(store: &PhoneStore, filter: &str) -> Result<Vec<OutgoingRow>> {
                 conversation_id: ConversationId(conv),
                 account_id,
                 own: parse_number(&own)?,
-                peer: parse_number(&peer)?,
+                peer: parse_peer(&peer)?,
                 body,
                 created_at: parse_ts(&created)?,
             })

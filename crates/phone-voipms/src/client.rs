@@ -24,6 +24,12 @@ pub const MAX_WINDOW_DAYS: i64 = 92;
 /// SIP over TLS port of VoIP.ms servers.
 const SIP_TLS_PORT: u16 = 5061;
 
+/// Largest response body read; a bigger answer is not a provider answer.
+const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
+
+/// Longest provider status text surfaced in a `Rejected` reason.
+const MAX_REASON_CHARS: usize = 80;
+
 /// How a request is carried. The two sources disagree on whether the endpoint accepts POST
 /// (spike notes, "Transport and authentication"); the owner probe decides. Both are
 /// implemented and redacted identically.
@@ -175,16 +181,23 @@ impl VoipMsClient {
             return Err(Failure::Provider(ProviderError::RateLimited));
         }
         if !code.is_success() {
-            // 5xx, or 3xx/4xx such as a CDN challenge page: the provider did not answer.
-            return Err(Failure::Provider(ProviderError::Unavailable));
+            // 5xx, or 3xx/4xx such as a CDN challenge page: no provider answer.
+            return Err(Failure::Unclear(ProviderError::Unavailable));
         }
-        let bytes = resp.bytes().await.map_err(classify_transport)?;
+        let mut bytes = Vec::new();
+        let mut resp = resp;
+        while let Some(chunk) = resp.chunk().await.map_err(classify_transport)? {
+            if bytes.len() + chunk.len() > MAX_BODY_BYTES {
+                return Err(Failure::Unclear(ProviderError::Malformed));
+            }
+            bytes.extend_from_slice(&chunk);
+        }
         let body: Value = serde_json::from_slice(&bytes)
-            .map_err(|_| Failure::Provider(ProviderError::Malformed))?;
+            .map_err(|_| Failure::Unclear(ProviderError::Malformed))?;
         let status = body
             .get("status")
             .and_then(Value::as_str)
-            .ok_or(Failure::Provider(ProviderError::Malformed))?
+            .ok_or(Failure::Unclear(ProviderError::Malformed))?
             .to_owned();
         Ok(Answer { status, body })
     }
@@ -199,9 +212,16 @@ impl VoipMsClient {
                 seen_ip: self.seen_ip().await,
             })),
             Status::Failed(e) => Err(Failure::Provider(e)),
-            Status::Other(s) => Err(Failure::Provider(ProviderError::Rejected(
-                self.scrubber.scrub(&reason_text(&s)),
-            ))),
+            Status::Other(s) => {
+                // Scrub first, then truncate: a secret must not survive as a cut fragment.
+                let reason: String = self
+                    .scrubber
+                    .scrub(&reason_text(&s))
+                    .chars()
+                    .take(MAX_REASON_CHARS)
+                    .collect();
+                Err(Failure::Provider(ProviderError::Rejected(reason)))
+            }
         }
     }
 
@@ -281,6 +301,9 @@ impl VoipMsClient {
         Ok(out)
     }
 
+    /// `Err` only when the message was definitely not sent (connect failure, 429, JSON-declared
+    /// credential, allowlist, limit or maintenance status). Any other failure after the request
+    /// was written is `Ok(Unknown)`.
     async fn send(&self, sms: &OutgoingSms) -> Result<SendOutcome, ProviderError> {
         let extra = [
             ("did", wire::to_wire(&sms.own)),
@@ -296,7 +319,7 @@ impl VoipMsClient {
             Ok(Reply::Empty(status)) => Ok(SendOutcome::Rejected {
                 reason: reason_text(&status),
             }),
-            Err(Failure::Ambiguous) => Ok(SendOutcome::Unknown),
+            Err(Failure::Ambiguous | Failure::Unclear(_)) => Ok(SendOutcome::Unknown),
             Err(Failure::Provider(ProviderError::Rejected(reason))) => {
                 Ok(SendOutcome::Rejected { reason })
             }
@@ -331,6 +354,8 @@ impl SmsProvider for VoipMsClient {
         })
     }
 
+    /// `Err` means not sent; `Ok(Unknown)` means the message may have been sent (timeout, broken
+    /// connection, 5xx/3xx/4xx other than 429, or a 200 without a JSON `status`).
     fn send_sms<'a>(&'a self, sms: &'a OutgoingSms) -> ProviderFuture<'a, SendOutcome> {
         Box::pin(self.send(sms))
     }

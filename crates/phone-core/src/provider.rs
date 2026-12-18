@@ -4,7 +4,7 @@ use std::pin::Pin;
 
 use chrono::{DateTime, Utc};
 
-use crate::number::PhoneNumber;
+use crate::number::{CountryCode, PhoneNumber};
 
 /// Boxed future so provider traits stay object safe (`Arc<dyn SmsProvider>`).
 pub type ProviderFuture<'a, T> =
@@ -90,12 +90,65 @@ pub enum Direction {
     Outgoing,
 }
 
+/// The other party of an SMS: a phone number, or a sender that is not one (short code,
+/// alphanumeric sender id such as `BELLALERTS`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum SmsPeer {
+    Number(PhoneNumber),
+    /// Sanitised: 1-16 ASCII alphanumerics, never starting with `+`.
+    Other(String),
+}
+
+const OTHER_PEER_MAX: usize = 16;
+
+impl SmsPeer {
+    /// Sanitises a raw sender: keeps ASCII alphanumerics, at most 16. `None` when nothing
+    /// usable is left.
+    pub fn other(raw: &str) -> Option<Self> {
+        let s: String = raw
+            .chars()
+            .filter(char::is_ascii_alphanumeric)
+            .take(OTHER_PEER_MAX)
+            .collect();
+        (!s.is_empty()).then_some(Self::Other(s))
+    }
+
+    /// Storage key: E.164 for numbers (starts with `+`), the sanitised sender otherwise, so the
+    /// two can never collide.
+    pub fn key(&self) -> &str {
+        match self {
+            Self::Number(n) => n.as_e164(),
+            Self::Other(s) => s,
+        }
+    }
+
+    /// Inverse of [`SmsPeer::key`]. `None` for a key that no `key()` could have produced.
+    pub fn from_key(key: &str) -> Option<Self> {
+        if key.starts_with('+') {
+            PhoneNumber::parse(key, CountryCode::NANP)
+                .ok()
+                .map(Self::Number)
+        } else {
+            match Self::other(key) {
+                Some(Self::Other(s)) if s == key => Some(Self::Other(s)),
+                _ => None,
+            }
+        }
+    }
+}
+
+impl From<PhoneNumber> for SmsPeer {
+    fn from(n: PhoneNumber) -> Self {
+        Self::Number(n)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderSms {
     pub provider_id: String,
     pub direction: Direction,
     pub own: PhoneNumber,
-    pub peer: PhoneNumber,
+    pub peer: SmsPeer,
     pub body: String,
     pub at: DateTime<Utc>,
 }
@@ -118,6 +171,9 @@ pub struct SipRegistration {
 pub trait SmsProvider: Send + Sync {
     fn check_access(&self) -> ProviderFuture<'_, AccessReport>;
     fn list_numbers(&self) -> ProviderFuture<'_, Vec<ProviderNumber>>;
+    /// `Err` means the message was not sent. `Ok(SendOutcome::Unknown)` means it may have
+    /// been sent (the request left and no clear provider answer came back); never resend
+    /// automatically.
     fn send_sms<'a>(&'a self, sms: &'a OutgoingSms) -> ProviderFuture<'a, SendOutcome>;
     fn fetch_sms(&self, query: FetchQuery) -> ProviderFuture<'_, Vec<ProviderSms>>;
 }

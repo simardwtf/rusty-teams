@@ -7,7 +7,7 @@ use std::time::Duration;
 use chrono::{DateTime, NaiveDate, TimeZone, Utc};
 use phone_core::{
     CountryCode, Direction, FetchQuery, OutgoingSms, PhoneNumber, ProviderError, ProviderNumber,
-    Secret, SendOutcome, SipProvider, SmsProvider, Transport,
+    Secret, SendOutcome, SipProvider, SmsPeer, SmsProvider, Transport,
 };
 use phone_voipms::{GET_SMS_LIMIT, HttpMethod, MAX_WINDOW_DAYS, Timeouts, VoipMsClient};
 use stub::{Recorded, Reply, Stub};
@@ -315,12 +315,10 @@ async fn send_non_success_classes_are_errors() {
                 Reply::status("invalid_credentials"),
                 ProviderError::BadCredentials,
             ),
-            (Reply::Http(500, String::new()), ProviderError::Unavailable),
             (
                 Reply::status("method_maintenance"),
                 ProviderError::Unavailable,
             ),
-            (Reply::Json("nope".into()), ProviderError::Malformed),
         ] {
             let stub = Stub::scripted(vec![("sendSMS", reply)]).await;
             assert_eq!(
@@ -545,13 +543,16 @@ async fn numbers_round_trip_between_e164_and_wire_format() {
         .await
         .unwrap();
     assert_eq!(got[0].own, num("+14385550100"));
-    assert_eq!(got[0].peer.as_e164(), "+442071234567");
+    assert_eq!(got[0].peer.key(), "+442071234567");
     let numbers = c.list_numbers().await.unwrap();
     assert_eq!(numbers[0].e164, num("+14385550100"));
     assert_eq!(numbers[0].provider_ref, "4385550100");
     // And back out: the peer parsed from the wire is sent as the same digits.
     let mut s = sms("hi");
-    s.peer = got[0].peer.clone();
+    let SmsPeer::Number(p) = got[0].peer.clone() else {
+        panic!()
+    };
+    s.peer = p;
     c.send_sms(&s).await.unwrap();
     let sent = stub
         .recorded()
@@ -693,4 +694,87 @@ async fn password_never_in_error_text_or_debug() {
         let e = c.send_sms(&sms("hi")).await.unwrap_err();
         no_secret(&format!("{e:?} {e}"));
     }
+}
+
+#[tokio::test]
+async fn send_unclear_answers_are_unknown_after_exactly_one_request() {
+    for m in BOTH {
+        for reply in [
+            Reply::Http(500, String::new()),
+            Reply::Http(502, "<html>bad gateway</html>".into()),
+            Reply::Http(504, String::new()),
+            Reply::Http(302, String::new()),
+            Reply::Http(403, "<html>Just a moment</html>".into()),
+            Reply::Json("<html>oops</html>".into()),
+            Reply::Json("{}".into()),
+            Reply::Json("x".repeat(5 * 1024 * 1024)),
+        ] {
+            let stub = Stub::scripted(vec![("sendSMS", reply)]).await;
+            let out = client(stub.url.clone(), m).send_sms(&sms("hi")).await;
+            assert_eq!(out, Ok(SendOutcome::Unknown), "{m:?}");
+            assert_eq!(stub.recorded().len(), 1);
+        }
+    }
+}
+
+#[tokio::test]
+async fn oversized_read_answer_is_malformed() {
+    let stub = Stub::scripted(vec![("getSMS", Reply::Json("x".repeat(5 * 1024 * 1024)))]).await;
+    let got = client(stub.url.clone(), HttpMethod::Get)
+        .fetch_sms(query("2026-12-17", "2026-12-17"))
+        .await;
+    assert_eq!(got, Err(ProviderError::Malformed));
+}
+
+#[tokio::test]
+async fn short_code_and_alphanumeric_contacts_are_returned() {
+    let body = r#"{"status":"success","sms":[
+        {"id":"1","date":"2026-12-17 10:00:00","type":"1","did":"4385550100","contact":"12345","message":"code"},
+        {"id":"2","date":"2026-12-17 10:01:00","type":"1","did":"4385550100","contact":"BELLALERTS","message":"alert"},
+        {"id":"3","date":"2026-12-17 10:02:00","type":"1","did":"4385550100","contact":"AB-CD +!ef","message":"odd"}]}"#;
+    let stub = Stub::scripted(vec![("getSMS", Reply::json(body))]).await;
+    let got = client(stub.url.clone(), HttpMethod::Get)
+        .fetch_sms(query("2026-12-17", "2026-12-17"))
+        .await
+        .unwrap();
+    let keys: Vec<&str> = got.iter().map(|s| s.peer.key()).collect();
+    assert_eq!(keys, ["12345", "BELLALERTS", "ABCDef"]);
+}
+
+#[tokio::test]
+async fn unusable_contact_fails_the_response() {
+    for contact in ["", "  ", "+-!"] {
+        let body = format!(
+            r#"{{"status":"success","sms":[{{"id":"1","date":"2026-12-17 10:00:00","type":"1","did":"4385550100","contact":"{contact}","message":"x"}}]}}"#
+        );
+        let stub = Stub::scripted(vec![("getSMS", Reply::Json(body))]).await;
+        let got = client(stub.url.clone(), HttpMethod::Get)
+            .fetch_sms(query("2026-12-17", "2026-12-17"))
+            .await;
+        assert_eq!(got, Err(ProviderError::Malformed), "{contact:?}");
+    }
+}
+
+#[tokio::test]
+async fn long_status_ending_in_the_password_is_scrubbed_before_truncation() {
+    let status = format!("{}{PW}", "a".repeat(70));
+    let stub = Stub::scripted(vec![("getSMS", Reply::status(&status))]).await;
+    let got = client(stub.url.clone(), HttpMethod::Get)
+        .fetch_sms(query("2026-12-17", "2026-12-17"))
+        .await
+        .unwrap_err();
+    let text = format!("{got:?}");
+    assert!(!text.contains("SECRET") && !text.contains("pw-"), "{text}");
+}
+
+#[tokio::test]
+async fn toolong_reason_uses_the_shared_limit() {
+    let stub = Stub::scripted(vec![("sendSMS", Reply::json(SEND_TOOLONG))]).await;
+    let out = client(stub.url.clone(), HttpMethod::Get)
+        .send_sms(&sms("hi"))
+        .await;
+    let Ok(SendOutcome::Rejected { reason }) = out else {
+        panic!()
+    };
+    assert!(reason.contains(&phone_core::SMS_MAX_CHARS.to_string()));
 }

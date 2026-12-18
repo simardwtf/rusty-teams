@@ -1,9 +1,9 @@
 use chrono::{DateTime, Utc};
-use phone_core::{PhoneNumber, ProviderNumber};
+use phone_core::{PhoneNumber, ProviderNumber, SmsPeer};
 use rusqlite::{OptionalExtension, Transaction, params};
 
 use crate::error::Result;
-use crate::store::{PhoneStore, parse_number, parse_ts, ts};
+use crate::store::{PhoneStore, parse_number, parse_peer, parse_ts, ts};
 
 /// Account id used for conversations whose own number is not registered in `phone_numbers`.
 pub const DEFAULT_ACCOUNT: &str = "default";
@@ -16,7 +16,7 @@ pub struct ConversationRow {
     pub id: ConversationId,
     pub account_id: String,
     pub own: PhoneNumber,
-    pub peer: PhoneNumber,
+    pub peer: SmsPeer,
     pub last_message_at: DateTime<Utc>,
     pub unread: u32,
     /// Contact name set with `set_alias`, if any.
@@ -63,7 +63,7 @@ fn build(
         id: ConversationId(id),
         account_id,
         own: parse_number(&own)?,
-        peer: parse_number(&peer)?,
+        peer: parse_peer(&peer)?,
         last_message_at: parse_ts(&last)?,
         unread,
         alias,
@@ -76,17 +76,17 @@ pub(crate) fn ensure_tx(
     tx: &Transaction<'_>,
     account: &str,
     own: &PhoneNumber,
-    peer: &PhoneNumber,
+    peer: &SmsPeer,
     at: DateTime<Utc>,
 ) -> rusqlite::Result<ConversationId> {
     tx.execute(
         "INSERT OR IGNORE INTO phone_conversations (account_id, own_e164, peer_e164, last_message_at)
          VALUES (?1, ?2, ?3, ?4)",
-        params![account, own.as_e164(), peer.as_e164(), ts(at)],
+        params![account, own.as_e164(), peer.key(), ts(at)],
     )?;
     tx.query_row(
         "SELECT id FROM phone_conversations WHERE account_id = ?1 AND own_e164 = ?2 AND peer_e164 = ?3",
-        params![account, own.as_e164(), peer.as_e164()],
+        params![account, own.as_e164(), peer.key()],
         |r| r.get(0).map(ConversationId),
     )
 }
@@ -100,7 +100,13 @@ impl PhoneStore {
     ) -> Result<ConversationId> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
-        let id = ensure_tx(&tx, account, own, peer, Utc::now())?;
+        let id = ensure_tx(
+            &tx,
+            account,
+            own,
+            &SmsPeer::Number(peer.clone()),
+            Utc::now(),
+        )?;
         tx.commit()?;
         Ok(id)
     }
