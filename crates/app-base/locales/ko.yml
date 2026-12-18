@@ -1222,6 +1222,7 @@ agents:
     output: "출력"
     output_claude: "Claude stream-json - 실시간 단계"
     output_copilot: "Copilot JSON - 실시간 단계"
+    output_omp: "omp JSON - live steps"
     output_hint: "일반 텍스트는 시간과 마지막 줄만 표시합니다."
     output_text: "일반 텍스트 - 시간 및 마지막 줄"
     prompt: "프롬프트"
@@ -2797,6 +2798,7 @@ errors:
     devtools: "DevTools 오류: %{error}"
     parse: "예기치 않은 응답: %{error}"
     launch: "실행하지 못했습니다: %{error}"
+# untranslated (English) - translate
 omp:
   title: omp
   rail: OMP
@@ -2872,6 +2874,7 @@ omp:
     omp: "omp: %{error}"
     send: "Could not send: %{error}"
     transcript: "Could not read the transcript: %{error}"
+    picker_timeout: omp did not list the models in time.
   setup:
     locating: Looking for omp...
     not_found: omp is not installed
@@ -2892,3 +2895,4 @@ omp:
     title: An omp turn is still running
     body: "Running turns: %{count}. Quitting stops them; omp saves each session first."
     stop_and_quit: Stop and quit
+    closing: Closing omp...

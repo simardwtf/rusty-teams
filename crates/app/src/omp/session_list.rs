@@ -161,7 +161,7 @@ impl OmpPanel {
     ) -> Stateful<Div> {
         let session = workspace.session(&entry.id);
         let pending = session.map_or(0, |session| session.approvals.pending().len());
-        let glyph = entry.live.then(|| if entry.busy { "●" } else { "○" });
+        let glyph = entry.live.then_some(if entry.busy { "●" } else { "○" });
         // The name given from the first prompt shows before omp's file has it.
         let title = workspace
             .title(&entry.id)

@@ -2873,6 +2873,7 @@ omp:
     omp: "omp: %{error}"
     send: "Could not send: %{error}"
     transcript: "Could not read the transcript: %{error}"
+    picker_timeout: omp did not list the models in time.
   setup:
     locating: Looking for omp...
     not_found: omp is not installed
@@ -2893,3 +2894,4 @@ omp:
     title: An omp turn is still running
     body: "Running turns: %{count}. Quitting stops them; omp saves each session first."
     stop_and_quit: Stop and quit
+    closing: Closing omp...

@@ -14,10 +14,12 @@ use gpui_kit::*;
 
 use super::composer::{self, SendMode};
 use super::new_session_dialog::{DialogPurpose, NewSessionDialog, NewSessionDialogEvent};
-use super::workspace::{OmpWorkspace, Phase, Status, WorkspaceEvent, workspace_or_install};
+use super::workspace::{
+    OmpWorkspace, Phase, QuitPhase, Status, WorkspaceEvent, unsafe_banner, workspace_or_install,
+};
 use super::{HEADER_TAG, PANEL_TAG, SESSION_TAG};
 use crate::app_state::AppState;
-use crate::i18n::{tr, tr_with};
+use crate::i18n::tr;
 use crate::render::blocks::Block;
 use crate::theme;
 use crate::views::widgets::icon;
@@ -78,7 +80,10 @@ impl OmpPanel {
             });
         }
         let subscriptions = vec![
-            cx.observe(&workspace, |_, _, cx| cx.notify()),
+            cx.observe_in(&workspace, window, |this, _, window, cx| {
+                this.restore_unsent(window, cx);
+                cx.notify();
+            }),
             cx.subscribe_in(
                 &workspace,
                 window,
@@ -169,6 +174,31 @@ impl OmpPanel {
         }
     }
 
+    /// Puts a message of the shown session that did not reach omp back into
+    /// the composer, ahead of anything typed since.
+    fn restore_unsent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.selected_id(cx) else {
+            return;
+        };
+        if !self.workspace.read(cx).has_unsent(&id) {
+            return;
+        }
+        let Some(text) = self
+            .workspace
+            .update(cx, |workspace, _| workspace.take_unsent(&id))
+        else {
+            return;
+        };
+        let typed = self.composer_input.read(cx).value().to_string();
+        let value = if typed.trim().is_empty() {
+            text
+        } else {
+            format!("{text}\n\n{typed}")
+        };
+        self.composer_input
+            .update(cx, |input, cx| input.set_value(value, window, cx));
+    }
+
     pub(super) fn open_dialog(
         &mut self,
         purpose: DialogPurpose,
@@ -176,12 +206,22 @@ impl OmpPanel {
         cx: &mut Context<Self>,
     ) {
         let workspace = self.workspace.clone();
+        let restoring = match &purpose {
+            DialogPurpose::Restore { session_id, .. } => Some(session_id.clone()),
+            DialogPurpose::New => None,
+        };
         let dialog = cx.new(|cx| NewSessionDialog::new(workspace, purpose, window, cx));
         let subscription = cx.subscribe_in(
             &dialog,
             window,
-            |this, _, _: &NewSessionDialogEvent, window, cx| {
+            move |this, _, _: &NewSessionDialogEvent, window, cx| {
                 this.dialog = None;
+                // A message that waited for a model nobody picked comes back
+                // (after a pick it was sent already: nothing waits).
+                if let Some(id) = &restoring {
+                    this.workspace
+                        .update(cx, |workspace, cx| workspace.drop_pending(id, cx));
+                }
                 this.composer_input
                     .update(cx, |input, cx| input.focus(window, cx));
                 cx.notify();
@@ -355,6 +395,21 @@ impl OmpPanel {
 
     fn panel_banners(&self, workspace: &OmpWorkspace, panel: &Entity<OmpPanel>) -> Vec<AnyElement> {
         let mut banners = Vec::new();
+        if workspace.quit == QuitPhase::Closing {
+            banners.push(
+                h_flex()
+                    .w_full()
+                    .flex_none()
+                    .px(px(16.))
+                    .py(px(8.))
+                    .gap(px(8.))
+                    .items_center()
+                    .bg(theme::surface_raised())
+                    .child(app_ui_kit::spinner::spinner(12.))
+                    .child(div().text_size(px(13.)).child(tr("omp.quit.closing")))
+                    .into_any_element(),
+            );
+        }
         if let Some(mode) = &workspace.unsafe_mode {
             let settings = panel.clone();
             banners.push(
@@ -373,7 +428,7 @@ impl OmpPanel {
                             .flex_1()
                             .min_w_0()
                             .text_size(px(13.))
-                            .child(tr_with("omp.banner.unsafe", &[("mode", mode.as_str())])),
+                            .child(unsafe_banner(mode)),
                     )
                     .child(
                         Button::new("omp-unsafe-settings")

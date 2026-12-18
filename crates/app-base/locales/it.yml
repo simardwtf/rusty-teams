@@ -1222,6 +1222,7 @@ agents:
     output: Output
     output_claude: "Claude stream-json - passaggi in tempo reale"
     output_copilot: "Copilot JSON - passaggi in tempo reale"
+    output_omp: "omp JSON - live steps"
     output_hint: "Il testo semplice mostra solo l'ora e l'ultima riga."
     output_text: "Testo semplice - ora e ultima riga"
     prompt: Prompt
@@ -2797,6 +2798,7 @@ errors:
     devtools: "devtools: %{error}"
     parse: "risposta imprevista: %{error}"
     launch: "avvio non riuscito: %{error}"
+# untranslated (English) - translate
 omp:
   title: omp
   rail: OMP
@@ -2872,6 +2874,7 @@ omp:
     omp: "omp: %{error}"
     send: "Could not send: %{error}"
     transcript: "Could not read the transcript: %{error}"
+    picker_timeout: omp did not list the models in time.
   setup:
     locating: Looking for omp...
     not_found: omp is not installed
@@ -2892,3 +2895,4 @@ omp:
     title: An omp turn is still running
     body: "Running turns: %{count}. Quitting stops them; omp saves each session first."
     stop_and_quit: Stop and quit
+    closing: Closing omp...

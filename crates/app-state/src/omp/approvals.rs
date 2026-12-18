@@ -44,7 +44,7 @@ impl ApprovalQueue {
     /// The child is gone (`Event::Exited`, `HostEvent::Ended`): nobody waits
     /// on these dialogs any more, so every card goes away.
     pub fn clear(&mut self) {
-        let gone: Vec<UiRequest> = self.pending.drain(..).collect();
+        let gone = std::mem::take(&mut self.pending);
         for req in gone {
             self.remember(req.id);
         }

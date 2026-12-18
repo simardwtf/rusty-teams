@@ -2873,6 +2873,7 @@ omp:
     omp: "omp: %{error}"
     send: "Senden fehlgeschlagen: %{error}"
     transcript: "Der Verlauf konnte nicht gelesen werden: %{error}"
+    picker_timeout: omp hat die Modelle nicht rechtzeitig aufgelistet.
   setup:
     locating: omp wird gesucht...
     not_found: omp ist nicht installiert
@@ -2893,3 +2894,4 @@ omp:
     title: Ein omp-Durchgang läuft noch
     body: "Laufende Durchgänge: %{count}. Beim Beenden werden sie gestoppt; omp speichert jede Sitzung vorher."
     stop_and_quit: Stoppen und beenden
+    closing: omp wird beendet...

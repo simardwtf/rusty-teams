@@ -1222,6 +1222,7 @@ agents:
     output: Çıktı
     output_claude: Claude stream-json - canlı adımlar
     output_copilot: Copilot JSON - canlı adımlar
+    output_omp: "omp JSON - live steps"
     output_hint: Düz metin yalnızca zamanı ve son satırı gösterir.
     output_text: Düz metin - zaman ve son satır
     prompt: İstem
@@ -2797,6 +2798,7 @@ errors:
     devtools: "devtools: %{error}"
     parse: "beklenmeyen yanıt: %{error}"
     launch: "başlatma başarısız oldu: %{error}"
+# untranslated (English) - translate
 omp:
   title: omp
   rail: OMP
@@ -2872,6 +2874,7 @@ omp:
     omp: "omp: %{error}"
     send: "Could not send: %{error}"
     transcript: "Could not read the transcript: %{error}"
+    picker_timeout: omp did not list the models in time.
   setup:
     locating: Looking for omp...
     not_found: omp is not installed
@@ -2892,3 +2895,4 @@ omp:
     title: An omp turn is still running
     body: "Running turns: %{count}. Quitting stops them; omp saves each session first."
     stop_and_quit: Stop and quit
+    closing: Closing omp...

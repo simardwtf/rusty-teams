@@ -11,7 +11,7 @@
 //! more.
 
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use ::omp::{
@@ -42,6 +42,13 @@ const CLOSE_GRACE: Duration = Duration::from_secs(5);
 const ABORT_WAIT: Duration = Duration::from_secs(5);
 /// Longest the app's quit waits for `shutdown(true)`: abort, close, daemon.
 const QUIT_WAIT: Duration = Duration::from_secs(8);
+/// What the app-quit hook waits for omp when the quit skipped the closing
+/// phase (a restart that quits directly): gpui gives quit hooks 200 ms.
+const QUIT_FALLBACK_WAIT: Duration = Duration::from_millis(150);
+/// Longest the model-list child may take, from start to answer.
+pub const PICKER_TIMEOUT: Duration = Duration::from_secs(20);
+/// How long a model list stays fresh: a dialog opened sooner starts no child.
+const MODELS_FRESH: Duration = Duration::from_secs(60);
 /// Lines of a crashed child's stderr shown in its banner.
 const STDERR_LINES: usize = 3;
 /// Longest name the panel gives a session from its first prompt.
@@ -151,6 +158,12 @@ pub struct OmpSession {
     /// The name the panel gave it from its first prompt: omp does not title
     /// sessions in RPC mode.
     pub name: Option<String>,
+    /// A message waiting for the session to open on another model (its
+    /// saved model was gone); sent once it does.
+    pending: Option<Outgoing>,
+    /// A message that did not reach omp, for the composer once this session
+    /// is shown.
+    unsent: Option<String>,
     pub transcript: TranscriptModel,
     pub approvals: ApprovalQueue,
     pub phase: Phase,
@@ -174,6 +187,8 @@ impl OmpSession {
             cwd,
             model: None,
             name: None,
+            pending: None,
+            unsent: None,
             transcript: TranscriptModel::default(),
             approvals: ApprovalQueue::default(),
             phase,
@@ -211,6 +226,13 @@ impl OmpSession {
         let name = name_from_prompt(text, self.name.as_deref().or(saved_title))?;
         self.name = Some(name.clone());
         Some(name)
+    }
+
+    /// The user answered a card. `None` when the card is gone (answered
+    /// already, cancelled by omp, or its child ended): nothing is sent.
+    pub fn answer(&mut self, request_id: &str, answer: UiAnswer) -> Option<Reply> {
+        let request = self.approvals.answer(request_id)?;
+        Some(Reply { request, answer })
     }
 
     /// Applies one event of this session's child.
@@ -357,16 +379,117 @@ pub fn picker_rows(answer: &Value) -> Vec<ModelRow> {
         .collect()
 }
 
+/// Where a quit stands, as far as omp goes: a running turn asks first, then
+/// the children, model-list probes and the daemon are closed off the UI
+/// thread, then the quit goes on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum QuitPhase {
     #[default]
     Idle,
     /// The question is on screen.
     Asking,
-    /// "Stop and quit": turns are being aborted and children closed.
-    Stopping,
-    /// Children are gone; the quit may go on.
-    Confirmed,
+    /// Children and probes are being closed (bounded by [`QUIT_WAIT`]).
+    Closing,
+    /// omp is closed; the quit may go on.
+    Done,
+}
+
+/// What a quit request does now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuitStep {
+    /// Nothing of omp's is left: quit.
+    Proceed,
+    /// A turn runs: ask first.
+    Ask,
+    /// Close omp first, then quit.
+    Close,
+    /// The question or the closing is under way.
+    Wait,
+}
+
+impl QuitPhase {
+    /// `turns`: turns running in live children; `work`: something to close
+    /// (a host, which may have children and a daemon, or a probe);
+    /// `question_open`: the question is still on screen.
+    pub fn on_request(self, turns: usize, work: bool, question_open: bool) -> QuitStep {
+        match self {
+            QuitPhase::Done => QuitStep::Proceed,
+            QuitPhase::Closing => QuitStep::Wait,
+            QuitPhase::Asking if question_open => QuitStep::Wait,
+            // Idle, or a question that went away with its window: ask again.
+            QuitPhase::Asking | QuitPhase::Idle if turns > 0 => QuitStep::Ask,
+            QuitPhase::Asking | QuitPhase::Idle if work => QuitStep::Close,
+            QuitPhase::Asking | QuitPhase::Idle => QuitStep::Proceed,
+        }
+    }
+
+    pub fn after(self, step: QuitStep) -> QuitPhase {
+        match step {
+            QuitStep::Ask => QuitPhase::Asking,
+            QuitStep::Close => QuitPhase::Closing,
+            QuitStep::Proceed | QuitStep::Wait => self,
+        }
+    }
+
+    /// The question's answer: "Stop and quit" (`stop`), or Cancel and Escape.
+    pub fn answered(self, stop: bool) -> QuitPhase {
+        match (self, stop) {
+            (QuitPhase::Asking, true) => QuitPhase::Closing,
+            (QuitPhase::Asking, false) => QuitPhase::Idle,
+            (phase, _) => phase,
+        }
+    }
+
+    pub fn closed(self) -> QuitPhase {
+        match self {
+            QuitPhase::Closing => QuitPhase::Done,
+            phase => phase,
+        }
+    }
+
+    /// A new message after a quit that did not happen asks again next time.
+    pub fn sent(self) -> QuitPhase {
+        match self {
+            QuitPhase::Done => QuitPhase::Idle,
+            phase => phase,
+        }
+    }
+}
+
+/// Model-list children in flight, so quitting closes them before omp's
+/// daemon is stopped, and none starts after.
+#[derive(Default)]
+pub struct Probes {
+    closed: bool,
+    running: Vec<Arc<RpcClient>>,
+    in_flight: usize,
+}
+
+pub type ProbeSet = Arc<(Mutex<Probes>, tokio::sync::Notify)>;
+
+fn probes_lock(probes: &ProbeSet) -> MutexGuard<'_, Probes> {
+    probes.0.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn probes_in_flight(probes: &ProbeSet) -> usize {
+    probes_lock(probes).in_flight
+}
+
+/// A probe's place in the set until it ends, however it ends.
+struct ProbeSlot(ProbeSet);
+
+impl Drop for ProbeSlot {
+    fn drop(&mut self) {
+        probes_lock(&self.0).in_flight -= 1;
+        self.0.1.notify_waiters();
+    }
+}
+
+/// An answer to send: the request a card asked and what the user chose.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Reply {
+    pub request: UiRequest,
+    pub answer: UiAnswer,
 }
 
 pub enum WorkspaceEvent {
@@ -390,6 +513,10 @@ pub struct OmpWorkspace {
     /// A failure that belongs to no session.
     pub notice: Option<String>,
     pub models: Models,
+    /// When the models were listed, and whether a listing runs.
+    models_at: Option<std::time::Instant>,
+    models_loading: bool,
+    probes: ProbeSet,
     pub quit: QuitPhase,
     next_generation: u64,
     _quit_hook: Subscription,
@@ -400,8 +527,12 @@ impl EventEmitter<WorkspaceEvent> for OmpWorkspace {}
 impl OmpWorkspace {
     fn new(app: Entity<AppState>, demo: bool, cx: &mut Context<Self>) -> Self {
         let quit_hook = cx.on_app_quit(|this, _| {
-            this.shut_down_for_quit();
-            async {}
+            let closed = this.close_on_exit();
+            async move {
+                if let Some(closed) = closed {
+                    let _ = closed.await;
+                }
+            }
         });
         let mut workspace = OmpWorkspace {
             app,
@@ -417,6 +548,9 @@ impl OmpWorkspace {
             unsafe_mode: None,
             notice: None,
             models: Models::Unknown,
+            models_at: None,
+            models_loading: false,
+            probes: ProbeSet::default(),
             quit: QuitPhase::Idle,
             next_generation: 0,
             _quit_hook: quit_hook,
@@ -753,6 +887,8 @@ impl OmpWorkspace {
                         &[("model", saved.as_str())],
                     ));
                     session.set_busy(false);
+                    // Sent once the session opens on the model the user picks.
+                    session.pending = then;
                 }
                 cx.emit(WorkspaceEvent::PickModel {
                     session_id: id.to_owned(),
@@ -764,6 +900,12 @@ impl OmpWorkspace {
                 if let Some(session) = self.session_mut(id) {
                     session.phase = Phase::Failed(message);
                     session.set_busy(false);
+                    if let Some(outgoing) = then {
+                        if outgoing.name.is_some() {
+                            session.name = None;
+                        }
+                        session.unsent = Some(outgoing.text);
+                    }
                 }
             }
         }
@@ -771,8 +913,38 @@ impl OmpWorkspace {
 
     /// Opens the session again on `model`, after its saved model was gone.
     pub fn resume_with_model(&mut self, id: &str, model: ModelRow, cx: &mut Context<Self>) {
-        self.resume(id, Some(model), true, None, cx);
+        let then = self
+            .session_mut(id)
+            .and_then(|session| session.pending.take());
+        self.resume(id, Some(model), true, then, cx);
         self.changed(cx);
+    }
+
+    /// The model dialog closed without a pick: the message that waited for
+    /// it goes back to the composer.
+    pub fn drop_pending(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(session) = self.session_mut(id) else {
+            return;
+        };
+        let Some(outgoing) = session.pending.take() else {
+            return;
+        };
+        if outgoing.name.is_some() {
+            session.name = None;
+        }
+        session.unsent = Some(outgoing.text);
+        cx.notify();
+    }
+
+    /// Whether a message of this session did not reach omp.
+    pub fn has_unsent(&self, id: &str) -> bool {
+        self.session(id)
+            .is_some_and(|session| session.unsent.is_some())
+    }
+
+    /// The text of a message that did not reach omp, taken once.
+    pub fn take_unsent(&mut self, id: &str) -> Option<String> {
+        self.session_mut(id)?.unsent.take()
     }
 
     /// Restart after a crash: a new child, and the transcript read again.
@@ -901,8 +1073,8 @@ impl OmpWorkspace {
             session.prompt_pending = true;
         }
         let handle = session.handle.clone();
-        // A new turn after a quit was answered and then cancelled asks again.
-        self.quit = QuitPhase::Idle;
+        // A new turn after a quit that did not happen asks again.
+        self.quit = self.quit.sent();
         let outgoing = Outgoing { text, mode, name };
         match handle {
             Some(handle) => self.spawn_prompt(id, handle, outgoing, true, cx),
@@ -961,6 +1133,7 @@ impl OmpWorkspace {
                     (Err(error), _) => {
                         if let Some(session) = this.session_mut(&id) {
                             session.prompt_pending = false;
+                            session.unsent = Some(outgoing.text.clone());
                             // The next prompt names it instead.
                             if outgoing.name.is_some() {
                                 session.name = None;
@@ -1003,14 +1176,17 @@ impl OmpWorkspace {
         let Some(session) = self.session_mut(id) else {
             return;
         };
-        let Some(request) = session.approvals.answer(request_id) else {
+        let Some(reply) = session.answer(request_id, answer) else {
             return;
         };
         if demo {
-            super::demo::answered(session, &request, &answer);
+            super::demo::answered(session, &reply.request, &reply.answer);
         } else if let Some(handle) = session.handle.clone() {
             drop(runtime::spawn(async move {
-                let _ = handle.client.answer_ui(&request.id, answer).await;
+                let _ = handle
+                    .client
+                    .answer_ui(&reply.request.id, reply.answer)
+                    .await;
             }));
         }
         self.changed(cx);
@@ -1043,13 +1219,17 @@ impl OmpWorkspace {
 
     /// Fetches the models omp offers, for the new-session and model pickers:
     /// from a live child when there is one, else from a short-lived child
-    /// that saves no session and loads no tools.
+    /// that saves no session and loads no tools. A list younger than
+    /// [`MODELS_FRESH`] is kept as it is; an older one stays on screen while
+    /// it is refreshed.
     pub fn load_models(&mut self, cx: &mut Context<Self>) {
-        if self.models == Models::Loading {
+        let fresh = self.models_at.is_some_and(|at| at.elapsed() < MODELS_FRESH);
+        if self.models_loading || (fresh && matches!(self.models, Models::Ready(_))) {
             return;
         }
         if self.demo {
             self.models = Models::Ready(super::demo::models());
+            self.models_at = Some(std::time::Instant::now());
             cx.notify();
             return;
         }
@@ -1060,15 +1240,23 @@ impl OmpWorkspace {
         let (Some(binary), Some(profile)) = (self.binary.clone(), self.profile.clone()) else {
             return;
         };
-        self.models = Models::Loading;
+        let probes = self.probes.clone();
+        let keep = matches!(self.models, Models::Ready(_));
+        if !keep {
+            self.models = Models::Loading;
+        }
+        self.models_loading = true;
         cx.notify();
         let answer = runtime::spawn(async move {
             match live {
-                Some(client) => client
-                    .request("get_model_picker", json!({}))
-                    .await
-                    .map_err(|error| error.to_string()),
-                None => probe_models(binary, profile).await,
+                Some(client) => tokio::time::timeout(
+                    PICKER_TIMEOUT,
+                    client.request("get_model_picker", json!({})),
+                )
+                .await
+                .map_err(|_| tr("omp.error.picker_timeout"))?
+                .map_err(|error| error.to_string()),
+                None => probe_models(binary, profile, probes, PICKER_TIMEOUT).await,
             }
         });
         cx.spawn(async move |this, cx| {
@@ -1076,10 +1264,16 @@ impl OmpWorkspace {
                 .await
                 .unwrap_or_else(|_| Err(tr("omp.error.not_ready")));
             this.update(cx, |this, cx| {
-                this.models = match answer {
-                    Ok(answer) => Models::Ready(picker_rows(&answer)),
-                    Err(error) => Models::Failed(error),
-                };
+                this.models_loading = false;
+                match answer {
+                    Ok(answer) => {
+                        this.models = Models::Ready(picker_rows(&answer));
+                        this.models_at = Some(std::time::Instant::now());
+                    }
+                    // A refresh that fails leaves the list it had.
+                    Err(error) if keep => log::warn!("refreshing omp's models failed: {error}"),
+                    Err(error) => this.models = Models::Failed(error),
+                }
                 cx.notify();
             })
             .ok();
@@ -1095,58 +1289,46 @@ impl OmpWorkspace {
     /// The text for an open failure. An unsafe approval mode also raises the
     /// panel's red banner.
     fn describe(&mut self, error: &HostError) -> String {
-        match error {
-            HostError::UnsafeApprovalMode { found } => {
-                self.unsafe_mode = Some(found.clone());
-                tr_with("omp.error.unsafe", &[("mode", found.as_str())])
-            }
-            HostError::WorkingDirMissing(path) => tr_with(
-                "omp.error.no_folder",
-                &[("path", path.display().to_string().as_str())],
-            ),
-            HostError::InUse => tr("omp.error.in_use"),
-            HostError::TooManyLive => tr("omp.error.too_many"),
-            HostError::ModelRestore { saved } => {
-                tr_with("omp.error.model_restore", &[("model", saved.as_str())])
-            }
-            HostError::ShuttingDown => tr("omp.error.not_ready"),
-            HostError::OpenTimeout => tr("omp.error.open_timeout"),
-            HostError::Profile(error) => tr_with(
-                "omp.error.profile",
-                &[("error", error.to_string().as_str())],
-            ),
-            HostError::Cli(message) => tr_with("omp.error.omp", &[("error", message.as_str())]),
-            HostError::Rpc(error) => {
-                tr_with("omp.error.omp", &[("error", error.to_string().as_str())])
-            }
+        let (message, unsafe_mode) = describe(error);
+        if unsafe_mode.is_some() {
+            self.unsafe_mode = unsafe_mode;
         }
+        message
     }
 
-    /// "Stop and quit": aborts the running turns, then the quit goes on (it
-    /// closes every child). Should the quit stop later (the call question
-    /// cancelled), the sessions stay usable.
-    pub fn stop_for_quit(&mut self, cx: &mut Context<Self>, then: impl FnOnce(&mut App) + 'static) {
-        self.quit = QuitPhase::Stopping;
+    /// Something a quit has to close: a host (children, its daemon) or a
+    /// model-list probe.
+    pub fn has_quit_work(&self) -> bool {
+        self.host.is_some() || probes_in_flight(&self.probes) > 0
+    }
+
+    /// Closes omp for a quit, off the UI thread: probes first, so none can
+    /// start the daemon again, then every child (running turns aborted) and
+    /// the daemon. `then` runs when that is done, or after [`QUIT_WAIT`].
+    pub fn close_for_quit(
+        &mut self,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut App) + 'static,
+    ) {
+        self.quit = QuitPhase::Closing;
         cx.notify();
-        let clients: Vec<Arc<RpcClient>> = self
-            .sessions
-            .iter()
-            .filter(|session| session.busy())
-            .filter_map(|session| session.handle.as_ref().map(|handle| handle.client.clone()))
-            .collect();
-        let stopped = runtime::spawn(async move {
-            let mut aborts = tokio::task::JoinSet::new();
-            for client in clients {
-                aborts.spawn(async move {
-                    let _ = tokio::time::timeout(ABORT_WAIT, client.abort()).await;
-                });
+        let host = self.host.clone();
+        let probes = self.probes.clone();
+        let closed = runtime::spawn(async move {
+            let closing = async {
+                close_probes(&probes).await;
+                if let Some(host) = host {
+                    host.shutdown(true).await;
+                }
+            };
+            if tokio::time::timeout(QUIT_WAIT, closing).await.is_err() {
+                log::warn!("omp did not close within {QUIT_WAIT:?} of quitting");
             }
-            while aborts.join_next().await.is_some() {}
         });
         cx.spawn(async move |this, cx| {
-            let _ = stopped.await;
+            let _ = closed.await;
             this.update(cx, |this, cx| {
-                this.quit = QuitPhase::Confirmed;
+                this.quit = this.quit.closed();
                 cx.notify();
             })
             .ok();
@@ -1155,20 +1337,26 @@ impl OmpWorkspace {
         .detach();
     }
 
-    /// The app quits: every turn is aborted and every child closed, so omp
-    /// writes its sessions out. Bounded, so a hung child cannot hold the quit.
-    fn shut_down_for_quit(&mut self) {
-        let Some(host) = self.host.clone() else {
-            return;
-        };
-        let (done, wait) = std::sync::mpsc::channel();
+    /// The app quits without the closing phase (a restart that quits
+    /// directly): starts closing omp on the network runtime and waits for it
+    /// at most [`QUIT_FALLBACK_WAIT`], never blocking the UI thread.
+    fn close_on_exit(&mut self) -> Option<tokio::sync::oneshot::Receiver<()>> {
+        if self.quit == QuitPhase::Done || !self.has_quit_work() {
+            return None;
+        }
+        let host = self.host.clone();
+        let probes = self.probes.clone();
+        let (done, finished) = tokio::sync::oneshot::channel();
         runtime::handle().spawn(async move {
-            host.shutdown(true).await;
+            close_probes(&probes).await;
+            if let Some(host) = host {
+                host.shutdown(true).await;
+            }
             let _ = done.send(());
         });
-        if wait.recv_timeout(QUIT_WAIT).is_err() {
-            log::warn!("omp children did not stop within {QUIT_WAIT:?} of quitting");
-        }
+        Some(runtime::spawn(async move {
+            let _ = tokio::time::timeout(QUIT_FALLBACK_WAIT, finished).await;
+        }))
     }
 
     fn start_demo_session(
@@ -1207,34 +1395,136 @@ fn model_label(state: &Value) -> Option<String> {
     })
 }
 
-/// `get_model_picker` from a child started only for it, in the profile root.
-async fn probe_models(binary: OmpBinary, profile: ProfileDir) -> Result<Value, String> {
+/// `get_model_picker` from a child started only for it, in the profile root,
+/// within `limit` from start to answer. On expiry the child is killed. The
+/// child is registered in `probes`, so a quit closes it before the daemon is
+/// stopped, and once the set is closed no probe starts.
+pub async fn probe_models(
+    binary: OmpBinary,
+    profile: ProfileDir,
+    probes: ProbeSet,
+    limit: Duration,
+) -> Result<Value, String> {
+    let _slot = {
+        let mut state = probes_lock(&probes);
+        if state.closed {
+            return Err(tr("omp.error.not_ready"));
+        }
+        state.in_flight += 1;
+        ProbeSlot(probes.clone())
+    };
+    let deadline = tokio::time::Instant::now() + limit;
     profile.ensure().map_err(|error| error.to_string())?;
     let config = SpawnConfig {
         binary: binary.path,
         args: PICKER_ARGS.iter().map(Into::into).collect(),
         env: profile.child_env(std::env::vars_os()),
         cwd: profile.root().to_path_buf(),
-        ..SpawnConfig::default()
+        startup_timeout: limit,
     };
     let (client, _events) = RpcClient::spawn(config)
         .await
         .map_err(|error| error.to_string())?;
-    let answer = client
-        .request("get_model_picker", json!({}))
-        .await
-        .map_err(|error| error.to_string());
-    client.close(Duration::from_secs(2)).await;
-    answer
+    let client = Arc::new(client);
+    let closed = {
+        let mut state = probes_lock(&probes);
+        if !state.closed {
+            state.running.push(client.clone());
+        }
+        state.closed
+    };
+    if closed {
+        client.close_shared(Duration::ZERO).await;
+        return Err(tr("omp.error.not_ready"));
+    }
+    let answer =
+        tokio::time::timeout_at(deadline, client.request("get_model_picker", json!({}))).await;
+    probes_lock(&probes)
+        .running
+        .retain(|running| !Arc::ptr_eq(running, &client));
+    match answer {
+        Ok(answer) => {
+            client.close_shared(Duration::from_secs(2)).await;
+            answer.map_err(|error| error.to_string())
+        }
+        Err(_) => {
+            client.close_shared(Duration::ZERO).await;
+            Err(tr("omp.error.picker_timeout"))
+        }
+    }
+}
+
+/// Closes the model-list children and keeps new ones from starting; returns
+/// once none is left.
+pub async fn close_probes(probes: &ProbeSet) {
+    let running = {
+        let mut state = probes_lock(probes);
+        state.closed = true;
+        std::mem::take(&mut state.running)
+    };
+    for client in running {
+        client.close_shared(Duration::ZERO).await;
+    }
+    loop {
+        let notified = probes.1.notified();
+        if probes_in_flight(probes) == 0 {
+            return;
+        }
+        notified.await;
+    }
+}
+
+/// What an open failure says, and the approval mode it found when that is
+/// the problem: the panel then shows its red banner.
+pub fn describe(error: &HostError) -> (String, Option<String>) {
+    let message = match error {
+        HostError::UnsafeApprovalMode { found } => {
+            return (
+                tr_with("omp.error.unsafe", &[("mode", found.as_str())]),
+                Some(found.clone()),
+            );
+        }
+        HostError::WorkingDirMissing(path) => tr_with(
+            "omp.error.no_folder",
+            &[("path", path.display().to_string().as_str())],
+        ),
+        HostError::InUse => tr("omp.error.in_use"),
+        HostError::TooManyLive => tr("omp.error.too_many"),
+        HostError::ModelRestore { saved } => {
+            tr_with("omp.error.model_restore", &[("model", saved.as_str())])
+        }
+        HostError::ShuttingDown => tr("omp.error.not_ready"),
+        HostError::OpenTimeout => tr("omp.error.open_timeout"),
+        HostError::Profile(error) => tr_with(
+            "omp.error.profile",
+            &[("error", error.to_string().as_str())],
+        ),
+        HostError::Cli(message) => tr_with("omp.error.omp", &[("error", message.as_str())]),
+        HostError::Rpc(error) => tr_with("omp.error.omp", &[("error", error.to_string().as_str())]),
+    };
+    (message, None)
+}
+
+/// The red banner's text for an unsafe approval mode.
+pub fn unsafe_banner(mode: &str) -> String {
+    tr_with("omp.banner.unsafe", &[("mode", mode)])
 }
 
 #[cfg(test)]
 mod tests {
-    use ::omp::{EndReason, Event, ExitInfo, HostEvent, UiRequest};
+    use std::path::{Path, PathBuf};
+    use std::time::Duration;
+
+    use ::omp::{
+        EndReason, Event, ExitInfo, HostError, HostEvent, OmpBinary, ProfileDir, UiAnswer,
+        UiRequest, Version,
+    };
     use serde_json::json;
 
     use super::{
-        Effect, OmpSession, Phase, SESSION_NAME_CHARS, name_from_prompt, picker_rows, shows,
+        Effect, OmpSession, Phase, ProbeSet, QuitPhase, QuitStep, SESSION_NAME_CHARS, close_probes,
+        describe, name_from_prompt, picker_rows, probe_models, probes_in_flight, probes_lock,
+        shows, unsafe_banner,
     };
 
     fn session() -> OmpSession {
@@ -1475,6 +1765,199 @@ mod tests {
             None
         );
         assert!(saved.name.is_none());
+    }
+
+    #[test]
+    fn an_answer_goes_out_once_and_never_for_a_card_that_is_gone() {
+        let mut session = session();
+        let approval = request("r1", "select", true, &["Approve", "Deny"]);
+        assert!(
+            apply(&mut session, Event::UiRequest(approval)).is_empty(),
+            "nothing is answered for the user"
+        );
+        let reply = session
+            .answer("r1", UiAnswer::Value("Deny".into()))
+            .expect("the card answers");
+        assert_eq!(reply.request.id, "r1");
+        assert_eq!(reply.answer, UiAnswer::Value("Deny".into()));
+        assert!(
+            session
+                .answer("r1", UiAnswer::Value("Approve".into()))
+                .is_none(),
+            "a second click sends nothing"
+        );
+
+        apply(
+            &mut session,
+            Event::UiRequest(request("r2", "select", true, &["Approve"])),
+        );
+        apply(
+            &mut session,
+            Event::UiCancel {
+                target_id: "r2".into(),
+            },
+        );
+        assert!(
+            session
+                .answer("r2", UiAnswer::Value("Approve".into()))
+                .is_none(),
+            "omp cancelled it (timeout): nothing is sent"
+        );
+
+        apply(
+            &mut session,
+            Event::UiRequest(request("r3", "select", true, &["Approve"])),
+        );
+        end(&mut session, EndReason::Crashed);
+        assert!(
+            session
+                .answer("r3", UiAnswer::Value("Approve".into()))
+                .is_none(),
+            "its child ended: nothing is sent"
+        );
+    }
+
+    #[test]
+    fn an_unsafe_approval_mode_raises_the_red_banner() {
+        let (message, unsafe_mode) = describe(&HostError::UnsafeApprovalMode {
+            found: "yolo".into(),
+        });
+        assert_eq!(unsafe_mode.as_deref(), Some("yolo"));
+        assert!(message.contains("yolo"), "{message}");
+        let banner = unsafe_banner("yolo");
+        assert!(
+            banner.contains("yolo") && banner.contains("tools.approvalMode"),
+            "{banner}"
+        );
+        for error in [
+            HostError::InUse,
+            HostError::TooManyLive,
+            HostError::OpenTimeout,
+        ] {
+            assert!(describe(&error).1.is_none(), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_quit_asks_closes_then_goes_on() {
+        use QuitPhase::{Asking, Closing, Done, Idle};
+        use QuitStep::{Ask, Close, Proceed, Wait};
+        // A running turn asks; "Stop and quit" closes; then the quit goes on.
+        assert_eq!(Idle.on_request(1, true, false), Ask);
+        let asking = Idle.after(Ask);
+        assert_eq!(asking, Asking);
+        assert_eq!(asking.on_request(1, true, true), Wait, "the question shows");
+        let closing = asking.answered(true);
+        assert_eq!(closing, Closing);
+        assert_eq!(closing.on_request(1, true, false), Wait);
+        let done = closing.closed();
+        assert_eq!(done, Done);
+        assert_eq!(done.on_request(1, true, false), Proceed);
+        // Cancel and Escape keep the app open.
+        assert_eq!(Asking.answered(false), Idle);
+        // A question that went away with its window asks again.
+        assert_eq!(Asking.on_request(1, true, false), Ask);
+        // No turn but children or a daemon: close without asking.
+        assert_eq!(Idle.on_request(0, true, false), Close);
+        assert_eq!(Idle.after(Close), Closing);
+        // Nothing of omp's: quit at once.
+        assert_eq!(Idle.on_request(0, false, false), Proceed);
+        // A new message after a quit that did not happen asks again.
+        assert_eq!(Done.sent(), Idle);
+        assert_eq!(Asking.sent(), Asking);
+        assert_eq!(Closing.sent(), Closing);
+        // Answers and ends outside their phase change nothing.
+        assert_eq!(Closing.answered(false), Closing);
+        assert_eq!(Idle.closed(), Idle);
+    }
+
+    /// A stand-in for omp that starts, negotiates protocol v2 and then never
+    /// answers: writes its pid next to itself.
+    #[cfg(unix)]
+    fn silent_omp(dir: &Path) -> (OmpBinary, PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join("omp");
+        let script = concat!(
+            "#!/bin/sh\n",
+            "echo $$ > \"$0.pid\"\n",
+            "echo '{\"type\":\"ready\",\"protocolVersion\":1,\"supportedProtocolVersions\":[1,2]}'\n",
+            "read -r line\n",
+            "id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\"\\([^\"]*\\)\".*/\\1/p')\n",
+            "printf '{\"id\":\"%s\",\"type\":\"response\",\"command\":\"negotiate_protocol\",\"success\":true,\"data\":{\"protocolVersion\":2}}\\n' \"$id\"\n",
+            "exec cat > /dev/null\n",
+        );
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let binary = OmpBinary {
+            path: path.clone(),
+            version: Version {
+                major: 19,
+                minor: 7,
+                patch: 1,
+            },
+        };
+        (binary, path.with_extension("pid"))
+    }
+
+    #[cfg(unix)]
+    fn gone(pid_file: &Path) -> bool {
+        let pid = std::fs::read_to_string(pid_file).unwrap();
+        !Path::new(&format!("/proc/{}", pid.trim())).exists()
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_model_list_that_never_comes_times_out_and_its_child_is_killed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (binary, pid_file) = silent_omp(dir.path());
+        let probes = ProbeSet::default();
+        let started = std::time::Instant::now();
+        let listed = probe_models(
+            binary,
+            ProfileDir::new(dir.path().join("profile")),
+            probes.clone(),
+            Duration::from_millis(800),
+        )
+        .await;
+        assert!(listed.is_err(), "{listed:?}");
+        assert!(started.elapsed() < Duration::from_secs(10));
+        assert!(gone(&pid_file), "the child is killed");
+        assert_eq!(probes_in_flight(&probes), 0);
+        assert!(probes_lock(&probes).running.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn closing_the_probes_kills_a_running_one_and_starts_no_other() {
+        let dir = tempfile::tempdir().unwrap();
+        let (binary, pid_file) = silent_omp(dir.path());
+        let profile = ProfileDir::new(dir.path().join("profile"));
+        let probes = ProbeSet::default();
+        let running = tokio::spawn(probe_models(
+            binary.clone(),
+            profile.clone(),
+            probes.clone(),
+            Duration::from_secs(60),
+        ));
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while probes_lock(&probes).running.is_empty() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the probe never started"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        tokio::time::timeout(Duration::from_secs(10), close_probes(&probes))
+            .await
+            .expect("close_probes returns once the probe is gone");
+        assert!(running.await.unwrap().is_err());
+        assert!(gone(&pid_file), "the running probe's child is killed");
+        assert!(
+            probe_models(binary, profile, probes, Duration::from_secs(60))
+                .await
+                .is_err(),
+            "no probe starts once quitting closed the set"
+        );
     }
 
     #[test]
