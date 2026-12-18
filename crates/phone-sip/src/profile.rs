@@ -214,6 +214,29 @@ impl PrivateProfile {
     }
 
     /// Rewrites `accounts` without any `auth_pass` parameter; other content is unchanged.
+    /// Points `ctrl_tcp_listen` at a new loopback port (the supervisor picks a fresh one per start).
+    pub fn set_ctrl_port(&self, port: u16) -> io::Result<()> {
+        const KEY: &str = "ctrl_tcp_listen ";
+        let text = std::fs::read_to_string(self.config_path())?;
+        let mut replaced = false;
+        let mut out = String::with_capacity(text.len());
+        for line in text.split_inclusive('\n') {
+            if line.starts_with(KEY) {
+                out.push_str(&format!("{KEY}127.0.0.1:{port}\n"));
+                replaced = true;
+            } else {
+                out.push_str(line);
+            }
+        }
+        if !replaced {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "config has no ctrl_tcp_listen line",
+            ));
+        }
+        write_private(&self.config_path(), out.as_bytes())
+    }
+
     pub fn strip_passwords(&self) -> io::Result<()> {
         let text = Secret::new(std::fs::read_to_string(self.accounts_path())?);
         let stripped: String = text

@@ -18,3 +18,5 @@ phone-core = { path = "../phone-core" }
 serde_json.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
+tokio.workspace = true
+zeroize = "1"
