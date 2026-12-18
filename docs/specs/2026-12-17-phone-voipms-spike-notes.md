@@ -159,6 +159,148 @@ read -rs P; printf %s "$P" | curl -sS --fail-with-body --get https://voip.ms/api
 
 ## baresip
 
-(Task 3 writes this section.)
+Spike for plan Task 3 (spec section 7.3). Raw netstring transcripts for Task 12 fixtures are in `docs/specs/phone-spike-transcripts/` (see its `README.md`). All runs: loopback only, fictional users, throwaway passwords, a private profile directory per run, no real VoIP.ms account.
+
+### Verdict
+
+**`MIN_BARESIP_VERSION = "1.1.0"`.** 1.1.0 emits JSON events over `ctrl_tcp` and `srtp-mand` works over TLS, so the plan's stop condition does not trigger. The call phase can proceed, but the findings under "Things the app must handle" are binding for Tasks 11-13.
+
+### Version and how it was run (deviation from plan Step 1)
+
+The distro package was not installed (no sudo). The `.deb`s were downloaded with `apt-get download` and unpacked with `dpkg -x` into a scratch directory:
+
+| package | version |
+|---|---|
+| `baresip-core` | `1.1.0-3build3` (Ubuntu resolute; `baresip -h` banner: `baresip v1.1.0`) |
+| `libre1` | `2.0.1-3build1` |
+| `librem1` | `1.0.0-3build1` |
+
+Every other runtime library (libopus, libasound, ...) was already on the host; only `libre.so.1` and `librem.so.1` were missing. Differences caused by extraction rather than installation:
+
+- Run with `LD_LIBRARY_PATH=<root>/usr/lib/x86_64-linux-gnu` (libre, librem). An installed package needs no such variable.
+- Modules live in `<root>/usr/lib/baresip/modules` (not an arch-triplet directory); the private config sets `module_path` to it. An installed package's default `module_path` is `/usr/lib/baresip/modules`, so the app must still write `module_path` explicitly only if it probes elsewhere.
+- CA bundle: `/etc/ssl/certs/ca-certificates.crt` is a host file, not part of the debs; it is the path baresip's own default config template uses, so no difference after a real install.
+- `/usr/share/baresip/*.wav` (ring, ringback, busy) are absolute paths and were missing: log lines `play: /usr/share/baresip/ring.wav: No such file or directory`. Harmless; present after a real install.
+- `baresip-core` ships the modules (there is no separate module package); the `baresip` metapackage only recommends gtk/x11/ffmpeg/gstreamer extras, which are not needed.
+
+Modules shipped (all of them load; `ldd` clean): `account ctrl_dbus ctrl_tcp g711 g722 g726 opus srtp dtls_srtp menu stdio httpd mqtt aufile ausine auloop alsa portaudio jack oss sndio ice stun turn natpmp presence mwi uuid contact ...` (62 `.so` files).
+
+### Step 2 - private profile, file access, port 0
+
+Minimal `config` (explicit `module` lines only; the audio lines below are for a headless test host, a real profile would name the user's audio module):
+
+```
+module_path    <root>/usr/lib/baresip/modules
+module         ctrl_tcp.so
+module         account.so
+module         menu.so        # REQUIRED, see below
+module         srtp.so
+module         g711.so
+module         opus.so
+module         aufile.so      # headless: speaker -> file, source <- wav file
+module         ausine.so
+ctrl_tcp_listen 127.0.0.1:0
+audio_player   aufile,<P>/play.wav
+audio_source   aufile,<P>/tone.wav
+sip_listen     127.0.0.1:<port>
+```
+
+- **`menu.so` is mandatory**: without it `ctrl_tcp` answers every command (including `help`) with `{"ok":false,"data":"command not found (help)\n"}` or logs `ctrl_tcp: error processing command (Operation not supported)`. `dial`, `accept`, `hangup`, `hold`, ... are all `menu` commands. `menu` registers no hotkeys on its own (hotkeys come from `stdio.so`, not loaded; no stdin is read).
+- `ausine` only supports 48 kHz; with `g711` (8 kHz) the call fails (`ausine: supports only 48kHz samplerate`, `Operation not supported` on `accept`). Use an `aufile` source (any WAV) or Opus.
+- **Files opened** (`strace -f -e trace=openat,...`, `HOME=<fake empty dir>`): `/usr/lib/ssl/openssl.cnf`, `<P>/config` (read), `/etc/host.conf`, `/etc/resolv.conf`, `/etc/ssl/certs/ca-certificates.crt` (the `sip_cafile`), `<P>/accounts` (read, **once**, at startup), shared objects. Nothing is created or written in `<P>` by baresip itself (the only files written are those our `aufile` audio config names). **Nothing is opened, looked up or created under `$HOME/.baresip` or `/home/<user>/.baresip`** (grep of the full strace: no match; fake HOME stayed empty).
+- **Exception to remember**: if `<P>/accounts` does not exist baresip **creates a template** (`account: creating accounts template <P>/accounts`). The app must create the file (empty is fine) before starting.
+- **Port 0 is accepted** (`ctrl_tcp_listen 127.0.0.1:0` binds an ephemeral port) **but the bound port is never reported.** With `-v` the only line is `ctrl_tcp: TCP socket listening on 127.0.0.1:0` (the requested address, not the bound one); at the default log level nothing is printed. There is no usable machine-readable report. baresip also opens a SIP TCP listener (and, with `sip_certificate`, a TLS one) so a process has several listening TCP sockets, and the ctrl socket is the last one opened. **Decision: the app chooses the ctrl port itself** (bind `127.0.0.1:0`, read the port, drop the socket, write it as a fixed `ctrl_tcp_listen 127.0.0.1:<port>`, retry with a new port on failure) and verifies it by connecting.
+- Failure mode of a busy fixed port: `ctrl_tcp: failed to listen on TCP 127.0.0.1:25070 (Address already in use)` then `module ctrl_tcp.so: Address already in use`; **baresip keeps running without a control channel**, so the supervisor must treat "cannot connect to the ctrl port within N s" as a failed start and kill the child.
+- SIP listen: `sip_listen 127.0.0.1:<p>` opens UDP+TCP `<p>`; with `sip_certificate` the **TLS listener is on `<p>+1`**.
+- Stdout is noisy: many blank lines (each key/log refresh), `tls: accept error: (r=-1, ssl_err=1)` for any non-TLS probe of the TLS port, and ANSI colour codes in some `data` strings. Never parse stdout; use the control channel.
+
+### Step 3 - control channel
+
+**Framing:** netstrings, `<len>:<payload>,`, UTF-8 JSON. Same framing both ways. Several frames can arrive in one TCP segment; events are pushed to every connected client unsolicited.
+
+**Request:** `{"command":"<name>","params":"<string>","token":"<any>"}`. `params` is one string (omit if none); `token` is echoed.
+
+**Response:** `{"response":true,"ok":<bool>,"data":"<text>","token":"<token>"}`. `data` is human text (newlines, sometimes ANSI codes in `reginfo`/`uanew` output), not structured. Unknown command: `ok:false, data:"command not found (x)\n"`. Responses and events interleave arbitrarily: match responses by `token`, never by order.
+
+**Event:** `{"event":true,"type":"<TYPE>","class":"<call|register|other|application>","accountaor":"sip:...","direction":"incoming|outgoing","peeruri":"sip:...","id":"<callid>","remoteaudiodir":"sendrecv|sendonly|recvonly","param":"<string>"}`. Not every field is present on every type (register events only have `type,class,accountaor,param`; `CALL_LOCAL_SDP` on an outgoing call has no `id` yet).
+
+**Exact command names (from `help`, in-call commands appear only while a call exists):**
+
+| action | command | params | notes |
+|---|---|---|---|
+| dial | `dial` | `sip:b@host[:port][;transport=..]` | response `data:"call id: <id>\n"` (id usable to correlate events) |
+| accept / answer | `accept` | - | answers the current incoming call; `acceptdir` exists |
+| hangup | `hangup` | - | also **rejects an incoming call** (caller sees `486 Rejected`); `hangupall` exists. No call-id param; the current call (`line`) is chosen, `line <n>` selects |
+| hold | `hold` | - | in-call; response `ok:true`; event only `CALL_REMOTE_SDP` with `remoteaudiodir` change (no dedicated HOLD event) |
+| resume | `resume` | - | **returns `ok:false, data:"Invalid argument"` although the call is actually resumed** (re-INVITE sent, `remoteaudiodir` back to `sendrecv`). Do not trust `ok`; confirm via event |
+| mute | `mute` | - | toggle; response data `\ncall muted\n` / `\ncall un-muted\n` |
+| DTMF | **`sndcode`** | digits, e.g. `23#` | there is no `dtmf` command; digits `0-9*#`; remote sees one `CALL_DTMF_START`/`CALL_DTMF_END` pair per digit |
+| create account | `uanew` | account line | see Step 5 |
+| delete account | `uadel` | **full aor** `sip:alice@127.0.0.1:25060` (short `alice@host` fails: `No such file or directory`); `uadelall` too | sends unregister (`UNREGISTERING`) |
+| registration info | `reginfo` | - | text table with ANSI codes: `OK`, `zzz` (not registered yet / regint=0), `FB-ERR` |
+| quit | `quit` | - | events `SHUTDOWN` (class application, with accountaor) then `EXIT`; response `data:"Quit\n"` |
+| other | `help`, `callstat`, `listcalls`, `uafind`, `dnd <true|false>` (`1` is rejected), `reinvite`, `transfer`, `line`, `answermode`, `options` | | |
+
+**Events observed (all in the transcripts):**
+
+| event | when | `param` | other |
+|---|---|---|---|
+| `REGISTERING` | account (re-)registering | - | class `register` |
+| `REGISTER_OK` | 200 | `"200 OK"` | |
+| `REGISTER_FAIL` | 403 from registrar | `"403 Forbidden"` | account then shows `FB-ERR` in `reginfo` |
+| `UNREGISTERING` | `uadel`/`uadelall` | - | |
+| `CALL_INCOMING` | INVITE received | peer URI | `id` = call id, `direction:"incoming"` |
+| `CALL_RINGING` | 180 received (caller side) | peer URI | |
+| `CALL_ANSWERED` | 200 (caller side) | peer URI | also re-sent on re-INVITE answers |
+| `CALL_ESTABLISHED` | call up (both sides) | peer URI | |
+| `CALL_RTPESTAB` | first RTP | `"audio"` | class `other` |
+| `CALL_LOCAL_SDP` / `CALL_REMOTE_SDP` | offer/answer | `"offer"` / `"answer"` | class `other`; `remoteaudiodir` changes on hold |
+| `CALL_RTCP` | every few seconds | `"audio"` | `rtcp_stats` object; **noisy, ignore** |
+| `CALL_DTMF_START` / `CALL_DTMF_END` | digit received | digit (END has no param) | |
+| `CALL_CLOSED` | call over | **reason string** | see below |
+| `SHUTDOWN`, `EXIT` | `quit` | - | |
+
+`CALL_CLOSED` reasons seen: `"Connection reset by user"` (local hangup after established), `"Connection reset by peer"` (remote hangup after established), `"486 Rejected"` (callee `hangup` before answering), `"486 Busy Here"` (callee busy), `"Protocol error"` (TLS verification failure), `"488 Not Acceptable Here"` (SRTP mismatch). The reason is free text, not a code field: match on the leading number when present.
+
+A callee account created with `regint=0` answers a call addressed to **any user part** on its port (the request-URI user was not checked: a call to `sip:zzz@...` rang the `b` account).
+
+**Non-TCP control modules:** shipped control modules are `ctrl_tcp`, `ctrl_dbus` (needs a session D-Bus; loads, not exercised), `httpd` and `mqtt`. There is **no unix-socket control module** in 1.1.0. Recorded only; staying on `ctrl_tcp` bound to `127.0.0.1` (any local process can connect: the app must pick a random port per run and bind loopback only).
+
+### Step 4 - TLS + SRTP (two loopback profiles)
+
+B: `sip_certificate <cert+key PEM>` (self-signed P-256, `CN=localhost`, SAN `localhost`/`127.0.0.1`), `;mediaenc=srtp-mand`; TLS port `sip_listen+1`. A dials `sip:b@127.0.0.1:<port>` with account `<sip:a@127.0.0.1;transport=tls>;mediaenc=srtp-mand` (do **not** also put `;transport=tls` in the dial URI: it gets appended twice). Config keys: **`sip_cafile <pem>`** (trust anchor; the generated default config points it at the system bundle) and **`sip_verify_server yes|no`**.
+
+| case | A config | result |
+|---|---|---|
+| t1 | `sip_verify_server yes`, system CA | **refused**: `tls: verify_handler: err = 18 error_string = self-signed certificate`, `CALL_CLOSED "Protocol error"` |
+| t1b | key absent (default), system CA | refused, same (verification is on by default) |
+| t2 | `sip_cafile <B's cert>` | **established**, `crypto='1 AES_CM_128_HMAC_SHA1_80 inline:...'` on both legs, `SRTP is Enabled` |
+| t3 | `sip_verify_server no` | established with SRTP |
+| t4 | A `srtp-mand`, B no mediaenc | refused: `488 Not Acceptable Here` |
+| t5 | A none, B `srtp-mand` | refused: `488 Not Acceptable Here` |
+| t6 | **UDP**, both `srtp-mand` | **established** (SDES keys carried over unencrypted UDP) |
+| t7 | cert `CN=wronghost.example.com` trusted via `sip_cafile`, A dials `127.0.0.1` | **established**: **the hostname/IP is NOT checked against the certificate** |
+
+Conclusions for the app:
+1. `srtp-mand` over TLS works; certificate chain verification works and is controlled by `sip_verify_server` + `sip_cafile`. Keep `sip_verify_server yes` and never emit `no`.
+2. **`srtp-mand` does not require TLS** (t6). The SDES keys travel in the SDP, so SRTP is only confidential if the signalling is TLS. The app must force `transport=tls` on the account and refuse to start calls otherwise.
+3. **No hostname verification** (t7): any certificate that chains to the trusted CA is accepted for any server name. With the system CA bundle that means any publicly trusted cert. To pin VoIP.ms, set `sip_cafile` to a bundle containing only the CA that signs the VoIP.ms SIP/TLS endpoint (to be fetched/pinned by the app) rather than the full system store, or accept the residual risk and document it.
+4. `callstat` output includes the SRTP master keys (`crypto='...inline:<key>'`): never call or log `callstat`.
+
+### Step 5 - password handling
+
+- **`uanew` over the control channel works** with `auth_pass` inline: `{"command":"uanew","params":"<sip:alice@127.0.0.1:25060>;auth_user=alice;auth_pass=spike-pass-123;regint=60;outbound=\"sip:127.0.0.1:25060\"","token":"r1"}` gave `REGISTERING` then `REGISTER_OK`; the registrar saw a proper digest `Authorization` (response matched MD5(user:realm:pass)). The password is therefore never written to disk by baresip.
+- **But the `uanew` response echoes the full account line including `auth_pass`** in `data` (`Creating UA for <sip:alice@...>;auth_pass=spike-pass-123;... ...`). The app must never log, trace or store this response body (redact `data` for `uanew`). `reginfo`/`listcalls` output shows only `sip:user@host`.
+- **stdout/stderr at default log level never contained the password** (grep for the password over stdout of every run: 0 hits, including the run where the account came from the `accounts` file). The account line is not printed. A SIP trace (`-s`) or verbose mode was not used for this check and may print the REGISTER (digest only, no clear password) - do not enable them.
+- **`accounts` is read exactly once, at startup** (strace: a single `openat` of `<P>/accounts`). It was not re-read on the periodic re-registration (`regint=12`, three refreshes observed): after rewriting the file with a different `auth_pass` the refreshes kept using the original in-memory password digest. Network-change re-reads were not simulated (no interface change), but no further `openat` of the file was observed over 30 s. So: pass accounts with `uanew` after startup, keep `accounts` empty, and re-send `uanew` (after `uadel`) to change a password. Account changes require an explicit `uadel` + `uanew`.
+
+### Step 6 - decision
+
+- `ctrl_tcp` JSON events: present in 1.1.0. `srtp-mand` over TLS: works. **`MIN_BARESIP_VERSION = "1.1.0"`**; no install hint beyond the distro package (`baresip-core` provides binary and modules; `baresip` metapackage not needed) is required.
+- Things the app must handle: (a) mandatory `menu.so` + explicit module list; (b) app-chosen fixed ctrl port, verify by connecting, kill on failure; (c) pre-create `accounts`; (d) force TLS and keep `sip_verify_server yes`; consider pinning the CA; (e) redact `uanew` responses, never use `callstat`; (f) key on `token` for responses and ignore `CALL_RTCP`; (g) `resume`'s `ok:false` is unreliable; (h) `CALL_CLOSED` reason is free text.
+
+### Environment hygiene
+
+Every run used `HOME=<scratch>/home` (stayed empty) and `-f <private profile>`. `/home/<user>/.baresip` does not exist before or after. All baresip processes were killed (checked with `pgrep`).
 
 <!-- end of baresip section -->

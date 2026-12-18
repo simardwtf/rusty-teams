@@ -1,0 +1,128 @@
+<<< REGISTER sip:127.0.0.1:25060 SIP/2.0
+Via: SIP/2.0/UDP 127.0.0.1:25061;branch=z9hG4bK3872da5ead0ecc54;rport
+Contact: <sip:alice-0x586c5a5bb5a0@127.0.0.1:25061>;expires=12
+Max-Forwards: 70
+Route: <sip:127.0.0.1:25060;lr>
+To: <sip:alice@127.0.0.1:25060>
+From: <sip:alice@127.0.0.1:25060>;tag=eb5b515cd9af4665
+Call-ID: 4cf50534d28dd49b
+CSeq: 36076 REGISTER
+User-Agent: baresip v1.1.0 (x86_64/linux)
+Allow: INVITE,ACK,BYE,CANCEL,OPTIONS,NOTIFY,SUBSCRIBE,INFO,MESSAGE,REFER
+Content-Length: 0
+
+
+>>> SIP/2.0 401 Unauthorized
+Via: SIP/2.0/UDP 127.0.0.1:25061;branch=z9hG4bK3872da5ead0ecc54;rport
+From: <sip:alice@127.0.0.1:25060>;tag=eb5b515cd9af4665
+To: <sip:alice@127.0.0.1:25060>;tag=reg123
+Call-ID: 4cf50534d28dd49b
+CSeq: 36076 REGISTER
+WWW-Authenticate: Digest realm="spike.example.com", nonce="0123456789abcdef", algorithm=MD5
+Content-Length: 0
+
+
+<<< REGISTER sip:127.0.0.1:25060 SIP/2.0
+Via: SIP/2.0/UDP 127.0.0.1:25061;branch=z9hG4bKcdcb3873702eb5dd;rport
+Contact: <sip:alice-0x586c5a5bb5a0@127.0.0.1:25061>;expires=12
+Max-Forwards: 70
+Authorization: Digest username="alice", realm="spike.example.com", nonce="0123456789abcdef", uri="sip:127.0.0.1:25060", response="63b766309db93b700fbe5001f2cda0b7", algorithm=MD5
+Route: <sip:127.0.0.1:25060;lr>
+To: <sip:alice@127.0.0.1:25060>
+From: <sip:alice@127.0.0.1:25060>;tag=eb5b515cd9af4665
+Call-ID: 4cf50534d28dd49b
+CSeq: 36077 REGISTER
+User-Agent: baresip v1.1.0 (x86_64/linux)
+Allow: INVITE,ACK,BYE,CANCEL,OPTIONS,NOTIFY,SUBSCRIBE,INFO,MESSAGE,REFER
+Content-Length: 0
+
+
+>>> SIP/2.0 200 OK
+Via: SIP/2.0/UDP 127.0.0.1:25061;branch=z9hG4bKcdcb3873702eb5dd;rport
+From: <sip:alice@127.0.0.1:25060>;tag=eb5b515cd9af4665
+To: <sip:alice@127.0.0.1:25060>;tag=reg123
+Call-ID: 4cf50534d28dd49b
+CSeq: 36077 REGISTER
+Contact: <sip:alice-0x586c5a5bb5a0@127.0.0.1:25061>;expires=12
+Expires: 12
+Content-Length: 0
+
+
+<<< REGISTER sip:127.0.0.1:25060 SIP/2.0
+Via: SIP/2.0/UDP 127.0.0.1:25061;branch=z9hG4bK02c402d51a1b3503;rport
+Contact: <sip:alice-0x586c5a5bb5a0@127.0.0.1:25061>;expires=12
+Max-Forwards: 70
+Authorization: Digest username="alice", realm="spike.example.com", nonce="0123456789abcdef", uri="sip:127.0.0.1:25060", response="63b766309db93b700fbe5001f2cda0b7", algorithm=MD5
+Route: <sip:127.0.0.1:25060;lr>
+To: <sip:alice@127.0.0.1:25060>
+From: <sip:alice@127.0.0.1:25060>;tag=eb5b515cd9af4665
+Call-ID: 4cf50534d28dd49b
+CSeq: 36078 REGISTER
+User-Agent: baresip v1.1.0 (x86_64/linux)
+Allow: INVITE,ACK,BYE,CANCEL,OPTIONS,NOTIFY,SUBSCRIBE,INFO,MESSAGE,REFER
+Content-Length: 0
+
+
+>>> SIP/2.0 200 OK
+Via: SIP/2.0/UDP 127.0.0.1:25061;branch=z9hG4bK02c402d51a1b3503;rport
+From: <sip:alice@127.0.0.1:25060>;tag=eb5b515cd9af4665
+To: <sip:alice@127.0.0.1:25060>;tag=reg123
+Call-ID: 4cf50534d28dd49b
+CSeq: 36078 REGISTER
+Contact: <sip:alice-0x586c5a5bb5a0@127.0.0.1:25061>;expires=12
+Expires: 12
+Content-Length: 0
+
+
+<<< REGISTER sip:127.0.0.1:25060 SIP/2.0
+Via: SIP/2.0/UDP 127.0.0.1:25061;branch=z9hG4bK4e22a3db016ef452;rport
+Contact: <sip:alice-0x586c5a5bb5a0@127.0.0.1:25061>;expires=12
+Max-Forwards: 70
+Authorization: Digest username="alice", realm="spike.example.com", nonce="0123456789abcdef", uri="sip:127.0.0.1:25060", response="63b766309db93b700fbe5001f2cda0b7", algorithm=MD5
+Route: <sip:127.0.0.1:25060;lr>
+To: <sip:alice@127.0.0.1:25060>
+From: <sip:alice@127.0.0.1:25060>;tag=eb5b515cd9af4665
+Call-ID: 4cf50534d28dd49b
+CSeq: 36079 REGISTER
+User-Agent: baresip v1.1.0 (x86_64/linux)
+Allow: INVITE,ACK,BYE,CANCEL,OPTIONS,NOTIFY,SUBSCRIBE,INFO,MESSAGE,REFER
+Content-Length: 0
+
+
+>>> SIP/2.0 200 OK
+Via: SIP/2.0/UDP 127.0.0.1:25061;branch=z9hG4bK4e22a3db016ef452;rport
+From: <sip:alice@127.0.0.1:25060>;tag=eb5b515cd9af4665
+To: <sip:alice@127.0.0.1:25060>;tag=reg123
+Call-ID: 4cf50534d28dd49b
+CSeq: 36079 REGISTER
+Contact: <sip:alice-0x586c5a5bb5a0@127.0.0.1:25061>;expires=12
+Expires: 12
+Content-Length: 0
+
+
+<<< REGISTER sip:127.0.0.1:25060 SIP/2.0
+Via: SIP/2.0/UDP 127.0.0.1:25061;branch=z9hG4bK6c84be86f50f683f;rport
+Contact: <sip:alice-0x586c5a5bb5a0@127.0.0.1:25061>;expires=0
+Max-Forwards: 70
+Authorization: Digest username="alice", realm="spike.example.com", nonce="0123456789abcdef", uri="sip:127.0.0.1:25060", response="63b766309db93b700fbe5001f2cda0b7", algorithm=MD5
+Route: <sip:127.0.0.1:25060;lr>
+To: <sip:alice@127.0.0.1:25060>
+From: <sip:alice@127.0.0.1:25060>;tag=eb5b515cd9af4665
+Call-ID: 4cf50534d28dd49b
+CSeq: 36080 REGISTER
+User-Agent: baresip v1.1.0 (x86_64/linux)
+Allow: INVITE,ACK,BYE,CANCEL,OPTIONS,NOTIFY,SUBSCRIBE,INFO,MESSAGE,REFER
+Content-Length: 0
+
+
+>>> SIP/2.0 200 OK
+Via: SIP/2.0/UDP 127.0.0.1:25061;branch=z9hG4bK6c84be86f50f683f;rport
+From: <sip:alice@127.0.0.1:25060>;tag=eb5b515cd9af4665
+To: <sip:alice@127.0.0.1:25060>;tag=reg123
+Call-ID: 4cf50534d28dd49b
+CSeq: 36080 REGISTER
+Contact: <sip:alice-0x586c5a5bb5a0@127.0.0.1:25061>;expires=0
+Expires: 0
+Content-Length: 0
+
+
