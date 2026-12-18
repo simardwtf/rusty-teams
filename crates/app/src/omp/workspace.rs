@@ -16,7 +16,7 @@ use std::time::{Duration, SystemTime};
 
 use ::omp::{
     BinaryError, Bridge, ConfigStore, EndReason, Event, ExitInfo, HostError, HostEvent, HostLimits,
-    LiveSession, OmpBinary, OmpHost, ProfileDir, RpcClient, RpcError, SessionHandle,
+    LiveSession, NoModelCause, OmpBinary, OmpHost, ProfileDir, RpcClient, RpcError, SessionHandle,
     SessionSummary, SpawnConfig, UiAnswer, UiRequest,
 };
 use gpui_kit::*;
@@ -363,27 +363,27 @@ pub enum Models {
     Loading,
     Ready(Vec<ModelRow>),
     /// omp has no model it can use: it lists none, and starts no session,
-    /// until a provider is signed in or a model is added.
-    NoModel,
+    /// until a provider is signed in or a model is added, or (the other
+    /// cause) `enabledModels` matches one.
+    NoModel(NoModelCause),
     Failed(String),
 }
 
 /// Why omp gave no answer to a request made outside a session.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AskError {
-    /// omp does not start: the profile has no model it can use yet
-    /// ([`RpcError::no_model`]).
-    NoModel,
+    /// omp does not start: the profile has no model it can use
+    /// ([`RpcError::no_model_cause`]).
+    NoModel(NoModelCause),
     /// Anything else, as the text to show.
     Failed(String),
 }
 
 impl AskError {
     fn of(error: RpcError) -> Self {
-        if error.no_model() {
-            AskError::NoModel
-        } else {
-            AskError::Failed(error.to_string())
+        match error.no_model_cause() {
+            Some(cause) => AskError::NoModel(cause),
+            None => AskError::Failed(error.to_string()),
         }
     }
 
@@ -395,10 +395,20 @@ impl AskError {
 impl std::fmt::Display for AskError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            AskError::NoModel => f.write_str(&tr("omp.error.no_model")),
+            AskError::NoModel(cause) => f.write_str(&no_model_text(*cause)),
             AskError::Failed(text) => f.write_str(text),
         }
     }
+}
+
+/// What a start without a model says: a new profile is told to sign in or
+/// add a model; a profile whose `enabledModels` matches nothing with
+/// credentials is told to change that setting (it may well be signed in).
+pub fn no_model_text(cause: NoModelCause) -> String {
+    tr(match cause {
+        NoModelCause::NoModel => "omp.error.no_model",
+        NoModelCause::EnabledModels => "omp.error.no_enabled_models",
+    })
 }
 
 /// The rows of a `get_model_picker` answer.
@@ -553,10 +563,11 @@ pub struct OmpWorkspace {
     pub(super) bridge_api: Option<Subscription>,
     /// omp's effective approval mode approves every tool call.
     pub unsafe_mode: Option<String>,
-    /// omp has no model it can use, so no session starts: the panel says so
-    /// and leads to the providers page. Known once omp was asked to start
-    /// (a session, the model list, the providers page).
-    pub no_model: bool,
+    /// omp has no model it can use, so no session starts: the panel says
+    /// why and leads to the providers page, or to the settings when
+    /// `enabledModels` is the cause. Known once omp was asked to start (a
+    /// session, the model list, the providers page).
+    pub no_model: Option<NoModelCause>,
     /// A failure that belongs to no session.
     pub notice: Option<String>,
     pub models: Models,
@@ -600,7 +611,7 @@ impl OmpWorkspace {
             bridge_watch: None,
             bridge_api: None,
             unsafe_mode: None,
-            no_model: false,
+            no_model: None,
             notice: None,
             models: Models::Unknown,
             models_at: None,
@@ -826,7 +837,7 @@ impl OmpWorkspace {
                     this.attach(&id, handle, events, cx);
                     this.selected = Some(id);
                     this.unsafe_mode = None;
-                    this.no_model = false;
+                    this.no_model = None;
                     this.changed(cx);
                     Ok(())
                 }
@@ -922,7 +933,7 @@ impl OmpWorkspace {
         match opened {
             Ok((handle, events, messages, state)) => {
                 self.unsafe_mode = None;
-                self.no_model = false;
+                self.no_model = None;
                 let model = state.as_ref().and_then(model_label);
                 let attach_handle = handle.clone();
                 let Some(session) = self.session_mut(id) else {
@@ -1342,9 +1353,9 @@ impl OmpWorkspace {
         }
     }
 
-    /// Raises or clears the "omp has no model yet" banner: the providers
-    /// page knows after it asked omp for its providers.
-    pub fn set_no_model(&mut self, no_model: bool, cx: &mut Context<Self>) {
+    /// Raises or clears the "omp has no model" banner: the providers page
+    /// knows after it asked omp for its providers.
+    pub fn set_no_model(&mut self, no_model: Option<NoModelCause>, cx: &mut Context<Self>) {
         if self.no_model != no_model {
             self.no_model = no_model;
             cx.notify();
@@ -1482,12 +1493,12 @@ impl OmpWorkspace {
                     Ok(answer) => {
                         this.models = Models::Ready(picker_rows(&answer));
                         this.models_at = Some(std::time::Instant::now());
-                        this.no_model = false;
+                        this.no_model = None;
                     }
                     // Whatever was listed before, omp has no model now.
-                    Err(AskError::NoModel) => {
-                        this.models = Models::NoModel;
-                        this.no_model = true;
+                    Err(AskError::NoModel(cause)) => {
+                        this.models = Models::NoModel(cause);
+                        this.no_model = Some(cause);
                     }
                     // A refresh that fails leaves the list it had.
                     Err(AskError::Failed(error)) if keep => {
@@ -1515,8 +1526,8 @@ impl OmpWorkspace {
         if unsafe_mode.is_some() {
             self.unsafe_mode = unsafe_mode;
         }
-        if no_model(error) {
-            self.no_model = true;
+        if let Some(cause) = no_model(error) {
+            self.no_model = Some(cause);
         }
         message
     }
@@ -1748,10 +1759,13 @@ pub async fn close_probes(probes: &ProbeSet) {
     }
 }
 
-/// Whether a session did not open because omp has no model it can use
-/// ([`RpcError::no_model`]).
-pub fn no_model(error: &HostError) -> bool {
-    matches!(error, HostError::Rpc(error) if error.no_model())
+/// Why, when a session did not open because omp has no model it can use
+/// ([`RpcError::no_model_cause`]).
+pub fn no_model(error: &HostError) -> Option<NoModelCause> {
+    match error {
+        HostError::Rpc(error) => error.no_model_cause(),
+        _ => None,
+    }
 }
 
 /// What an open failure says, and the approval mode it found when that is
@@ -1789,10 +1803,12 @@ pub fn describe(error: &HostError) -> (String, Option<String>) {
             &[("error", error.to_string().as_str())],
         ),
         HostError::Cli(message) => tr_with("omp.error.omp", &[("error", message.as_str())]),
-        // Not omp's exit status: what is missing, and the banner leads to
-        // the providers page.
-        HostError::Rpc(error) if error.no_model() => tr("omp.error.no_model"),
-        HostError::Rpc(error) => tr_with("omp.error.omp", &[("error", error.to_string().as_str())]),
+        HostError::Rpc(error) => match error.no_model_cause() {
+            // Not omp's exit status: what is missing, and the banner leads
+            // to where it is fixed.
+            Some(cause) => no_model_text(cause),
+            None => tr_with("omp.error.omp", &[("error", error.to_string().as_str())]),
+        },
     };
     (message, None)
 }
@@ -1808,8 +1824,8 @@ mod tests {
     use std::time::Duration;
 
     use ::omp::{
-        EndReason, Event, ExitInfo, HostError, HostEvent, OmpBinary, ProfileDir, RpcError,
-        UiAnswer, UiRequest, Version,
+        EndReason, Event, ExitInfo, HostError, HostEvent, NoModelCause, OmpBinary, ProfileDir,
+        RpcError, UiAnswer, UiRequest, Version,
     };
     use serde_json::json;
 
@@ -2145,6 +2161,9 @@ mod tests {
     /// The first stderr line of omp 19.8.1 on a profile without a model.
     const NO_MODEL_STDERR: &str = "No default model selected. Use /login, set an API key environment variable, or select a local model with /model or --model.";
 
+    /// And where `enabledModels` matches no model with credentials.
+    const NO_ENABLED_STDERR: &str = "No model available matching enabledModels (anthropic/*) with usable credentials. Configure auth for an allowed provider or adjust enabledModels.";
+
     fn exited(stderr: &str) -> HostError {
         HostError::Rpc(RpcError::Exited(ExitInfo {
             status: Some(1),
@@ -2155,7 +2174,7 @@ mod tests {
     #[test]
     fn a_start_without_a_model_names_what_is_missing_and_not_omps_exit() {
         let error = exited(NO_MODEL_STDERR);
-        assert!(no_model(&error));
+        assert_eq!(no_model(&error), Some(NoModelCause::NoModel));
         let (message, unsafe_mode) = describe(&error);
         assert!(unsafe_mode.is_none());
         assert!(message.contains("no model"), "{message}");
@@ -2163,12 +2182,23 @@ mod tests {
             !message.contains("exited") && !message.contains("No default model selected"),
             "omp's own exit text is shown: {message}"
         );
+        // enabledModels that matches nothing is not a new profile: the text
+        // names the setting, and does not tell a signed-in user to sign in.
+        let filtered = exited(NO_ENABLED_STDERR);
+        assert_eq!(no_model(&filtered), Some(NoModelCause::EnabledModels));
+        let (message, _) = describe(&filtered);
+        assert!(message.contains("enabledModels"), "{message}");
+        assert!(!message.contains("no model yet"), "{message}");
+        assert!(
+            !message.contains("exited") && !message.contains("usable credentials"),
+            "omp's own exit text is shown: {message}"
+        );
         // Every other exit keeps its text and raises nothing.
         let crash = exited("panic: something else");
-        assert!(!no_model(&crash));
+        assert_eq!(no_model(&crash), None);
         let (message, _) = describe(&crash);
         assert!(message.contains("exited"), "{message}");
-        assert!(!no_model(&HostError::InUse));
+        assert_eq!(no_model(&HostError::InUse), None);
     }
 
     /// A stand-in for omp that writes `stderr` and exits with status 1.
@@ -2199,12 +2229,26 @@ mod tests {
             Duration::from_secs(20),
         )
         .await;
-        assert_eq!(listed, Err(AskError::NoModel));
-        assert!(
-            AskError::NoModel.to_string().contains("no model"),
-            "{}",
-            AskError::NoModel
-        );
+        assert_eq!(listed, Err(AskError::NoModel(NoModelCause::NoModel)));
+        let text = AskError::NoModel(NoModelCause::NoModel).to_string();
+        assert!(text.contains("no model"), "{text}");
+
+        let dir = tempfile::tempdir().unwrap();
+        let listed = probe_models(
+            failing_omp(dir.path(), NO_ENABLED_STDERR),
+            ProfileDir::new(dir.path().join("profile")),
+            ProbeSet::default(),
+            Duration::from_secs(20),
+        )
+        .await;
+        assert_eq!(listed, Err(AskError::NoModel(NoModelCause::EnabledModels)));
+        let text = AskError::NoModel(NoModelCause::EnabledModels).to_string();
+        assert!(text.contains("enabledModels"), "{text}");
+        // The notes the providers page shows for the two causes exist.
+        for cause in [NoModelCause::NoModel, NoModelCause::EnabledModels] {
+            let key = state::omp::ListState::Unanswered(cause).note_key().unwrap();
+            assert_ne!(crate::i18n::tr(key), key, "{key} has no text");
+        }
 
         let dir = tempfile::tempdir().unwrap();
         let listed = probe_models(

@@ -10,27 +10,49 @@ pub struct ExitInfo {
     pub stderr_tail: Vec<String>,
 }
 
+/// Why omp has no model to start on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoModelCause {
+    /// Nothing is signed in, no provider key is in the environment and no
+    /// local engine answers: sign in to a provider or add a model.
+    NoModel,
+    /// `enabledModels` is set and matches no model with credentials: the
+    /// profile may well be signed in, and the setting is what to adjust.
+    EnabledModels,
+}
+
 /// The fixed parts of the two messages omp writes to stderr before it exits
 /// with status 1 because it has no model to start on (checked on omp 19.8.1,
-/// in rpc-ui mode with and without `--no-session`): nothing is signed in, no
-/// provider key is in the environment and no local engine answers; or
-/// `enabledModels` is set and matches no model with credentials.
-const NO_MODEL_MESSAGES: [&str; 2] = [
-    "No default model selected",
-    "No model available matching enabledModels",
+/// in rpc-ui mode with and without `--no-session`).
+const NO_MODEL_MESSAGES: [(&str, NoModelCause); 2] = [
+    ("No default model selected", NoModelCause::NoModel),
+    (
+        "No model available matching enabledModels",
+        NoModelCause::EnabledModels,
+    ),
 ];
 
 impl ExitInfo {
     /// Whether omp refused to start because the profile has no usable model:
-    /// exit status 1 and one of omp's two messages for it in the stderr
-    /// tail. A model that was named and is gone (`Model "..." not found`) and
-    /// every other exit are not that.
+    /// see [`ExitInfo::no_model_cause`].
     pub fn no_model(&self) -> bool {
-        self.status == Some(1)
-            && self
-                .stderr_tail
+        self.no_model_cause().is_some()
+    }
+
+    /// Why omp refused to start for want of a usable model: exit status 1
+    /// and one of omp's two messages for it in the stderr tail. A model that
+    /// was named and is gone (`Model "..." not found`) and every other exit
+    /// give `None`.
+    pub fn no_model_cause(&self) -> Option<NoModelCause> {
+        if self.status != Some(1) {
+            return None;
+        }
+        self.stderr_tail.iter().find_map(|line| {
+            NO_MODEL_MESSAGES
                 .iter()
-                .any(|line| NO_MODEL_MESSAGES.iter().any(|fixed| line.contains(fixed)))
+                .find(|(fixed, _)| line.contains(fixed))
+                .map(|(_, cause)| *cause)
+        })
     }
 }
 

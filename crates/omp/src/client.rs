@@ -14,7 +14,7 @@
 //! - the supervisor owns the [`Child`], kills it on request (client dropped,
 //!   `close` grace over, stdout framing lost) and publishes its exit status.
 
-use crate::event::{Event, ExitInfo, PromptStatus, UiAnswer};
+use crate::event::{Event, ExitInfo, NoModelCause, PromptStatus, UiAnswer};
 use crate::frame::{FrameDecoder, FrameError, MAX_FRAME_BYTES};
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -126,7 +126,15 @@ impl RpcError {
     /// ([`ExitInfo::no_model`]): nothing that needs an RPC child works until
     /// a provider is signed in or a model is added.
     pub fn no_model(&self) -> bool {
-        matches!(self, RpcError::Exited(info) if info.no_model())
+        self.no_model_cause().is_some()
+    }
+
+    /// Why, when [`RpcError::no_model`].
+    pub fn no_model_cause(&self) -> Option<NoModelCause> {
+        match self {
+            RpcError::Exited(info) => info.no_model_cause(),
+            _ => None,
+        }
     }
 }
 

@@ -5,8 +5,8 @@
 mod client {
     use omp::frame::{FrameError, MAX_FRAME_BYTES};
     use omp::{
-        Event, ExitInfo, MAX_PROMPT_BYTES, PromptStatus, RpcClient, RpcError, SpawnConfig,
-        StreamingBehavior, UiAnswer,
+        Event, ExitInfo, MAX_PROMPT_BYTES, NoModelCause, PromptStatus, RpcClient, RpcError,
+        SpawnConfig, StreamingBehavior, UiAnswer,
     };
     use serde_json::{Value, json};
     use std::path::{Path, PathBuf};
@@ -128,6 +128,14 @@ mod client {
         ] {
             let err = start_failure(&with_tail(first), 1).await;
             assert!(err.no_model(), "{first}: {err:?}");
+            // The two are told apart: a new profile is told to sign in, a
+            // profile whose enabledModels matches nothing to adjust that.
+            let cause = if first.contains("enabledModels") {
+                NoModelCause::EnabledModels
+            } else {
+                NoModelCause::NoModel
+            };
+            assert_eq!(err.no_model_cause(), Some(cause), "{first}");
         }
         // A model that is named and gone, a crash, and the same words under
         // another status are not that state.
@@ -142,6 +150,7 @@ mod client {
             message: "No default model selected".to_owned(),
         };
         assert!(!refused.no_model());
+        assert_eq!(refused.no_model_cause(), None);
     }
 
     /// More frames than the event channel holds: whatever follows waits in

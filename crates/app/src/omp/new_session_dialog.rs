@@ -41,6 +41,8 @@ pub enum NewSessionDialogEvent {
     /// Close, and show the providers page: omp has no model to start a
     /// session on.
     Providers,
+    /// Close, and show omp's settings: `enabledModels` matches no model.
+    Settings,
 }
 
 pub struct NewSessionDialog {
@@ -303,11 +305,14 @@ impl NewSessionDialog {
         let note = match &models {
             Models::Loading | Models::Unknown => Some(tr("omp.dialog.models_loading")),
             Models::Failed(error) => Some(tr_with("omp.dialog.models_failed", &[("error", error)])),
-            Models::NoModel => Some(tr("omp.error.no_model")),
+            Models::NoModel(cause) => Some(super::workspace::no_model_text(*cause)),
             Models::Ready(rows) if rows.is_empty() => Some(tr("omp.dialog.models_none")),
             Models::Ready(_) => None,
         };
-        let no_model = matches!(models, Models::NoModel);
+        let no_model = match &models {
+            Models::NoModel(cause) => Some(*cause),
+            _ => None,
+        };
         let dialog = cx.entity();
         let selected = self.model.clone();
         let value = match (&selected, restore) {
@@ -385,15 +390,24 @@ impl NewSessionDialog {
                     .text_color(theme::text_muted())
                     .child(note)
             }))
-            .children(no_model.then(|| {
+            .children(no_model.map(|cause| {
+                let enabled = cause == ::omp::NoModelCause::EnabledModels;
                 div().pl(px(LABEL_WIDTH + 12.)).child(
                     Button::new("omp-dialog-providers")
                         .small()
                         .outline()
-                        .label(tr("omp.providers.button"))
-                        .on_click(
-                            cx.listener(|_, _, _, cx| cx.emit(NewSessionDialogEvent::Providers)),
-                        ),
+                        .label(tr(if enabled {
+                            "common.settings"
+                        } else {
+                            "omp.providers.button"
+                        }))
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(if enabled {
+                                NewSessionDialogEvent::Settings
+                            } else {
+                                NewSessionDialogEvent::Providers
+                            })
+                        })),
                 )
             }))
     }

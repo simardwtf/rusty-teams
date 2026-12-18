@@ -96,3 +96,50 @@ fn the_thinking_slider_runs_over_the_models_own_steps() {
     assert_eq!(thinking_level(&m, 9), Some("high"));
     assert_eq!(thinking_level(&model("a", "b", &[], None), 0), None);
 }
+
+#[test]
+fn a_profile_without_a_model_lists_the_recorded_providers_and_marks_none() {
+    use omp::NoModelCause;
+    use state::omp::{ListState, providers_without_answer};
+
+    // What omp answered is what the page shows, signed in or not.
+    let listed = ProvidersModel::build(&[provider("anthropic", "Anthropic", true)], &[], &[]);
+    assert_eq!(listed.state(), ListState::Listed);
+    assert!(listed.state().shows_sign_in_state());
+    assert_eq!(listed.state().cause(), None);
+    assert_eq!(listed.state().note_key(), None);
+
+    for (cause, note) in [
+        (NoModelCause::NoModel, "omp.providers.no_model"),
+        (
+            NoModelCause::EnabledModels,
+            "omp.providers.no_enabled_models",
+        ),
+    ] {
+        let (infos, state) = providers_without_answer(cause);
+        // The recorded table, none of it marked signed in, and the page is
+        // told it cannot say where the user is signed in.
+        assert!(infos.len() > 50, "{} providers", infos.len());
+        assert!(infos.iter().all(|p| !p.authenticated));
+        assert!(infos.iter().any(|p| p.id == "anthropic"));
+        assert_eq!(state.cause(), Some(cause));
+        assert!(!state.shows_sign_in_state());
+        assert_eq!(state.note_key(), Some(note));
+
+        let model = ProvidersModel::build(&infos, &[], &[]).with_state(state);
+        assert_eq!(model.state(), state);
+        let keys: Vec<_> = model.providers().iter().filter(|p| p.key_login).collect();
+        assert!(!keys.is_empty(), "key sign-in still offered");
+        assert!(
+            model.providers().iter().any(|p| !p.key_login),
+            "browser sign-in too"
+        );
+    }
+    // The two causes read differently: one says sign in, one says enabledModels.
+    assert_ne!(
+        providers_without_answer(NoModelCause::NoModel).1,
+        providers_without_answer(NoModelCause::EnabledModels).1
+    );
+    // An answer from omp lifts the state.
+    assert_eq!(ListState::default(), ListState::Listed);
+}

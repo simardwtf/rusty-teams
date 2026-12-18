@@ -9,10 +9,11 @@
 //! ([`::omp::ConfigStore`]); `models.yml` is merged, never rewritten.
 //!
 //! While the profile has no model omp cannot be asked for anything
-//! ([`AskError::NoModel`]): the providers then come from
-//! [`login::known_providers`], all shown as signed out, and both ways of
-//! signing in still work (`omp login` needs no model). The page says so, and
-//! reads omp's own list again after a sign-in.
+//! ([`AskError::NoModel`]): the providers then come from the recorded table
+//! ([`providers_without_answer`]), without a word on who is signed in, and
+//! both ways of signing in still work (`omp login` needs no model). The page
+//! says why omp cannot be asked, and reads omp's own list again after a
+//! sign-in.
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -27,7 +28,8 @@ use gpui_kit::component::{Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use state::omp::{
-    ConfigWrite, DISABLED_KEY, ProviderRow, ProvidersModel, ROLES_KEY, RoleAssignments, string_list,
+    ConfigWrite, DISABLED_KEY, ListState, ProviderRow, ProvidersModel, ROLES_KEY, RoleAssignments,
+    providers_without_answer, string_list,
 };
 
 use super::model_picker::{OmpModelPicker, PickerEvent};
@@ -94,9 +96,9 @@ pub struct OmpProvidersPage {
     load: Load,
     loading: bool,
     infos: Vec<ProviderInfo>,
-    /// omp has no model yet: the providers are the recorded ones, none
-    /// shown as signed in.
-    no_model: bool,
+    /// Where the providers came from: omp, or the recorded table while omp
+    /// has no model and cannot be asked.
+    list_state: ListState,
     disabled: Vec<String>,
     model: ProvidersModel,
     roles: RoleAssignments,
@@ -180,7 +182,7 @@ impl OmpProvidersPage {
             load: Load::Loading,
             loading: false,
             infos: Vec::new(),
-            no_model: false,
+            list_state: ListState::Listed,
             disabled: Vec::new(),
             model: ProvidersModel::default(),
             roles: RoleAssignments::default(),
@@ -229,7 +231,8 @@ impl OmpProvidersPage {
         cx: &mut Context<Self>,
     ) {
         let offering: Vec<String> = rows.iter().map(|row| row.provider.clone()).collect();
-        self.model = ProvidersModel::build(&infos, &disabled, &offering);
+        self.model =
+            ProvidersModel::build(&infos, &disabled, &offering).with_state(self.list_state);
         self.infos = infos;
         self.disabled = disabled;
         self.roles = roles.clone();
@@ -280,24 +283,28 @@ impl OmpProvidersPage {
                 .await;
             // omp answers nothing while it has no model: the providers it
             // can sign in to are the recorded ones, and it offers no model.
-            let (infos, rows, no_model) = match asked {
-                Ok((infos, rows)) => (infos, rows, false),
-                Err(AskError::NoModel) => (login::known_providers(), Vec::new(), true),
+            let (infos, rows, state) = match asked {
+                Ok((infos, rows)) => (infos, rows, ListState::Listed),
+                Err(AskError::NoModel(cause)) => {
+                    let (infos, state) = providers_without_answer(cause);
+                    (infos, Vec::new(), state)
+                }
                 Err(AskError::Failed(error)) => return Err(error),
             };
             let disabled = store.get(DISABLED_KEY).await.ok().and_then(|e| e.value);
             let roles = store.get(ROLES_KEY).await.ok().and_then(|e| e.value);
-            Ok::<_, String>((infos, rows, disabled, roles, no_model))
+            Ok::<_, String>((infos, rows, disabled, roles, state))
         });
         cx.spawn(async move |this, cx| {
             let listed = listed.await;
             this.update(cx, |this, cx| {
                 this.loading = false;
                 match listed {
-                    Ok(Ok((infos, rows, disabled, roles, no_model))) => {
-                        this.no_model = no_model;
-                        this.workspace
-                            .update(cx, |workspace, cx| workspace.set_no_model(no_model, cx));
+                    Ok(Ok((infos, rows, disabled, roles, state))) => {
+                        this.list_state = state;
+                        this.workspace.update(cx, |workspace, cx| {
+                            workspace.set_no_model(state.cause(), cx)
+                        });
                         this.adopt(
                             infos,
                             rows,
@@ -761,21 +768,25 @@ impl OmpProvidersPage {
                             .text_size(px(13.))
                             .child(row.name.clone()),
                     )
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_size(px(11.))
-                            .text_color(if row.authenticated {
-                                theme::accent_text()
-                            } else {
-                                theme::text_faint()
-                            })
-                            .child(tr(if row.authenticated {
-                                "omp.providers.signed_in"
-                            } else {
-                                "omp.providers.signed_out_state"
-                            })),
-                    )
+                    // Only omp knows who is signed in: a list it did not
+                    // give says nothing about it.
+                    .when(self.model.state().shows_sign_in_state(), |line| {
+                        line.child(
+                            div()
+                                .flex_none()
+                                .text_size(px(11.))
+                                .text_color(if row.authenticated {
+                                    theme::accent_text()
+                                } else {
+                                    theme::text_faint()
+                                })
+                                .child(tr(if row.authenticated {
+                                    "omp.providers.signed_in"
+                                } else {
+                                    "omp.providers.signed_out_state"
+                                })),
+                        )
+                    })
                     .child(button),
             );
         }
@@ -1096,8 +1107,9 @@ impl Render for OmpProvidersPage {
                 });
                 // Said first: it explains why nothing is shown as signed in.
                 let no_model = self
-                    .no_model
-                    .then(|| widgets::note(tr("omp.providers.no_model"), theme::amber()));
+                    .list_state
+                    .note_key()
+                    .map(|key| widgets::note(tr(key), theme::amber()));
                 let flow = self.flow_card(cx);
                 let content = v_flex()
                     .w_full()

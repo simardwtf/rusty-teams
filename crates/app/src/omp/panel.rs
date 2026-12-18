@@ -259,8 +259,10 @@ impl OmpPanel {
                 }
                 this.composer_input
                     .update(cx, |input, cx| input.focus(window, cx));
-                if matches!(event, NewSessionDialogEvent::Providers) {
-                    this.open_providers(window, cx);
+                match event {
+                    NewSessionDialogEvent::Providers => this.open_providers(window, cx),
+                    NewSessionDialogEvent::Settings => this.open_settings(window, cx),
+                    NewSessionDialogEvent::Close => {}
                 }
                 cx.notify();
             },
@@ -515,7 +517,10 @@ impl OmpPanel {
                     .into_any_element(),
             );
         }
-        if workspace.no_model {
+        if let Some(cause) = workspace.no_model {
+            // A new profile is fixed on the providers page; enabledModels
+            // that matches nothing is fixed in the settings.
+            let enabled = cause == ::omp::NoModelCause::EnabledModels;
             let providers = panel.clone();
             banners.push(
                 h_flex()
@@ -531,14 +536,28 @@ impl OmpPanel {
                             .flex_1()
                             .min_w_0()
                             .text_size(px(13.))
-                            .child(tr("omp.banner.no_model")),
+                            .child(tr(if enabled {
+                                "omp.banner.no_enabled_models"
+                            } else {
+                                "omp.banner.no_model"
+                            })),
                     )
                     .child(
                         Button::new("omp-no-model-providers")
                             .small()
-                            .label(tr("omp.providers.button"))
+                            .label(tr(if enabled {
+                                "common.settings"
+                            } else {
+                                "omp.providers.button"
+                            }))
                             .on_click(move |_, window, cx| {
-                                providers.update(cx, |this, cx| this.open_providers(window, cx))
+                                providers.update(cx, |this, cx| {
+                                    if enabled {
+                                        this.open_settings(window, cx)
+                                    } else {
+                                        this.open_providers(window, cx)
+                                    }
+                                })
                             }),
                     )
                     .into_any_element(),

@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 
-use omp::{ModelRow, ProviderInfo, login::accepts_key};
+use omp::{ModelRow, NoModelCause, ProviderInfo, login::accepts_key};
 use serde_json::{Value, json};
 
 /// The setting that lists providers omp does not use.
@@ -50,11 +50,55 @@ pub struct EngineRow {
     pub disabled: bool,
 }
 
+/// Where the list of providers came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ListState {
+    /// omp answered: who is signed in is known.
+    #[default]
+    Listed,
+    /// omp could not be asked, it has no model to start on: the list is the
+    /// recorded one, and who is signed in is not known.
+    Unanswered(NoModelCause),
+}
+
+impl ListState {
+    /// Whether the rows may say who is signed in.
+    pub fn shows_sign_in_state(self) -> bool {
+        self == ListState::Listed
+    }
+
+    /// Why omp could not be asked, which the panel's banner and the model
+    /// list also show.
+    pub fn cause(self) -> Option<NoModelCause> {
+        match self {
+            ListState::Listed => None,
+            ListState::Unanswered(cause) => Some(cause),
+        }
+    }
+
+    /// The locale key of the note the page shows above the list.
+    pub fn note_key(self) -> Option<&'static str> {
+        self.cause().map(|cause| match cause {
+            NoModelCause::NoModel => "omp.providers.no_model",
+            NoModelCause::EnabledModels => "omp.providers.no_enabled_models",
+        })
+    }
+}
+
+/// The providers to list when omp could not be asked for them (it has no
+/// model to start on): the recorded table with none signed in, and the state
+/// that says so. The page falls back to this when its request fails with
+/// [`omp::RpcError::no_model_cause`].
+pub fn providers_without_answer(cause: NoModelCause) -> (Vec<ProviderInfo>, ListState) {
+    (omp::known_providers(), ListState::Unanswered(cause))
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ProvidersModel {
     providers: Vec<ProviderRow>,
     engines: Vec<EngineRow>,
     disabled: Vec<String>,
+    state: ListState,
 }
 
 fn engine_name(id: &str) -> Option<&'static str> {
@@ -101,7 +145,18 @@ impl ProvidersModel {
             providers: rows,
             engines,
             disabled: disabled.to_vec(),
+            state: ListState::Listed,
         }
+    }
+
+    /// Marks where the list came from; see [`providers_without_answer`].
+    pub fn with_state(mut self, state: ListState) -> Self {
+        self.state = state;
+        self
+    }
+
+    pub fn state(&self) -> ListState {
+        self.state
     }
 
     pub fn providers(&self) -> &[ProviderRow] {

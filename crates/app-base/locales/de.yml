@@ -2842,6 +2842,7 @@ omp:
   banner:
     unsafe: "Werkzeuge würden ohne Nachfrage laufen: tools.approvalMode von omp ist %{mode}. Sitzungen bleiben geschlossen, bis wieder gefragt wird."
     no_model: "omp hat noch kein Modell, darum startet keine Sitzung. Bei einem Anbieter anmelden oder ein lokales oder eigenes Modell hinzufügen."
+    no_enabled_models: "Keine Sitzung kann starten: Die omp-Einstellung enabledModels passt zu keinem Modell eines Anbieters, bei dem Sie angemeldet sind. enabledModels in den Einstellungen anpassen oder bei einem erlaubten Anbieter anmelden."
   dialog:
     new_title: Neue Sitzung
     restore_title: Modell wählen
@@ -2876,6 +2877,7 @@ omp:
     transcript: "Der Verlauf konnte nicht gelesen werden: %{error}"
     picker_timeout: omp hat die Modelle nicht rechtzeitig aufgelistet.
     no_model: "omp hat noch kein Modell. Unter Anbieter und Modelle bei einem Anbieter anmelden oder ein Modell hinzufügen."
+    no_enabled_models: "Kein Modell passt zur omp-Einstellung enabledModels und gehört zu einem Anbieter, bei dem Sie angemeldet sind. enabledModels in den omp-Einstellungen anpassen oder bei einem erlaubten Anbieter anmelden."
 
     bridge_allowed: "Die Teams-Brücke ist an, und die omp-Konfiguration dieses Ordners führt %{tools} ohne Nachfrage aus. Entferne diese tools.approval-Regel oder schalte die Brücke aus."
 
@@ -2949,6 +2951,7 @@ omp:
     title: Anbieter und Modelle
     button: Anbieter und Modelle
     no_model: "omp hat noch kein Modell. Melden Sie sich unten bei einem Anbieter an oder fügen Sie einen eigenen Anbieter hinzu. Bis dahin stammt diese Liste aus der App: Sie zeigt nicht, wo Sie angemeldet sind, und Abmelden ist hier nicht möglich."
+    no_enabled_models: "omp kann Ihre Anbieter erst auflisten, wenn ein Modell aktiviert ist: Die Einstellung enabledModels passt zu keinem Modell eines Anbieters, bei dem Sie angemeldet sind. Passen Sie enabledModels in den omp-Einstellungen an. Die Liste unten stammt aus der App: Sie zeigt nicht, wo Sie angemeldet sind, und Abmelden ist hier nicht möglich."
     loading: Anbieter und Modelle werden gelesen...
     failed: "Die Anbieter konnten nicht gelesen werden: %{error}"
     providers: Anbieter
