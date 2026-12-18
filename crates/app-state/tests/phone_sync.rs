@@ -306,13 +306,18 @@ impl Fixture {
         }
     }
 
-    /// Every event emitted so far, in order.
+    /// Every event emitted so far, in order (reads until nothing more arrives).
     async fn drain(&mut self) -> Vec<SyncEvent> {
-        settle().await;
-        while let Ok(event) = self.events.try_recv() {
-            self.seen.push(event);
+        loop {
+            settle().await;
+            let before = self.seen.len();
+            while let Ok(event) = self.events.try_recv() {
+                self.seen.push(event);
+            }
+            if self.seen.len() == before {
+                return std::mem::take(&mut self.seen);
+            }
         }
-        std::mem::take(&mut self.seen)
     }
 }
 
@@ -1136,4 +1141,156 @@ async fn shutdown_stops_polling_and_sending() {
     assert_eq!(f.sync.send(f.conv, "hi").await, Err(SendError::Stopped));
     assert!(f.state.has_changed().is_err(), "the state channel closed");
     assert!(stub.sent().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_consumer_that_never_reads_holds_back_neither_sends_nor_polls() {
+    let stub = Stub::new();
+    let at = Utc::now() - TimeDelta::minutes(5);
+    // News in more conversations than the event channel holds.
+    let flood: Vec<ProviderSms> = (0..300)
+        .map(|i| ProviderSms {
+            peer: SmsPeer::other(&format!("SENDER{i}")).unwrap(),
+            ..incoming(&format!("f{i}"), "hi", at)
+        })
+        .collect();
+    stub.on_fetch(Ok(flood));
+    // More news for one conversation in the next two polls, still unread.
+    stub.on_fetch(Ok(vec![
+        incoming("n1", "one", at),
+        incoming("n2", "two", at),
+    ]));
+    stub.on_fetch(Ok(vec![incoming("n3", "three", at)]));
+    stub.on_send(Ok(SendOutcome::Rejected {
+        reason: "busy".into(),
+    }));
+    let mut f = Fixture::start(&stub, focused()).await;
+    let id = f.sync.send(f.conv, "still goes out").await.unwrap();
+    tokio::time::timeout(Duration::from_secs(60), stub.wait_sends(1))
+        .await
+        .expect("the send reached the provider");
+    settle().await;
+    assert_eq!(f.row(id).status, MessageStatus::Rejected);
+    f.sync.retry_send(id).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(60), stub.wait_sends(2))
+        .await
+        .expect("the retry reached the provider");
+    settle().await;
+    assert_eq!(f.row(id).status, MessageStatus::Sent);
+    tokio::time::timeout(Duration::from_secs(600), stub.wait_fetches(4))
+        .await
+        .expect("polling went on");
+    // Nothing was lost; what piled up was merged per message and per conversation.
+    let events = f.drain().await;
+    let senders = events
+        .iter()
+        .filter(|e| matches!(e, SyncEvent::Received { conv, count: 1 } if *conv != f.conv))
+        .count();
+    assert_eq!(senders, 300);
+    let mine: Vec<&SyncEvent> = events
+        .iter()
+        .filter(|e| matches!(e, SyncEvent::Received { conv, .. } if *conv == f.conv))
+        .collect();
+    assert_eq!(
+        mine,
+        [&SyncEvent::Received {
+            conv: f.conv,
+            count: 3
+        }]
+    );
+    let changed = events
+        .iter()
+        .filter(|e| **e == SyncEvent::MessageChanged(id))
+        .count();
+    assert_eq!(changed, 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn rejection_answered_as_an_error_is_recorded_as_rejected() {
+    let stub = Stub::new();
+    stub.on_send(Err(ProviderError::Rejected("invalid_dst".into())));
+    let mut f = Fixture::start(&stub, background()).await;
+    let id = f.sync.send(f.conv, "hello").await.unwrap();
+    f.wait_status(id, MessageStatus::Rejected).await;
+    assert_eq!(f.row(id).reject_reason.as_deref(), Some("invalid_dst"));
+    // Not "will send when online": a successful poll sends nothing.
+    f.sync.poll_now();
+    stub.wait_fetches(2).await;
+    settle().await;
+    assert_eq!(stub.sent().len(), 1);
+    assert_eq!(f.row(id).status, MessageStatus::Rejected);
+}
+
+#[tokio::test(start_paused = true)]
+async fn sent_with_a_provider_id_already_stored_is_unconfirmed_and_never_resent() {
+    let stub = Stub::new();
+    stub.on_send(Ok(SendOutcome::Sent {
+        provider_id: "p-held".into(),
+    }));
+    let mut f = Fixture::start(&stub, background()).await;
+    f.store()
+        .upsert_provider(&incoming("p-held", "earlier", Utc::now()))
+        .unwrap();
+    let id = f.sync.send(f.conv, "hello").await.unwrap();
+    f.wait_status(id, MessageStatus::Unknown).await;
+    assert_eq!(f.row(id).provider_id, None);
+    tokio::time::sleep(Duration::from_secs(3600)).await;
+    assert_eq!(stub.sent().len(), 1);
+    assert_eq!(f.row(id).status, MessageStatus::Unknown);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_answer_that_cannot_be_stored_is_retried_and_its_copy_waits() {
+    let stub = Stub::new();
+    stub.on_send(Ok(SendOutcome::Sent {
+        provider_id: "p-late".into(),
+    }));
+    let mut f = Fixture::start(&stub, background()).await;
+    // The store refuses to mark anything sent for now.
+    f.store()
+        .with_connection(|c| {
+            c.execute_batch(
+                "CREATE TRIGGER no_sent BEFORE UPDATE OF status ON phone_messages
+                 WHEN NEW.status = 'sent' BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END;",
+            )
+        })
+        .unwrap();
+    let id = f.sync.send(f.conv, "hello").await.unwrap();
+    stub.wait_sends(1).await;
+    settle().await;
+    assert_eq!(f.row(id).status, MessageStatus::Sending);
+    // A copy polled meanwhile still waits for the stored answer.
+    stub.on_fetch(Ok(vec![sent_copy("p-late", "hello", f.row(id).created_at)]));
+    f.sync.poll_now();
+    stub.wait_fetches(2).await;
+    settle().await;
+    assert_eq!(f.rows().len(), 1);
+    f.store()
+        .with_connection(|c| c.execute_batch("DROP TRIGGER no_sent"))
+        .unwrap();
+    f.wait_status(id, MessageStatus::Sent).await;
+    assert_eq!(f.row(id).provider_id.as_deref(), Some("p-late"));
+    assert_eq!(f.rows().len(), 1);
+    assert_eq!(stub.sent().len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn stopped_waits_for_the_answer_of_a_send_in_flight() {
+    let stub = Stub::new();
+    let release = stub.on_send_held(Ok(SendOutcome::Sent {
+        provider_id: "p-1".into(),
+    }));
+    let f = Fixture::start(&stub, background()).await;
+    let id = f.sync.send(f.conv, "bye").await.unwrap();
+    stub.wait_sends(1).await;
+    f.sync.shutdown();
+    assert!(
+        tokio::time::timeout(Duration::from_secs(60), f.sync.stopped())
+            .await
+            .is_err(),
+        "the provider has not answered yet"
+    );
+    release.send(()).unwrap();
+    f.sync.stopped().await;
+    assert_eq!(f.row(id).status, MessageStatus::Sent);
 }

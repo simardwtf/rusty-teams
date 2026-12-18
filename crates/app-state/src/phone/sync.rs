@@ -11,13 +11,16 @@
 //! the first one goes back [`SyncConfig::backfill_days`]. Unconfirmed sends are reconciled
 //! before the batch is stored, the batch is deduplicated by provider id, and `last_seen` moves
 //! only once the batch is stored. Sending is in [`super::send`]. Store work runs on the blocking
-//! pool; the store mutex is never held across an await.
+//! pool; the store mutex is never held across an await. Events never hold the service back (see
+//! [`EventSink`]).
 
+use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::future::{Future, pending};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, Once, PoisonError};
+use std::sync::{Arc, Mutex, Once, PoisonError};
 use std::time::Duration;
 
 use chrono::{DateTime, Days, NaiveTime, TimeDelta, Utc};
@@ -29,7 +32,7 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep_until};
 
-use super::send::{self, InFlight, UsageReading, UsageTracker};
+use super::send::{self, InFlight};
 use crate::live_backoff::doubling;
 
 /// Poll interval while the app window is focused.
@@ -48,7 +51,7 @@ pub const MAX_RANGE_DAYS: u64 = 92;
 pub const BACKFILL_DAYS: u16 = 30;
 /// Largest backfill setting.
 pub const MAX_BACKFILL_DAYS: u16 = 90;
-/// Events kept for a slow reader before the service waits for it.
+/// Capacity of the consumer's event channel; beyond it [`EventSink`] merges a backlog.
 const EVENT_BUFFER: usize = 256;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -114,21 +117,23 @@ pub(super) struct Shared {
     backfill_days: u16,
     /// Startup recovery (`sending → unknown`), before any other store work of this service.
     recovered: Once,
-    /// Sends between their claim and their recorded outcome. Changed and read only with the
-    /// store locked.
-    in_flight: Mutex<Vec<InFlight>>,
+    /// Sends between their claim and their stored answer. Changed only with the store locked;
+    /// [`SyncHandle::stopped`] waits for it to empty.
+    pub(super) in_flight: watch::Sender<Vec<InFlight>>,
     pub(super) paused: AtomicBool,
     pub(super) closed: AtomicBool,
-    events: mpsc::Sender<SyncEvent>,
-    pub(super) usage: UsageTracker,
+    events: EventSink,
+    /// Daily level last emitted. Changed only with the store locked.
+    pub(super) usage: Mutex<DailyUsage>,
 }
 
 impl Shared {
-    /// Runs `f` on the blocking pool with the store locked.
+    /// Runs `f` on the blocking pool with the store locked. `None` when the runtime is shutting
+    /// down and dropped the task before it ran.
     pub(super) async fn with_store<T: Send + 'static>(
         self: &Arc<Self>,
         f: impl FnOnce(&Self, &PhoneStore) -> T + Send + 'static,
-    ) -> T {
+    ) -> Option<T> {
         let shared = Arc::clone(self);
         let task = tokio::task::spawn_blocking(move || {
             let store = shared.store.lock().unwrap_or_else(PoisonError::into_inner);
@@ -142,20 +147,15 @@ impl Shared {
             f(&shared, &store)
         });
         match task.await {
-            Ok(value) => value,
-            Err(e) => std::panic::resume_unwind(e.into_panic()),
+            Ok(value) => Some(value),
+            Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
+            Err(_) => None,
         }
     }
 
-    pub(super) fn in_flight(&self) -> MutexGuard<'_, Vec<InFlight>> {
-        self.in_flight
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-    }
-
-    pub(super) async fn emit(&self, event: SyncEvent) {
-        // Nobody listening is fine; a slow reader holds back this task, never the store.
-        let _ = self.events.send(event).await;
+    /// Never waits (see [`EventSink`]).
+    pub(super) fn emit(&self, event: SyncEvent) {
+        self.events.send(event);
     }
 }
 
@@ -203,6 +203,19 @@ impl SyncHandle {
         self.command(Command::Shutdown);
     }
 
+    /// After [`Self::shutdown`]: resolves once every send already handed to the provider has its
+    /// answer stored. While a store write keeps failing the answer is retried, and this waits.
+    pub async fn stopped(&self) {
+        // A claim that passed the shutdown check holds the store lock until it is in flight.
+        let _ = self.shared.with_store(|_, _| ()).await;
+        let _ = self
+            .shared
+            .in_flight
+            .subscribe()
+            .wait_for(Vec::is_empty)
+            .await;
+    }
+
     fn command(&self, command: Command) {
         // After shutdown nobody receives: there is nothing left to drive.
         let _ = self.commands.send(command);
@@ -218,6 +231,11 @@ enum Command {
 }
 
 /// The SMS sync service; see the module docs.
+///
+/// To restart it on the same store, for example with new credentials: call
+/// [`SyncHandle::shutdown`], await [`SyncHandle::stopped`], then start the new service. Started
+/// earlier, the new service's startup recovery would turn a send still waiting for the
+/// provider's answer into `unknown`.
 pub struct SyncService;
 
 impl SyncService {
@@ -243,11 +261,11 @@ impl SyncService {
             rules: cfg.rules,
             backfill_days: cfg.backfill_days.clamp(1, MAX_BACKFILL_DAYS),
             recovered: Once::new(),
-            in_flight: Mutex::default(),
+            in_flight: watch::Sender::new(Vec::new()),
             paused: AtomicBool::new(false),
             closed: AtomicBool::new(false),
-            events: events_tx,
-            usage: UsageTracker::default(),
+            events: EventSink::new(events_tx),
+            usage: Mutex::new(DailyUsage::Ok),
         });
         let owner = Owner {
             shared: Arc::clone(&shared),
@@ -442,6 +460,8 @@ struct Polled {
 enum PollError {
     Provider(ProviderError),
     Store(phone_store::Error),
+    /// The runtime is shutting down.
+    Stopped,
 }
 
 impl fmt::Display for PollError {
@@ -449,6 +469,7 @@ impl fmt::Display for PollError {
         match self {
             Self::Provider(e) => e.fmt(f),
             Self::Store(e) => e.fmt(f),
+            Self::Stopped => f.write_str("the runtime is shutting down"),
         }
     }
 }
@@ -468,7 +489,8 @@ impl From<phone_store::Error> for PollError {
 async fn poll_once(shared: Arc<Shared>) -> Result<Polled, PollError> {
     let last_seen = shared
         .with_store(|shared, store| store.last_seen(&shared.account))
-        .await?;
+        .await
+        .ok_or(PollError::Stopped)??;
     let now = Utc::now();
     let query = FetchQuery {
         from: window_start(last_seen, now, shared.backfill_days),
@@ -476,16 +498,11 @@ async fn poll_once(shared: Arc<Shared>) -> Result<Polled, PollError> {
         did: None,
     };
     let batch = shared.provider.fetch_sms(query).await?;
-    let stored = shared
+    let queued = shared
         .with_store(move |shared, store| store_batch(shared, store, &batch, now))
-        .await?;
-    for event in stored.events {
-        shared.emit(event).await;
-    }
-    shared.report_usage(stored.usage).await;
-    Ok(Polled {
-        queued: stored.queued,
-    })
+        .await
+        .ok_or(PollError::Stopped)??;
+    Ok(Polled { queued })
 }
 
 /// Start of a poll window: [`OVERLAP`] before `last_seen`, or `backfill_days` back on the
@@ -505,24 +522,19 @@ fn window_start(
     from.max(oldest)
 }
 
-struct Stored {
-    events: Vec<SyncEvent>,
-    usage: Option<UsageReading>,
-    queued: bool,
-}
-
 /// The store side of a poll, under one store lock: unconfirmed sends are reconciled first (so
 /// their polled copies are duplicates below), the rest is stored except copies of sends still
-/// waiting for the provider's answer, then `last_seen` moves to the end of the window.
+/// waiting for the provider's answer, then `last_seen` moves to the end of the window. Returns
+/// whether messages wait in `queued`.
 fn store_batch(
     shared: &Shared,
     store: &PhoneStore,
     batch: &[ProviderSms],
     to: DateTime<Utc>,
-) -> phone_store::Result<Stored> {
+) -> phone_store::Result<bool> {
     // Sends enter and leave the in-flight list only with the store locked, as it is here.
     let (waiting, ready): (Vec<&ProviderSms>, Vec<&ProviderSms>) = {
-        let in_flight = shared.in_flight();
+        let in_flight = shared.in_flight.borrow();
         batch
             .iter()
             .partition(|sms| send::is_in_flight_copy(&in_flight, sms))
@@ -558,12 +570,13 @@ fn store_batch(
         .iter()
         .map(|sms| sms.at + OVERLAP)
         .fold(to, std::cmp::min);
+    // The rows are stored: tell about them even if a write below fails.
+    for event in events {
+        shared.emit(event);
+    }
+    shared.note_usage(store);
     store.set_last_seen(&shared.account, last_seen)?;
-    Ok(Stored {
-        events,
-        usage: shared.usage_now(store),
-        queued: !store.queued()?.is_empty(),
-    })
+    Ok(!store.queued()?.is_empty())
 }
 
 fn same_conversation(a: &ProviderSms, b: &ProviderSms) -> bool {
@@ -611,4 +624,112 @@ fn change_events(
         );
     }
     Ok(events)
+}
+
+/// Event delivery that never holds the service back (Ruling S29), after phone-sip's
+/// `EventSink`: events go into an unbounded queue that a forwarding task drains into the
+/// consumer's bounded channel. When the consumer stops reading, the forwarder merges its
+/// backlog instead of dropping events, so it grows only per distinct item: one
+/// `MessageChanged` per message, one `Received` per conversation (counts added up) and the
+/// newest `DailyUsage`.
+struct EventSink {
+    tx: mpsc::UnboundedSender<SyncEvent>,
+}
+
+impl EventSink {
+    fn new(out: mpsc::Sender<SyncEvent>) -> Self {
+        let (tx, rx) = mpsc::unbounded_channel();
+        tokio::spawn(forward(rx, out));
+        Self { tx }
+    }
+
+    fn send(&self, event: SyncEvent) {
+        // The forwarder ends only once the consumer is gone, and then nobody wants the event.
+        let _ = self.tx.send(event);
+    }
+}
+
+async fn forward(mut events: mpsc::UnboundedReceiver<SyncEvent>, out: mpsc::Sender<SyncEvent>) {
+    let mut backlog = Backlog::default();
+    loop {
+        tokio::select! {
+            biased;
+            event = events.recv() => match event {
+                Some(event) => backlog.push(event),
+                None => break,
+            },
+            permit = out.reserve(), if !backlog.is_empty() => {
+                let Ok(permit) = permit else { return };
+                if let Some(event) = backlog.pop() {
+                    permit.send(event);
+                }
+            }
+        }
+    }
+    // The service is gone: hand over what is left.
+    while let Some(event) = backlog.pop() {
+        if out.send(event).await.is_err() {
+            return;
+        }
+    }
+}
+
+/// Events the consumer has not taken yet, merged per item, in order of first arrival.
+#[derive(Default)]
+struct Backlog {
+    order: VecDeque<Pending>,
+    received: HashMap<ConversationId, u32>,
+    changed: HashSet<MessageId>,
+    usage: Option<DailyUsage>,
+}
+
+enum Pending {
+    Received(ConversationId),
+    Changed(MessageId),
+    Usage,
+}
+
+impl Backlog {
+    fn is_empty(&self) -> bool {
+        self.order.is_empty()
+    }
+
+    fn push(&mut self, event: SyncEvent) {
+        match event {
+            SyncEvent::Received { conv, count } => match self.received.entry(conv) {
+                Entry::Occupied(mut pending) => {
+                    let total = pending.get_mut();
+                    *total = total.saturating_add(count);
+                }
+                Entry::Vacant(slot) => {
+                    slot.insert(count);
+                    self.order.push_back(Pending::Received(conv));
+                }
+            },
+            SyncEvent::MessageChanged(id) => {
+                if self.changed.insert(id) {
+                    self.order.push_back(Pending::Changed(id));
+                }
+            }
+            SyncEvent::DailyUsage(level) => {
+                if self.usage.replace(level).is_none() {
+                    self.order.push_back(Pending::Usage);
+                }
+            }
+        }
+    }
+
+    fn pop(&mut self) -> Option<SyncEvent> {
+        Some(match self.order.pop_front()? {
+            Pending::Received(conv) => SyncEvent::Received {
+                conv,
+                count: self.received.remove(&conv)?,
+            },
+            Pending::Changed(id) => {
+                self.changed.remove(&id);
+                SyncEvent::MessageChanged(id)
+            }
+            Pending::Usage => SyncEvent::DailyUsage(self.usage.take()?),
+        })
+    }
 }

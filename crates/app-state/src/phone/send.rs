@@ -15,8 +15,9 @@
 //! same store lock as the claim itself.
 
 use std::fmt;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, PoisonError};
+use std::time::Duration;
 
 use chrono::{DateTime, TimeDelta, Utc};
 use phone_core::{
@@ -34,6 +35,10 @@ pub const RECONCILE_BEFORE: TimeDelta = TimeDelta::minutes(2);
 pub const RECONCILE_AFTER: TimeDelta = TimeDelta::minutes(10);
 /// Window of the daily limit.
 const DAY: TimeDelta = TimeDelta::hours(24);
+/// First wait before storing a provider's answer again after the store failed...
+const RECORD_RETRY_FIRST: Duration = Duration::from_secs(1);
+/// ...doubling up to this.
+const RECORD_RETRY_MAX: Duration = Duration::from_secs(60);
 
 const RETRY_FROM: &[MessageStatus] = &[MessageStatus::Rejected, MessageStatus::Queued];
 const AGAIN_FROM: &[MessageStatus] = &[MessageStatus::Unknown];
@@ -87,34 +92,11 @@ impl From<phone_store::Error> for SendError {
     }
 }
 
-/// A send between its claim and its recorded outcome.
+/// A send between its claim and its stored answer.
 pub(super) struct InFlight {
     id: MessageId,
     sms: OutgoingSms,
     claimed_at: DateTime<Utc>,
-}
-
-/// Emits [`SyncEvent::DailyUsage`] once per change of level.
-pub(super) struct UsageTracker {
-    readings: AtomicU64,
-    /// Number of the newest reading reported, and the level last emitted.
-    last: tokio::sync::Mutex<(u64, DailyUsage)>,
-}
-
-impl Default for UsageTracker {
-    fn default() -> Self {
-        Self {
-            readings: AtomicU64::new(0),
-            last: tokio::sync::Mutex::new((0, DailyUsage::Ok)),
-        }
-    }
-}
-
-/// The daily level at one moment, numbered in store order.
-#[derive(Debug, Clone, Copy)]
-pub(super) struct UsageReading {
-    number: u64,
-    level: DailyUsage,
 }
 
 enum Claim {
@@ -131,7 +113,6 @@ enum Claim {
 struct Claimed {
     id: MessageId,
     sms: OutgoingSms,
-    usage: Option<UsageReading>,
 }
 
 impl SyncHandle {
@@ -188,6 +169,7 @@ impl Shared {
     async fn claim(self: &Arc<Self>, claim: Claim) -> Result<Claimed, SendError> {
         self.with_store(move |shared, store| shared.claim_locked(store, claim))
             .await
+            .unwrap_or(Err(SendError::Stopped))
     }
 
     fn claim_locked(&self, store: &PhoneStore, claim: Claim) -> Result<Claimed, SendError> {
@@ -232,26 +214,24 @@ impl Shared {
             peer,
             body,
         };
-        self.in_flight().push(InFlight {
-            id,
-            sms: sms.clone(),
-            claimed_at: Utc::now(),
+        self.in_flight.send_modify(|sends| {
+            sends.push(InFlight {
+                id,
+                sms: sms.clone(),
+                claimed_at: Utc::now(),
+            })
         });
-        Ok(Claimed {
-            id,
-            sms,
-            usage: self.usage_now(store),
-        })
+        Ok(Claimed { id, sms })
     }
 
-    /// Stores the provider's answer for a claimed message.
+    /// Stores the provider's answer for a claimed message. Only once that is stored does the
+    /// message leave the in-flight list; then the change is told.
     fn record_locked(
         &self,
         store: &PhoneStore,
         id: MessageId,
         outcome: &Result<SendOutcome, ProviderError>,
     ) -> phone_store::Result<()> {
-        self.in_flight().retain(|f| f.id != id);
         match outcome {
             Ok(SendOutcome::Sent { provider_id }) => {
                 if !store.mark_sent(id, provider_id)? {
@@ -274,67 +254,69 @@ impl Shared {
                 store.unclaim(id)?;
             }
         }
+        self.in_flight
+            .send_modify(|sends| sends.retain(|f| f.id != id));
+        self.emit(SyncEvent::MessageChanged(id));
+        self.note_usage(store);
         Ok(())
     }
 
-    /// The daily level now; call with the store locked so readings are numbered in store
-    /// order. `None` when it cannot be counted (a later reading reports it).
-    pub(super) fn usage_now(&self, store: &PhoneStore) -> Option<UsageReading> {
-        match store.sent_since(Utc::now() - DAY) {
-            Ok(sent) => Some(UsageReading {
-                number: self.usage.readings.fetch_add(1, Ordering::SeqCst) + 1,
-                level: self.rules.usage(sent),
-            }),
+    /// With the store locked: emits `DailyUsage` when the rolling 24 h level differs from the
+    /// level last emitted.
+    pub(super) fn note_usage(&self, store: &PhoneStore) {
+        let sent = match store.sent_since(Utc::now() - DAY) {
+            Ok(sent) => sent,
             Err(e) => {
                 log::warn!("phone sync: cannot count today's sends: {e}");
-                None
+                return;
             }
-        }
-    }
-
-    /// Emits the level when this is the newest reading so far and the level changed.
-    pub(super) async fn report_usage(&self, reading: Option<UsageReading>) {
-        let Some(reading) = reading else { return };
-        let mut last = self.usage.last.lock().await;
-        if reading.number <= last.0 {
-            return;
-        }
-        last.0 = reading.number;
-        if std::mem::replace(&mut last.1, reading.level) != reading.level {
-            self.emit(SyncEvent::DailyUsage(reading.level)).await;
+        };
+        let level = self.rules.usage(sent);
+        let mut last = self.usage.lock().unwrap_or_else(PoisonError::into_inner);
+        if *last != level {
+            *last = level;
+            self.emit(SyncEvent::DailyUsage(level));
         }
     }
 }
 
-/// Hands a claimed message to the provider once and records the answer. False when the
-/// provider could not be reached (the message waits in `queued` again).
+/// Hands a claimed message to the provider once and stores the answer; nothing between the
+/// claim and the request waits on anything else. False when the provider could not be reached
+/// (the message waits in `queued` again).
 async fn deliver(shared: Arc<Shared>, claimed: Claimed) -> bool {
-    let Claimed { id, sms, usage } = claimed;
-    shared.emit(SyncEvent::MessageChanged(id)).await;
-    shared.report_usage(usage).await;
+    let Claimed { id, sms } = claimed;
     let outcome = shared.provider.send_sms(&sms).await;
     let reached = matches!(outcome, Ok(_) | Err(ProviderError::Rejected(_)));
     if let Err(e) = &outcome {
         log::info!("phone sync: message {} not sent: {e}", id.0);
     }
-    let recorded = shared
-        .with_store(move |shared, store| {
-            shared
-                .record_locked(store, id, &outcome)
-                .map(|()| shared.usage_now(store))
-        })
-        .await;
-    match recorded {
-        Ok(usage) => {
-            shared.emit(SyncEvent::MessageChanged(id)).await;
-            shared.report_usage(usage).await;
-        }
-        Err(e) => log::warn!(
-            "phone sync: cannot store the send outcome of message {}: {e}",
-            id.0
-        ),
-    }
+    record(&shared, id, outcome).await;
     reached
+}
+
+/// Stores the provider's answer, retrying while the store fails. Until then the message stays
+/// `sending` and in flight: a poll never stores its copy as a message of its own, and after a
+/// restart it is `unknown`, never sent again.
+async fn record(shared: &Arc<Shared>, id: MessageId, outcome: Result<SendOutcome, ProviderError>) {
+    let mut wait = RECORD_RETRY_FIRST;
+    loop {
+        let answer = outcome.clone();
+        match shared
+            .with_store(move |shared, store| shared.record_locked(store, id, &answer))
+            .await
+        {
+            Some(Ok(())) | None => return,
+            Some(Err(e)) => {
+                log::warn!(
+                    "phone sync: cannot store the answer for message {} ({e}); retrying in {} s",
+                    id.0,
+                    wait.as_secs()
+                );
+                tokio::time::sleep(wait).await;
+                wait = (wait * 2).min(RECORD_RETRY_MAX);
+            }
+        }
+    }
 }
 
 /// "Will send when online": after a successful poll, queued messages (never sent) go out
@@ -342,11 +324,12 @@ async fn deliver(shared: Arc<Shared>, claimed: Claimed) -> bool {
 /// daily limit or shutdown stops the run.
 pub(super) async fn flush_queued(shared: Arc<Shared>) {
     let queued = match shared.with_store(|_, store| store.queued()).await {
-        Ok(rows) => rows,
-        Err(e) => {
+        Some(Ok(rows)) => rows,
+        Some(Err(e)) => {
             log::warn!("phone sync: cannot read queued messages: {e}");
             return;
         }
+        None => return,
     };
     for row in queued {
         let claim = Claim::Existing {

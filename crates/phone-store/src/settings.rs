@@ -29,7 +29,7 @@ impl PhoneStore {
         Ok(())
     }
 
-    /// Newest provider message time already polled for `account`.
+    /// End of the last successfully polled window for `account`.
     pub fn last_seen(&self, account: &str) -> Result<Option<DateTime<Utc>>> {
         self.get_setting(&last_seen_key(account))?
             .map(|s| parse_ts(&s))
