@@ -3,6 +3,7 @@
 //! no remote image loads), tool and thinking blocks folded, the todo list and
 //! notices.
 
+use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::rc::Rc;
 
@@ -80,6 +81,24 @@ fn hash(text: &str) -> u64 {
     hasher.finish()
 }
 
+/// For each row, how many tool rows of the same call id come before it (0
+/// for other rows). Several calls can share an id (a local llama.cpp engine
+/// names every call `call_1`): the id and this number name a row's fold
+/// state and its elements, and stay the same while the transcript grows.
+fn tool_ordinals(rows: &[Row]) -> Vec<usize> {
+    let mut seen: HashMap<&str, usize> = HashMap::new();
+    rows.iter()
+        .map(|row| match row {
+            Row::Tool { call_id, .. } => {
+                let count = seen.entry(call_id.as_str()).or_default();
+                *count += 1;
+                *count - 1
+            }
+            _ => 0,
+        })
+        .collect()
+}
+
 impl OmpPanel {
     pub(super) fn transcript(
         &mut self,
@@ -107,7 +126,8 @@ impl OmpPanel {
                         .child(tr("omp.session.start_hint")),
                 );
             }
-            for (index, row) in rows.iter().enumerate() {
+            let ordinals = tool_ordinals(rows);
+            for (index, (row, ordinal)) in rows.iter().zip(ordinals).enumerate() {
                 let element = match row {
                     Row::User { text } => user_row(text),
                     Row::Assistant {
@@ -124,12 +144,14 @@ impl OmpPanel {
                         status,
                         output,
                     } => self.tool_row(
-                        call_id,
+                        &format!("{call_id}-{ordinal}"),
                         name,
                         summary,
                         *status,
                         output.as_deref(),
-                        waiting.contains(&call_id.as_str()),
+                        // A call that ended waits for nothing.
+                        matches!(status, ToolStatus::Pending | ToolStatus::Running)
+                            && waiting.contains(&call_id.as_str()),
                         panel,
                         cx,
                     ),
@@ -242,7 +264,7 @@ impl OmpPanel {
     #[allow(clippy::too_many_arguments)]
     fn tool_row(
         &self,
-        call_id: &str,
+        row_key: &str,
         name: &str,
         summary: &str,
         status: ToolStatus,
@@ -251,11 +273,11 @@ impl OmpPanel {
         panel: &Entity<OmpPanel>,
         cx: &App,
     ) -> Div {
-        let key = format!("tool:{call_id}");
+        let key = format!("tool:{row_key}");
         let open = self.expanded.contains(&key);
         let toggler = panel.clone();
         let header = h_flex()
-            .id(SharedString::from(format!("omp-tool-{call_id}")))
+            .id(SharedString::from(format!("omp-tool-{row_key}")))
             .w_full()
             .gap(px(6.))
             .items_center()
@@ -300,7 +322,7 @@ impl OmpPanel {
                 None => (false, text),
             };
             div()
-                .id(SharedString::from(format!("omp-tool-output-{call_id}")))
+                .id(SharedString::from(format!("omp-tool-output-{row_key}")))
                 .w_full()
                 .max_h(px(OUTPUT_MAX_HEIGHT))
                 .overflow_y_scroll()
@@ -441,4 +463,35 @@ fn notice_row(level: &str, text: &str) -> Div {
                 .text_color(color)
                 .child(text.to_owned()),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use state::omp::{Row, ToolStatus};
+
+    use super::tool_ordinals;
+
+    fn tool(call_id: &str) -> Row {
+        Row::Tool {
+            call_id: call_id.to_owned(),
+            name: "read".to_owned(),
+            summary: String::new(),
+            status: ToolStatus::Done,
+            output: None,
+        }
+    }
+
+    #[test]
+    fn tool_rows_that_share_a_call_id_get_keys_of_their_own() {
+        let rows = [
+            tool("call_1"),
+            Row::User {
+                text: "again".to_owned(),
+            },
+            tool("call_1"),
+            tool("c2"),
+            tool("call_1"),
+        ];
+        assert_eq!(tool_ordinals(&rows), [0, 0, 1, 0, 2]);
+    }
 }

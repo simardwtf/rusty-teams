@@ -62,6 +62,16 @@ pub const TOOL_OUTPUT_LIMIT: usize = 64 * 1024;
 pub const OUTPUT_CUT_MARKER: &str = "[…]\n";
 
 /// Transcript rows built by replaying omp's event stream.
+///
+/// A tool call's events name it by its tool-call id, and some providers give
+/// several calls the same id (a local llama.cpp engine named every call
+/// `call_1`). So each call the model writes gets a row of its own, and
+/// omp's events about a call go to the oldest row of that id that has not
+/// reached their stage yet: a start to the oldest call not started, an
+/// update or an end to the oldest one running (or, without a start, not
+/// started), first in, first out. Only the rows of the current assistant
+/// message's calls take part (`tool_floor`): a later message's call that
+/// reuses an id never changes a row further up.
 #[derive(Debug, Default)]
 pub struct TranscriptModel {
     rows: Vec<Row>,
@@ -73,9 +83,29 @@ pub struct TranscriptModel {
     /// `messageId` of the last assistant message that ended, so a repeated
     /// `message_end` is recognised.
     last_ended: Option<String>,
+    /// First row of the current assistant message: the tool calls an event
+    /// can belong to are at or after it (calls of earlier messages have
+    /// ended, or never will).
+    tool_floor: usize,
+    /// The calls the current message announced, by id and content index, so
+    /// a repeated announcement updates its row instead of adding one.
+    announced: Vec<(String, u64)>,
 }
 
 const SUMMARY_MAX_CHARS: usize = 120;
+
+/// What an event says about a tool call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    /// The model wrote the call (content block `index` of its message).
+    Announced(Option<u64>),
+    /// omp started running it.
+    Started,
+    /// Output while it runs.
+    Progress,
+    /// It ended (`Done` or `Failed`).
+    Ended(ToolStatus),
+}
 
 impl TranscriptModel {
     pub fn rows(&self) -> &[Row] {
@@ -119,7 +149,10 @@ impl TranscriptModel {
                 error: Some(error),
                 ..
             } => self.push_error(error),
-            Event::Exited(_) => self.finish_streaming(),
+            Event::Exited(_) => {
+                self.finish_streaming();
+                self.close_tool_calls();
+            }
             _ => {}
         }
     }
@@ -129,7 +162,10 @@ impl TranscriptModel {
             "message_start" => self.message_start(&raw["message"]),
             "message_update" => self.message_update(raw),
             "message_end" => self.message_end(raw),
-            "agent_end" => self.finish_streaming(),
+            "agent_end" => {
+                self.finish_streaming();
+                self.close_tool_calls();
+            }
             "tool_execution_start" => self.tool_start(raw),
             "tool_execution_update" => self.tool_update(raw),
             "tool_execution_end" => self.tool_end(raw),
@@ -141,6 +177,14 @@ impl TranscriptModel {
         }
     }
 
+    /// A new assistant message, or the end of a run: the tool calls so far
+    /// take no more events, so an id a later call reuses starts a row of its
+    /// own.
+    fn close_tool_calls(&mut self) {
+        self.tool_floor = self.rows.len();
+        self.announced.clear();
+    }
+
     fn message_start(&mut self, message: &Value) {
         match message["role"].as_str() {
             Some("user") => self.rows.push(Row::User {
@@ -148,6 +192,7 @@ impl TranscriptModel {
             }),
             Some("assistant") => {
                 self.finish_streaming();
+                self.close_tool_calls();
                 self.rows.push(assistant_row(message, true));
                 self.streaming = Some(self.rows.len() - 1);
             }
@@ -162,6 +207,7 @@ impl TranscriptModel {
         let event = &raw["assistantMessageEvent"];
         if self.streaming.is_none() {
             // Attached mid-message: no message_start was seen.
+            self.close_tool_calls();
             self.rows.push(assistant_row(&event["partial"], true));
             self.streaming = Some(self.rows.len() - 1);
         }
@@ -172,7 +218,8 @@ impl TranscriptModel {
             let call = &event["toolCall"];
             if let Some(id) = call["id"].as_str() {
                 let summary = summarize_args(&call["arguments"]);
-                self.upsert_tool(id, call["name"].as_str(), summary, ToolStatus::Pending);
+                let index = event["contentIndex"].as_u64();
+                self.tool_event(id, call["name"].as_str(), summary, Stage::Announced(index));
             }
         }
     }
@@ -192,7 +239,7 @@ impl TranscriptModel {
         let empty = matches!(&row, Row::Assistant { text, thinking: None, .. } if text.is_empty());
         match (self.streaming.take(), empty) {
             (Some(at), true) => {
-                self.rows.remove(at);
+                self.remove_row(at);
             }
             (Some(at), false) => self.rows[at] = row,
             (None, true) => {}
@@ -202,6 +249,19 @@ impl TranscriptModel {
             && let Some(error) = message["errorMessage"].as_str()
         {
             self.push_error(error);
+        }
+    }
+
+    /// Removes row `at`, keeping the indexes that point past it right.
+    fn remove_row(&mut self, at: usize) {
+        self.rows.remove(at);
+        if let Some(streaming) = &mut self.streaming
+            && *streaming > at
+        {
+            *streaming -= 1;
+        }
+        if self.tool_floor > at {
+            self.tool_floor -= 1;
         }
     }
 
@@ -245,7 +305,7 @@ impl TranscriptModel {
             return;
         };
         let summary = summarize_args(&raw["args"]);
-        self.upsert_tool(id, raw["toolName"].as_str(), summary, ToolStatus::Running);
+        self.tool_event(id, raw["toolName"].as_str(), summary, Stage::Started);
     }
 
     fn tool_update(&mut self, raw: &Value) {
@@ -253,13 +313,8 @@ impl TranscriptModel {
             return;
         };
         let output = output_tail(&raw["partialResult"]);
-        self.upsert_tool(
-            id,
-            raw["toolName"].as_str(),
-            String::new(),
-            ToolStatus::Running,
-        );
-        if let Some(Row::Tool { output: slot, .. }) = self.tool_row(id) {
+        let at = self.tool_event(id, raw["toolName"].as_str(), String::new(), Stage::Progress);
+        if let Row::Tool { output: slot, .. } = &mut self.rows[at] {
             *slot = Some(output);
         }
     }
@@ -275,16 +330,15 @@ impl TranscriptModel {
         } else {
             ToolStatus::Done
         };
-        self.upsert_tool(id, raw["toolName"].as_str(), String::new(), status);
         let output = output_tail(&raw["result"]);
-        if let Some(Row::Tool {
-            output: slot,
-            status: slot_status,
-            ..
-        }) = self.tool_row(id)
-        {
+        let at = self.tool_event(
+            id,
+            raw["toolName"].as_str(),
+            String::new(),
+            Stage::Ended(status),
+        );
+        if let Row::Tool { output: slot, .. } = &mut self.rows[at] {
             *slot = Some(output);
-            *slot_status = status;
         }
         if !failed
             && raw["toolName"] == "todo"
@@ -300,6 +354,7 @@ impl TranscriptModel {
         self.rows.clear();
         self.streaming = None;
         self.last_ended = None;
+        self.close_tool_calls();
         for message in messages {
             match message["role"].as_str() {
                 Some("user") => self.rows.push(Row::User {
@@ -313,16 +368,24 @@ impl TranscriptModel {
     }
 
     fn load_assistant(&mut self, message: &Value) {
+        // Its calls' results follow it; the calls before it have theirs.
+        self.close_tool_calls();
         let row = assistant_row(message, false);
         if !matches!(&row, Row::Assistant { text, thinking: None, .. } if text.is_empty()) {
             self.rows.push(row);
         }
-        for call in message["content"].as_array().into_iter().flatten() {
+        for (index, call) in message["content"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
             if call["type"] == "toolCall"
                 && let Some(id) = call["id"].as_str()
             {
                 let summary = summarize_args(&call["arguments"]);
-                self.upsert_tool(id, call["name"].as_str(), summary, ToolStatus::Pending);
+                let stage = Stage::Announced(Some(index as u64));
+                self.tool_event(id, call["name"].as_str(), summary, stage);
             }
         }
         if message["stopReason"] == "error"
@@ -342,8 +405,13 @@ impl TranscriptModel {
         } else {
             ToolStatus::Done
         };
-        self.upsert_tool(id, message["toolName"].as_str(), String::new(), status);
-        if let Some(Row::Tool { output, .. }) = self.tool_row(id) {
+        let at = self.tool_event(
+            id,
+            message["toolName"].as_str(),
+            String::new(),
+            Stage::Ended(status),
+        );
+        if let Row::Tool { output, .. } = &mut self.rows[at] {
             *output = Some(output_tail(message));
         }
         if !failed
@@ -354,58 +422,96 @@ impl TranscriptModel {
         }
     }
 
-    /// Creates the row for call `id` or advances the existing one. A later
-    /// event never sets a status back (`Pending` after `Running`), and an
-    /// empty `summary` keeps the one already known.
-    fn upsert_tool(&mut self, id: &str, name: Option<&str>, summary: String, status: ToolStatus) {
-        match self.tool_row(id) {
-            Some(Row::Tool {
-                name: n,
-                summary: s,
-                status: st,
-                ..
-            }) => {
-                if n.is_empty()
-                    && let Some(name) = name
-                {
-                    *n = name.to_owned();
-                }
-                if s.is_empty() {
-                    *s = summary;
-                }
-                if status_rank(status) > status_rank(*st) {
-                    *st = status;
-                }
-            }
-            _ => self.rows.push(Row::Tool {
+    /// Takes what an event says about call `id` to the call's row (see
+    /// [`TranscriptModel`]), creating the row when no row of the current
+    /// message's calls is waiting for it. Returns the row's index. A status
+    /// never goes back, and an empty `summary` keeps the one already known.
+    fn tool_event(&mut self, id: &str, name: Option<&str>, summary: String, stage: Stage) -> usize {
+        let status = match stage {
+            Stage::Announced(_) => ToolStatus::Pending,
+            Stage::Started | Stage::Progress => ToolStatus::Running,
+            Stage::Ended(status) => status,
+        };
+        let at = match stage {
+            Stage::Announced(index) => self.announced_row(id, index),
+            Stage::Started => self.oldest_tool(id, ToolStatus::Pending),
+            Stage::Progress | Stage::Ended(_) => self
+                .oldest_tool(id, ToolStatus::Running)
+                .or_else(|| self.oldest_tool(id, ToolStatus::Pending)),
+        };
+        let Some(at) = at else {
+            self.rows.push(Row::Tool {
                 call_id: id.to_owned(),
                 name: name.unwrap_or_default().to_owned(),
                 summary,
                 status,
                 output: None,
-            }),
+            });
+            return self.rows.len() - 1;
+        };
+        if let Row::Tool {
+            name: n,
+            summary: s,
+            status: st,
+            ..
+        } = &mut self.rows[at]
+        {
+            if n.is_empty()
+                && let Some(name) = name
+            {
+                *n = name.to_owned();
+            }
+            if s.is_empty() {
+                *s = summary;
+            }
+            if status_rank(status) > status_rank(*st) {
+                *st = status;
+            }
         }
+        at
     }
 
-    fn tool_row(&mut self, id: &str) -> Option<&mut Row> {
-        self.rows
-            .iter_mut()
-            .rev()
-            .find(|r| matches!(r, Row::Tool { call_id, .. } if call_id == id))
+    /// The row of a call the current message announced before, as block
+    /// `index` with id `id`; `None` for a new call, which it records.
+    fn announced_row(&mut self, id: &str, index: Option<u64>) -> Option<usize> {
+        let index = index?;
+        let known = self
+            .announced
+            .iter()
+            .any(|(call, at)| call == id && *at == index);
+        if !known {
+            self.announced.push((id.to_owned(), index));
+            return None;
+        }
+        // The calls of `id` are in the order they were announced.
+        let nth = self
+            .announced
+            .iter()
+            .filter(|(call, _)| call == id)
+            .position(|(_, at)| *at == index)?;
+        self.rows[self.tool_floor..]
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| matches!(row, Row::Tool { call_id, .. } if call_id == id))
+            .nth(nth)
+            .map(|(at, _)| self.tool_floor + at)
+    }
+
+    /// The oldest row of the current message's calls with id `id` at `status`.
+    fn oldest_tool(&self, id: &str, status: ToolStatus) -> Option<usize> {
+        self.rows[self.tool_floor..]
+            .iter()
+            .position(|row| {
+                matches!(row, Row::Tool { call_id, status: s, .. } if call_id == id && *s == status)
+            })
+            .map(|at| self.tool_floor + at)
     }
 
     /// Replaces the todo list in place; an empty list removes the row.
     fn set_todos(&mut self, items: Vec<TodoItem>) {
         let at = self.rows.iter().position(|r| matches!(r, Row::Todos(_)));
         match (at, items.is_empty()) {
-            (Some(at), true) => {
-                self.rows.remove(at);
-                if let Some(s) = &mut self.streaming
-                    && *s > at
-                {
-                    *s -= 1;
-                }
-            }
+            (Some(at), true) => self.remove_row(at),
             (Some(at), false) => self.rows[at] = Row::Todos(items),
             (None, false) => self.rows.push(Row::Todos(items)),
             (None, true) => {}

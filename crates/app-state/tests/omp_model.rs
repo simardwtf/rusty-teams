@@ -692,3 +692,163 @@ fn saved_messages_rebuild_the_rows_the_events_built() {
     );
     assert_eq!(loaded.rows().len(), 3);
 }
+
+/// A run recorded from omp with a local llama.cpp engine
+/// (`crates/agents/tests/fixtures/omp-json.jsonl`): the model gave three
+/// different `read` calls the same tool-call id, `call_1`.
+fn recorded_shared_ids() -> Vec<Value> {
+    let path = format!(
+        "{}/../agents/tests/fixtures/omp-json.jsonl",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    std::fs::read_to_string(path)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str::<Value>(l).unwrap())
+        .filter(|frame| frame["type"] != "session")
+        .collect()
+}
+
+fn tool_rows(model: &TranscriptModel) -> Vec<(String, String, ToolStatus, String)> {
+    model
+        .rows()
+        .iter()
+        .filter_map(|r| match r {
+            Row::Tool {
+                call_id,
+                summary,
+                status,
+                output,
+                ..
+            } => Some((
+                call_id.clone(),
+                summary.clone(),
+                *status,
+                output.clone().unwrap_or_default(),
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+fn assert_recorded_reads(tools: &[(String, String, ToolStatus, String)]) {
+    let seen: Vec<(&str, &str, ToolStatus)> = tools
+        .iter()
+        .map(|(id, summary, status, _)| (id.as_str(), summary.as_str(), *status))
+        .collect();
+    assert_eq!(
+        seen[..3],
+        [
+            ("call_1", "skill://brainstorming", ToolStatus::Done),
+            ("call_1", "skill://engineer", ToolStatus::Failed),
+            ("call_1", "skill://cloud-engineer", ToolStatus::Failed),
+        ]
+    );
+    assert!(tools[0].3.starts_with("[Skill file]"), "{tools:?}");
+    assert!(
+        tools[1].3.starts_with("Unknown skill: engineer"),
+        "{tools:?}"
+    );
+    assert!(
+        tools[2].3.starts_with("Unknown skill: cloud-engineer"),
+        "{tools:?}"
+    );
+}
+
+/// A second turn that gives its call the id `call_1` again.
+fn second_turn_reusing_call_1() -> Vec<Event> {
+    let call =
+        json!({"type":"toolCall","id":"call_1","name":"read","arguments":{"path":"README.md"}});
+    let partial = json!({"role":"assistant","content":[call]});
+    [
+        json!({"type":"agent_start"}),
+        json!({"type":"message_start","message":{"role":"user","content":"and the readme?"}}),
+        json!({"type":"message_start","messageId":"m2","message":{"role":"assistant","content":[]}}),
+        json!({"type":"message_update","messageId":"m2","assistantMessageEvent":{
+            "type":"toolcall_end","contentIndex":0,"toolCall":call,"partial":partial}}),
+        json!({"type":"message_end","messageId":"m2","message":partial}),
+        json!({"type":"tool_execution_start","toolCallId":"call_1","toolName":"read",
+            "args":{"path":"README.md"}}),
+        json!({"type":"tool_execution_update","toolCallId":"call_1","toolName":"read",
+            "partialResult":{"content":[{"type":"text","text":"# Read"}]}}),
+        json!({"type":"tool_execution_end","toolCallId":"call_1","toolName":"read",
+            "result":{"content":[{"type":"text","text":"# Readme"}]},"isError":false}),
+        json!({"type":"agent_end","messages":[]}),
+    ]
+    .into_iter()
+    .map(Event::from_frame)
+    .collect()
+}
+
+#[test]
+fn tool_calls_that_share_an_id_keep_a_row_each() {
+    let mut model = TranscriptModel::default();
+    for frame in recorded_shared_ids() {
+        model.apply(&Event::from_frame(frame));
+    }
+    let tools = tool_rows(&model);
+    assert_eq!(tools.len(), 3, "{tools:?}");
+    assert_recorded_reads(&tools);
+
+    // A later turn's `call_1` gets a row of its own, at the bottom, and
+    // leaves the rows of the first turn as they were.
+    for ev in second_turn_reusing_call_1() {
+        model.apply(&ev);
+    }
+    let tools = tool_rows(&model);
+    assert_eq!(tools.len(), 4, "{tools:?}");
+    assert_recorded_reads(&tools);
+    assert_eq!(
+        tools[3],
+        (
+            "call_1".to_owned(),
+            "README.md".to_owned(),
+            ToolStatus::Done,
+            "# Readme".to_owned()
+        )
+    );
+    assert!(
+        matches!(model.rows().last(), Some(Row::Tool { summary, .. }) if summary == "README.md")
+    );
+}
+
+#[test]
+fn saved_calls_that_share_an_id_load_a_row_each() {
+    let frames = recorded_shared_ids();
+    let assistant = frames
+        .iter()
+        .find(|f| {
+            f["type"] == "message_end"
+                && f["message"]["role"] == "assistant"
+                && f["message"]["stopReason"] != "stop"
+        })
+        .map(|f| f["message"].clone())
+        .unwrap();
+    let mut messages = vec![
+        json!({"role":"user","content":[{"type":"text","text":"reply with the word ok"}]}),
+        assistant,
+    ];
+    for end in frames.iter().filter(|f| f["type"] == "tool_execution_end") {
+        let mut result = end["result"].clone();
+        result["role"] = json!("toolResult");
+        result["toolCallId"] = end["toolCallId"].clone();
+        result["toolName"] = end["toolName"].clone();
+        messages.push(result);
+    }
+    messages.extend([
+        json!({"role":"assistant","content":[{"type":"text","text":"ok"}],"stopReason":"stop"}),
+        json!({"role":"user","content":"and the readme?"}),
+        json!({"role":"assistant","content":[{"type":"toolCall","id":"call_1","name":"read",
+            "arguments":{"path":"README.md"}}],"stopReason":"toolUse"}),
+        json!({"role":"toolResult","toolCallId":"call_1","toolName":"read","isError":false,
+            "content":[{"type":"text","text":"# Readme"}]}),
+    ]);
+    let mut model = TranscriptModel::default();
+    model.load_messages(&messages);
+    let tools = tool_rows(&model);
+    assert_eq!(tools.len(), 4, "{tools:?}");
+    assert_recorded_reads(&tools);
+    assert_eq!(tools[3].1, "README.md");
+    assert_eq!(tools[3].2, ToolStatus::Done);
+    assert_eq!(tools[3].3, "# Readme");
+}
