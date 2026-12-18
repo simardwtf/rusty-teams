@@ -2940,3 +2940,55 @@ omp:
       unsafe: "Tools run without asking: tools.approvalMode is %{mode}."
       fix: Ask before running tools
       invalid: "omp reports a problem with config.yml and uses its defaults: %{error}"
+  # untranslated (English) - translate
+  providers:
+    title: Providers and models
+    button: Providers and models
+    loading: Reading providers and models...
+    failed: "Could not read the providers: %{error}"
+    providers: Providers
+    signed_in: Signed in
+    signed_out_state: Not signed in
+    login: Sign in
+    logout: Sign out
+    cancel: Cancel
+    key_title: Sign in to %{provider}
+    key_placeholder: API key
+    key_warning: omp stores this key in the profile's agent.db as plain text unless your system keyring is used. The app never keeps it.
+    key_submit: Save key
+    browser_title: Sign in to %{provider} in your browser
+    browser_starting: Starting the sign-in...
+    browser_waiting: "Finish signing in in the browser. If it did not open, open this page:"
+    login_failed: "Sign-in failed: %{error}"
+    signed_in_as: Signed in to %{provider}.
+    signed_out: Signed out of %{provider}.
+    logout_pick: Which sign-in of %{provider} should be removed?
+    no_accounts: No stored sign-in to remove.
+    demo_login: Signing in is not available in the demo.
+    engines: Local engines
+    engines_none: No local engine found. Ollama, llama.cpp and LM Studio show up here when they run.
+    engine_found: Found on this machine
+    engine_idle: Not running
+    engine_disabled: "Switched off: omp does not use it"
+    engine_use: Use
+    custom: Custom provider
+    custom_name: Name
+    custom_name_placeholder: my-gateway
+    custom_url: Base URL
+    custom_url_placeholder: "https://gateway.example.com/v1"
+    custom_api: API type
+    custom_models: Models (separated by commas)
+    custom_models_placeholder: model-a, model-b
+    custom_key_env: Environment variable with the key (optional)
+    custom_key_env_placeholder: MY_GATEWAY_KEY
+    custom_key_hint: Enter the name of the variable, never the key. Leave it empty for a server that needs no key. omp reads the variable when it starts.
+    custom_save: Save provider
+    custom_saved: Provider saved to models.yml.
+    models: Models and roles
+    model_search: Search models
+    no_models: No model matches.
+    thinking: "Thinking: %{level}"
+    no_thinking: This model has no thinking levels.
+    over_context: Longer than this model's context window.
+    assign_role: "Use this model as:"
+    saved: Saved

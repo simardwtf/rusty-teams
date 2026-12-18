@@ -16,7 +16,7 @@ use std::time::{Duration, SystemTime};
 
 use ::omp::{
     BinaryError, ConfigStore, EndReason, Event, ExitInfo, HostError, HostEvent, HostLimits,
-    LiveSession, ModelRef, OmpBinary, OmpHost, ProfileDir, RpcClient, RpcError, SessionHandle,
+    LiveSession, OmpBinary, OmpHost, ProfileDir, RpcClient, RpcError, SessionHandle,
     SessionSummary, SpawnConfig, UiAnswer, UiRequest,
 };
 use gpui_kit::*;
@@ -342,23 +342,7 @@ struct Outgoing {
     name: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ModelRow {
-    pub provider: String,
-    pub id: String,
-    pub name: String,
-    /// The profile's current default.
-    pub current: bool,
-}
-
-impl ModelRow {
-    pub fn model_ref(&self) -> ModelRef {
-        ModelRef {
-            provider: self.provider.clone(),
-            model_id: self.id.clone(),
-        }
-    }
-}
+pub use ::omp::ModelRow;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum Models {
@@ -371,22 +355,7 @@ pub enum Models {
 
 /// The rows of a `get_model_picker` answer.
 pub fn picker_rows(answer: &Value) -> Vec<ModelRow> {
-    answer["rows"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|row| {
-            let provider = row["provider"].as_str()?.to_owned();
-            let id = row["id"].as_str()?.to_owned();
-            let name = row["name"].as_str().unwrap_or(&id).to_owned();
-            Some(ModelRow {
-                provider,
-                id,
-                name,
-                current: row["current"].as_bool() == Some(true),
-            })
-        })
-        .collect()
+    ::omp::models::parse_picker(answer)
 }
 
 /// Where a quit stands, as far as omp goes: a running turn asks first, then
@@ -1211,6 +1180,26 @@ impl OmpWorkspace {
         self.changed(cx);
     }
 
+    /// The app's local store (the preferred external browser lives there).
+    pub fn store(&self, cx: &App) -> Arc<store::Store> {
+        self.app.read(cx).store.clone()
+    }
+
+    /// What the providers page needs to talk to omp: the binary and profile,
+    /// the probe set, and a live session's client when one is open (a client
+    /// serves any request; otherwise a short-lived child does).
+    pub fn backend(&self) -> Option<Backend> {
+        Some(Backend {
+            binary: self.binary.clone()?,
+            profile: self.profile.clone()?,
+            probes: self.probes.clone(),
+            live: self
+                .sessions
+                .iter()
+                .find_map(|session| session.handle.as_ref().map(|handle| handle.client.clone())),
+        })
+    }
+
     /// `omp config` over the app's profile, once omp is found.
     pub fn config_store(&self) -> Option<Arc<ConfigStore>> {
         self.config.clone()
@@ -1477,16 +1466,64 @@ fn model_label(state: &Value) -> Option<String> {
     })
 }
 
-/// `get_model_picker` from a child started only for it, in the profile root,
-/// within `limit` from start to answer. On expiry the child is killed. The
-/// child is registered in `probes`, so a quit closes it before the daemon is
-/// stopped, and once the set is closed no probe starts.
+/// Where the providers page sends its requests; see
+/// [`OmpWorkspace::backend`].
+#[derive(Clone)]
+pub struct Backend {
+    pub binary: OmpBinary,
+    pub profile: ProfileDir,
+    probes: ProbeSet,
+    live: Option<Arc<RpcClient>>,
+}
+
+impl Backend {
+    /// Runs `work` on a live session's client, or on a probe child.
+    pub async fn with_client<T, F>(
+        self,
+        work: impl FnOnce(Arc<RpcClient>) -> F,
+    ) -> Result<T, String>
+    where
+        F: std::future::Future<Output = Result<T, RpcError>>,
+    {
+        match self.live {
+            Some(client) => tokio::time::timeout(PICKER_TIMEOUT, work(client))
+                .await
+                .map_err(|_| tr("omp.error.picker_timeout"))?
+                .map_err(|error| error.to_string()),
+            None => {
+                probe_client(self.binary, self.profile, self.probes, PICKER_TIMEOUT, work).await
+            }
+        }
+    }
+}
+
+/// `get_model_picker` from a child started only for it; see [`probe_client`].
 pub async fn probe_models(
     binary: OmpBinary,
     profile: ProfileDir,
     probes: ProbeSet,
     limit: Duration,
 ) -> Result<Value, String> {
+    probe_client(binary, profile, probes, limit, |client| async move {
+        client.request("get_model_picker", json!({})).await
+    })
+    .await
+}
+
+/// Runs `work` on a client of a child started only for it, in the profile
+/// root, within `limit` from start to answer. On expiry the child is killed.
+/// The child is registered in `probes`, so a quit closes it before the daemon
+/// is stopped, and once the set is closed no probe starts.
+pub async fn probe_client<T, F>(
+    binary: OmpBinary,
+    profile: ProfileDir,
+    probes: ProbeSet,
+    limit: Duration,
+    work: impl FnOnce(Arc<RpcClient>) -> F,
+) -> Result<T, String>
+where
+    F: std::future::Future<Output = Result<T, RpcError>>,
+{
     let _slot = {
         let mut state = probes_lock(&probes);
         if state.closed {
@@ -1519,8 +1556,7 @@ pub async fn probe_models(
         client.close_shared(Duration::ZERO).await;
         return Err(tr("omp.error.not_ready"));
     }
-    let answer =
-        tokio::time::timeout_at(deadline, client.request("get_model_picker", json!({}))).await;
+    let answer = tokio::time::timeout_at(deadline, work(client.clone())).await;
     probes_lock(&probes)
         .running
         .retain(|running| !Arc::ptr_eq(running, &client));

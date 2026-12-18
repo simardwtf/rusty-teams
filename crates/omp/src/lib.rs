@@ -8,6 +8,7 @@ pub mod frame;
 pub mod history;
 pub mod host;
 pub mod login;
+pub mod models;
 pub mod profile;
 
 pub use binary::{BinaryError, MIN_OMP_VERSION, OmpBinary, Version, locate};
@@ -22,5 +23,8 @@ pub use host::{
 pub use login::{
     LoginError, LoginOptions, LogoutAccount, ProviderInfo, SecretString, login_oauth,
     login_with_key, logout, logout_accounts, providers,
+};
+pub use models::{
+    API_TYPES, CustomProvider, ModelRow, model_picker, set_model, write_custom_provider,
 };
 pub use profile::{OMP_CONFIG_DIRNAME, ProfileDir, SAFE_APPROVAL_MODE};

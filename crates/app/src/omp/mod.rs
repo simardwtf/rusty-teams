@@ -6,8 +6,10 @@
 mod approval_card;
 pub mod composer;
 mod demo;
+mod model_picker;
 mod new_session_dialog;
 mod panel;
+mod providers_page;
 mod quit_guard;
 mod session_list;
 mod setting_widgets;
@@ -36,6 +38,11 @@ pub const SETTINGS_CONTENT_TAG: &str = "shell/islands/main/omp-settings/content"
 pub const SETTINGS_BACK_TAG: &str = "shell/islands/main/omp-settings/back";
 /// The Settings button of the session column (the layout guard clicks it).
 pub const SETTINGS_BUTTON_TAG: &str = "shell/islands/main/omp-sessions/settings";
+pub const PROVIDERS_TAG: &str = "shell/islands/main/omp-providers";
+pub const PROVIDERS_CONTENT_TAG: &str = "shell/islands/main/omp-providers/content";
+pub const PROVIDERS_BACK_TAG: &str = "shell/islands/main/omp-providers/back";
+/// The Providers button of the session column (the layout guard clicks it).
+pub const PROVIDERS_BUTTON_TAG: &str = "shell/islands/main/omp-sessions/providers";
 pub use composer::COMPOSER_TAG;
 
 gpui_kit::actions!(omp, [OpenOmp]);

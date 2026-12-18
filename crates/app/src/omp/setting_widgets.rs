@@ -63,8 +63,7 @@ pub fn row(facts: &RowFacts, control: AnyElement, reset: Act) -> Div {
         .px(px(12.))
         .py(px(10.))
         .rounded(px(8.))
-        .border_1()
-        .border_color(theme::border())
+        .bg(theme::surface_raised())
         .child(
             h_flex()
                 .w_full()

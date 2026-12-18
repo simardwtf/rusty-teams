@@ -2938,3 +2938,54 @@ omp:
       unsafe: "Werkzeuge laufen ohne Rückfrage: tools.approvalMode ist %{mode}."
       fix: Vor dem Ausführen von Werkzeugen fragen
       invalid: "omp meldet ein Problem mit config.yml und nutzt seine Standardwerte: %{error}"
+  providers:
+    title: Anbieter und Modelle
+    button: Anbieter und Modelle
+    loading: Anbieter und Modelle werden gelesen...
+    failed: "Die Anbieter konnten nicht gelesen werden: %{error}"
+    providers: Anbieter
+    signed_in: Angemeldet
+    signed_out_state: Nicht angemeldet
+    login: Anmelden
+    logout: Abmelden
+    cancel: Abbrechen
+    key_title: Bei %{provider} anmelden
+    key_placeholder: API-Schlüssel
+    key_warning: omp speichert diesen Schlüssel als Klartext in der agent.db des Profils, solange der Schlüsselbund des Systems nicht genutzt wird. Die App behält ihn nie.
+    key_submit: Schlüssel speichern
+    browser_title: Im Browser bei %{provider} anmelden
+    browser_starting: Die Anmeldung wird gestartet...
+    browser_waiting: "Schließen Sie die Anmeldung im Browser ab. Falls er sich nicht geöffnet hat, öffnen Sie diese Seite:"
+    login_failed: "Anmeldung fehlgeschlagen: %{error}"
+    signed_in_as: Bei %{provider} angemeldet.
+    signed_out: Von %{provider} abgemeldet.
+    logout_pick: Welche Anmeldung bei %{provider} soll entfernt werden?
+    no_accounts: Keine gespeicherte Anmeldung zum Entfernen.
+    demo_login: Anmelden ist in der Demo nicht möglich.
+    engines: Lokale Engines
+    engines_none: Keine lokale Engine gefunden. Ollama, llama.cpp und LM Studio erscheinen hier, sobald sie laufen.
+    engine_found: Auf diesem Rechner gefunden
+    engine_idle: Läuft nicht
+    engine_disabled: "Ausgeschaltet: omp nutzt sie nicht"
+    engine_use: Nutzen
+    custom: Eigener Anbieter
+    custom_name: Name
+    custom_name_placeholder: mein-gateway
+    custom_url: Basis-URL
+    custom_url_placeholder: "https://gateway.example.com/v1"
+    custom_api: API-Typ
+    custom_models: Modelle (durch Kommas getrennt)
+    custom_models_placeholder: modell-a, modell-b
+    custom_key_env: Umgebungsvariable mit dem Schlüssel (optional)
+    custom_key_env_placeholder: MEIN_GATEWAY_SCHLUESSEL
+    custom_key_hint: Geben Sie den Namen der Variable ein, nie den Schlüssel. Leer lassen für einen Server ohne Schlüssel. omp liest die Variable beim Start.
+    custom_save: Anbieter speichern
+    custom_saved: Anbieter in models.yml gespeichert.
+    models: Modelle und Rollen
+    model_search: Modelle suchen
+    no_models: Kein Modell passt.
+    thinking: "Denken: %{level}"
+    no_thinking: Dieses Modell hat keine Denkstufen.
+    over_context: Länger als das Kontextfenster dieses Modells.
+    assign_role: "Dieses Modell verwenden als:"
+    saved: Gespeichert

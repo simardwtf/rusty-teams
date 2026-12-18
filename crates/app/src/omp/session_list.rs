@@ -13,7 +13,7 @@ use state::omp::{GroupKind, SessionEntry};
 
 use super::panel::OmpPanel;
 use super::workspace::{OmpWorkspace, Status};
-use super::{SESSIONS_TAG, SETTINGS_BUTTON_TAG};
+use super::{PROVIDERS_BUTTON_TAG, SESSIONS_TAG, SETTINGS_BUTTON_TAG};
 use crate::i18n::tr;
 use crate::theme;
 
@@ -55,6 +55,7 @@ impl OmpPanel {
         let ready = workspace.status == Status::Ready;
         let new_panel = panel.clone();
         let settings_panel = panel.clone();
+        let providers_panel = panel.clone();
         let header = h_flex()
             .h(px(HEADER_HEIGHT))
             .flex_none()
@@ -81,6 +82,18 @@ impl OmpPanel {
                     .on_click(move |_, window, cx| {
                         new_panel.update(cx, |this, cx| this.new_session(window, cx))
                     }),
+            )
+            .child(
+                div().debug_selector(|| PROVIDERS_BUTTON_TAG.into()).child(
+                    Button::new("omp-providers")
+                        .ghost()
+                        .small()
+                        .icon(IconName::Plug)
+                        .tooltip(tr("omp.providers.button"))
+                        .on_click(move |_, window, cx| {
+                            providers_panel.update(cx, |this, cx| this.open_providers(window, cx))
+                        }),
+                ),
             )
             .child(
                 div().debug_selector(|| SETTINGS_BUTTON_TAG.into()).child(

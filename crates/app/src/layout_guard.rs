@@ -309,6 +309,9 @@ pub(crate) mod frames {
         crate::omp::SETTINGS_NAV_TAG,
         crate::omp::SETTINGS_CONTENT_TAG,
     ];
+    /// omp's providers and models, opened from the session column's button.
+    const OMP_PROVIDERS_TAGS: &[&str] =
+        &[crate::omp::PROVIDERS_TAG, crate::omp::PROVIDERS_CONTENT_TAG];
     const CALENDAR: &str = "shell/islands/calendar";
     use crate::views::calendar_picker::{CALENDAR_PANE_TAG, MINI_MONTH_TAG};
     use crate::views::calendar_view::{
@@ -729,6 +732,7 @@ pub(crate) mod frames {
             .chain(SETTINGS_TAGS)
             .chain(OMP_TAGS)
             .chain(OMP_SETTINGS_TAGS)
+            .chain(OMP_PROVIDERS_TAGS)
             .chain(MEMBERS_TAGS)
             .chain(EDGE_DIVIDERS)
             .filter_map(|path| visual.debug_bounds(path).map(|bounds| (*path, bounds)))
@@ -1140,9 +1144,14 @@ pub(crate) mod frames {
                         visual.dispatch_action(crate::omp::OpenOmp);
                         // The settings of an earlier pass are still open.
                         collect(visual, None);
-                        if let Some(back) = visual.debug_bounds(crate::omp::SETTINGS_BACK_TAG) {
-                            visual.simulate_click(back.center(), Default::default());
-                            visual.run_until_parked();
+                        for tag in [
+                            crate::omp::SETTINGS_BACK_TAG,
+                            crate::omp::PROVIDERS_BACK_TAG,
+                        ] {
+                            if let Some(back) = visual.debug_bounds(tag) {
+                                visual.simulate_click(back.center(), Default::default());
+                                visual.run_until_parked();
+                            }
                         }
                     }),
                 ),
@@ -1154,6 +1163,29 @@ pub(crate) mod frames {
                         let button = visual
                             .debug_bounds(crate::omp::SETTINGS_BUTTON_TAG)
                             .expect("the session column's Settings button");
+                        visual.simulate_click(button.center(), Default::default());
+                        visual.run_until_parked();
+                    }),
+                ),
+                Screen::Tab(
+                    "omp-providers",
+                    Some(|visual| {
+                        visual.dispatch_action(crate::omp::OpenOmp);
+                        // The pages of an earlier pass are still open.
+                        collect(visual, None);
+                        for tag in [
+                            crate::omp::SETTINGS_BACK_TAG,
+                            crate::omp::PROVIDERS_BACK_TAG,
+                        ] {
+                            if let Some(back) = visual.debug_bounds(tag) {
+                                visual.simulate_click(back.center(), Default::default());
+                                visual.run_until_parked();
+                            }
+                        }
+                        collect(visual, Some(crate::omp::PROVIDERS_BUTTON_TAG));
+                        let button = visual
+                            .debug_bounds(crate::omp::PROVIDERS_BUTTON_TAG)
+                            .expect("the session column's Providers button");
                         visual.simulate_click(button.center(), Default::default());
                         visual.run_until_parked();
                     }),
@@ -1321,6 +1353,10 @@ pub(crate) mod frames {
                     "omp-settings" => {
                         expected.retain(|path| *path != "shell/islands/sidebar");
                         expected.extend(OMP_SETTINGS_TAGS);
+                    }
+                    "omp-providers" => {
+                        expected.retain(|path| *path != "shell/islands/sidebar");
+                        expected.extend(OMP_PROVIDERS_TAGS);
                     }
                     "calendar" => {
                         expected.retain(|path| {

@@ -205,6 +205,14 @@ pub fn models() -> Vec<ModelRow> {
         id: id.to_owned(),
         name: name.to_owned(),
         current,
+        thinking: ["off", "low", "medium", "high"].map(str::to_owned).to_vec(),
+        thinking_level: Some("medium".to_owned()),
+        roles: if current {
+            vec!["default".to_owned()]
+        } else {
+            Vec::new()
+        },
+        ..ModelRow::default()
     })
     .collect()
 }

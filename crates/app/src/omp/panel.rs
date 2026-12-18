@@ -14,6 +14,7 @@ use gpui_kit::*;
 
 use super::composer::{self, SendMode};
 use super::new_session_dialog::{DialogPurpose, NewSessionDialog, NewSessionDialogEvent};
+use super::providers_page::{OmpProvidersEvent, OmpProvidersPage};
 use super::settings_page::{OmpSettingsEvent, OmpSettingsPage};
 use super::workspace::{
     OmpWorkspace, Phase, QuitPhase, Status, WorkspaceEvent, unsafe_banner, workspace_or_install,
@@ -46,6 +47,8 @@ pub struct OmpPanel {
     dialog: Option<Entity<NewSessionDialog>>,
     /// omp's settings, shown in place of the sessions while open.
     settings: Option<Entity<OmpSettingsPage>>,
+    /// omp's providers and models, shown the same way.
+    providers: Option<Entity<OmpProvidersPage>>,
     pub(super) transcript_scroll: ScrollHandle,
     pub(super) list_scroll: ScrollHandle,
     /// Open tool and thinking blocks: `tool:<call id>`, `thinking:<row>`.
@@ -121,6 +124,7 @@ impl OmpPanel {
             path_input,
             dialog: None,
             settings: None,
+            providers: None,
             transcript_scroll: ScrollHandle::new(),
             list_scroll: ScrollHandle::new(),
             expanded: HashSet::new(),
@@ -249,6 +253,24 @@ impl OmpPanel {
         });
         self._subscriptions.push(subscription);
         self.settings = Some(page);
+        cx.notify();
+    }
+
+    /// Opens the providers and models page in place of the sessions.
+    pub(super) fn open_providers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.providers.is_some() {
+            return;
+        }
+        let workspace = self.workspace.clone();
+        let page = cx.new(|cx| OmpProvidersPage::new(workspace, window, cx));
+        let subscription = cx.subscribe(&page, |this, _, event: &OmpProvidersEvent, cx| {
+            match event {
+                OmpProvidersEvent::Close => this.providers = None,
+            }
+            cx.notify();
+        });
+        self._subscriptions.push(subscription);
+        self.providers = Some(page);
         cx.notify();
     }
 
@@ -538,6 +560,17 @@ impl Render for OmpPanel {
         if self.workspace.read(cx).status == Status::Idle {
             let workspace = self.workspace.clone();
             cx.defer(move |cx| workspace.update(cx, |workspace, cx| workspace.ensure_started(cx)));
+        }
+        if let Some(providers) = self.providers.clone() {
+            return h_flex()
+                .debug_selector(|| PANEL_TAG.into())
+                .relative()
+                .flex_1()
+                .w_full()
+                .min_w_0()
+                .h_full()
+                .child(providers)
+                .into_any_element();
         }
         if let Some(settings) = self.settings.clone() {
             return h_flex()
