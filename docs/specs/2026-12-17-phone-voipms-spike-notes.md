@@ -291,10 +291,10 @@ sip_listen     127.0.0.1:<port>
 | action | command | params | notes |
 |---|---|---|---|
 | dial | `dial` | `sip:b@host[:port][;transport=..]` | response `data:"call id: <id>\n"` (id usable to correlate events) |
-| accept / answer | `accept` | - | answers the current incoming call; `acceptdir` exists |
-| hangup | `hangup` | - | also **rejects an incoming call** (caller sees `486 Rejected`); `hangupall` exists. No call-id param; the current call (`line`) is chosen, `line <n>` selects |
-| hold | `hold` | - | in-call; response `ok:true`; event only `CALL_REMOTE_SDP` with `remoteaudiodir` change (no dedicated HOLD event) |
-| resume | `resume` | - | **returns `ok:false, data:"Invalid argument"` although the call is actually resumed** (re-INVITE sent, `remoteaudiodir` back to `sendrecv`). Do not trust `ok`; confirm via event |
+| accept / answer | `accept` | bare call id | `static_menu.c` `cmd_answer`: `uag_call_find` when the parameter is set; absent, the current or first incoming call. A URI does not match `call->id` |
+| hangup | `hangup` | bare call id | `cmd_hangup`: optional call id; a set id that does not match returns not found and does not fall back to the current call. Also rejects an incoming call |
+| hold | `hold` | bare call id | `dynamic_menu.c` `cmd_call_hold`, registered as `hold`. Same optional call-id rule. Event is `CALL_REMOTE_SDP` |
+| resume | `resume` | bare call id | `cmd_call_resume`, registered as `resume`. **`ok:false` / `Invalid argument` is unreliable**; confirm via the event |
 | mute | `mute` | - | toggle; response data `\ncall muted\n` / `\ncall un-muted\n` |
 | DTMF | **`sndcode`** | digits, e.g. `23#` | there is no `dtmf` command; digits `0-9*#`; remote sees one `CALL_DTMF_START`/`CALL_DTMF_END` pair per digit |
 | create account | `uanew` | account line | see Step 5 |

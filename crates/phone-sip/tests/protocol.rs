@@ -55,6 +55,51 @@ fn commands_use_the_measured_names() {
     );
 }
 
+/// Two live calls: `current` is baresip's current call, and the command addresses the other one.
+/// baresip 1.1.0 uses the first parameter as the call id (`uag_call_find`); a URI does not match.
+#[test]
+fn call_commands_address_the_other_call_by_bare_id() {
+    let current = CallId::new("aaaaaaaaaaaaaaaa").unwrap();
+    let other = CallId::new("bbbbbbbbbbbbbbbb").unwrap();
+    assert_ne!(current.as_str(), other.as_str());
+    for (cmd, name) in [
+        (
+            Command::Accept {
+                call: other.clone(),
+            },
+            "accept",
+        ),
+        (
+            Command::Hangup {
+                call: other.clone(),
+            },
+            "hangup",
+        ),
+        (
+            Command::Hold {
+                call: other.clone(),
+            },
+            "hold",
+        ),
+        (
+            Command::Resume {
+                call: other.clone(),
+            },
+            "resume",
+        ),
+    ] {
+        let v = sent(&cmd, 9);
+        let params = v["params"].as_str().expect(name);
+        // ctrl_tcp joins `command` and `params` with one space. The first parameter is that string.
+        let line = format!("{} {}", v["command"].as_str().unwrap(), params);
+        let first = line.split_once(' ').unwrap().1;
+        assert_eq!(v["command"], name);
+        assert_eq!(first, other.as_str(), "{name} while {current} is current");
+        assert!(!first.contains(':'), "{name} sent a URI: {first}");
+        assert!(!first.contains("transport"), "{name}");
+    }
+}
+
 #[test]
 fn tokens_are_json_strings_of_the_u64() {
     let v = sent(&Command::Mute(true), u64::MAX);

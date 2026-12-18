@@ -180,6 +180,8 @@ fn peer_user_forms() {
 #[derive(Default)]
 struct Recorder {
     sent: Mutex<Vec<String>>,
+    /// First parameter of each encoded accept/hangup/hold/resume.
+    targeted: Mutex<Vec<String>>,
     /// Replaces the answer to `dial` when set.
     dial_reply: Mutex<Option<Result<Response, ControlError>>>,
     /// `dial` never answers.
@@ -189,6 +191,10 @@ struct Recorder {
 impl Recorder {
     fn sent(&self) -> Vec<String> {
         self.sent.lock().unwrap().clone()
+    }
+
+    fn targeted(&self) -> Vec<String> {
+        self.targeted.lock().unwrap().clone()
     }
 }
 
@@ -205,6 +211,17 @@ impl Engine for Recorder {
             Command::UaNew(_) => ("uanew", ""),
         };
         self.sent.lock().unwrap().push(name.into());
+        if matches!(name, "accept" | "hangup" | "hold" | "resume") {
+            let bytes = phone_sip::encode_command(&cmd, 1, None).unwrap();
+            let frame = phone_sip::NetstringDecoder::new()
+                .push(&bytes)
+                .remove(0)
+                .unwrap();
+            self.targeted
+                .lock()
+                .unwrap()
+                .push(frame["params"].as_str().unwrap_or("").to_owned());
+        }
         if name == "dial" {
             if self.dial_hangs.load(std::sync::atomic::Ordering::SeqCst) {
                 return Box::pin(std::future::pending());
@@ -446,6 +463,64 @@ async fn phone_and_second_incoming_call_coexist_without_auto_hold() {
     // Answering the second call still does not hold the first.
     r.svc.accept(&cid("b")).await.unwrap();
     assert_eq!(r.engine.sent(), ["sndcode", "accept"]);
+}
+
+#[tokio::test]
+async fn a_non_current_call_is_addressed_by_its_bare_id() {
+    let mut r = rig();
+    r.event(SipEvent::Incoming {
+        call: cid("currentcall"),
+        peer: PEER.into(),
+    })
+    .await;
+    r.event(SipEvent::Established {
+        call: cid("currentcall"),
+    })
+    .await;
+    r.event(SipEvent::Incoming {
+        call: cid("othercall01"),
+        peer: "sip:+14385550103@192.0.2.10;transport=tls".into(),
+    })
+    .await;
+    r.event(SipEvent::Established {
+        call: cid("othercall01"),
+    })
+    .await;
+    r.until("other is current", |s| {
+        s.current
+            .as_ref()
+            .is_some_and(|id| id.as_str() == "othercall01")
+    })
+    .await;
+    // `currentcall` is established and not current. Hold and resume must still name it.
+    r.svc.hold(&cid("currentcall")).await.unwrap();
+    r.event(SipEvent::Held {
+        call: cid("currentcall"),
+    })
+    .await;
+    r.until("held", |s| {
+        state_of(s, "currentcall") == Some(CallState::Held)
+    })
+    .await;
+    r.svc.resume(&cid("currentcall")).await.unwrap();
+    r.event(SipEvent::Incoming {
+        call: cid("thirdcall001"),
+        peer: "\"Ann\" <sip:4385550199@host;transport=tls>".into(),
+    })
+    .await;
+    r.until("third ringing", |s| {
+        state_of(s, "thirdcall001") == Some(CallState::Incoming)
+    })
+    .await;
+    r.svc.accept(&cid("thirdcall001")).await.unwrap();
+    r.svc.hangup(&cid("thirdcall001")).await.unwrap();
+    assert_eq!(
+        r.engine.targeted(),
+        ["currentcall", "currentcall", "thirdcall001", "thirdcall001"]
+    );
+    for id in r.engine.targeted() {
+        assert!(!id.contains(':') && !id.contains("transport"), "{id}");
+    }
 }
 
 #[tokio::test]

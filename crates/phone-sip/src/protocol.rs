@@ -70,8 +70,11 @@ impl DtmfDigits {
     }
 }
 
-/// A request to baresip. `accept`/`hangup`/`hold`/`resume` take the call id as `params`
-/// (baresip 1.1.0 resolves it; an unknown id answers `ok:false`, `call <id> not found`).
+/// A request to baresip. `accept`, `hangup`, `hold` and `resume` send the bare call id as
+/// the first parameter. baresip 1.1.0 compares that string to `call->id` (`static_menu.c`
+/// `cmd_answer`/`cmd_hangup`, `dynamic_menu.c` `cmd_call_hold`/`cmd_call_resume`). A URI
+/// does not match, so the command must not send one. An unknown id answers `ok:false`,
+/// `call <id> not found`, and does not fall back to the current call.
 #[derive(Debug, Clone)]
 pub enum Command {
     Dial(Dialable),
@@ -135,10 +138,10 @@ pub fn encode_command(
         Command::Dial(d) => {
             return encode_dial(d.number().as_e164(), token);
         }
-        Command::Accept { call } => request("accept", Some(call.to_string()), token),
-        Command::Hangup { call } => request("hangup", Some(call.to_string()), token),
-        Command::Hold { call } => request("hold", Some(call.to_string()), token),
-        Command::Resume { call } => request("resume", Some(call.to_string()), token),
+        Command::Accept { call } => request("accept", Some(call.as_str().to_owned()), token),
+        Command::Hangup { call } => request("hangup", Some(call.as_str().to_owned()), token),
+        Command::Hold { call } => request("hold", Some(call.as_str().to_owned()), token),
+        Command::Resume { call } => request("resume", Some(call.as_str().to_owned()), token),
         Command::Mute(_) => request("mute", None, token),
         Command::Dtmf { digits, .. } => request("sndcode", Some(digits.as_str().to_owned()), token),
         Command::UaNew(line) => request("uanew", Some(line.render(secret)?), token),
