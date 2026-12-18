@@ -209,8 +209,9 @@ async fn real_ready_state_and_providers() {
         .await
         .unwrap();
     assert!(!providers.is_null(), "get_login_providers returned nothing");
-    // The table used while omp cannot be asked (a profile without a model)
-    // names nothing this omp does not know.
+    // An alarm, not a rule of the code: the table used while omp cannot be
+    // asked (a profile without a model) names nothing this omp does not
+    // know. It is a recording of one omp version.
     let live = omp::providers(&client).await.unwrap();
     let unknown: Vec<String> = omp::known_providers()
         .into_iter()
@@ -219,7 +220,9 @@ async fn real_ready_state_and_providers() {
         .collect();
     assert!(
         unknown.is_empty(),
-        "login_providers.tsv lists providers this omp does not have: {unknown:?}"
+        "crates/omp/src/login_providers.tsv is a recording of omp 19.8.1 and names providers \
+         the installed omp does not have: {unknown:?}. Record the table again from the \
+         installed omp (the command is in the file's first lines); nothing else is wrong."
     );
     let missing = live.len() - omp::known_providers().len();
     if missing > 0 {
