@@ -21,7 +21,12 @@ pub enum RegState {
     Registering,
     Registered,
     Failed(String),
+    /// The server's TLS certificate did not verify. Never retried with verification off.
+    CertificateRejected,
 }
+
+/// The `NotRegistered` reason for [`RegState::CertificateRejected`] (a locale key).
+pub const CERTIFICATE_REJECTED_REASON: &str = "phone.setup.certificate_rejected";
 
 /// How to install baresip: a locale key for the instructions plus the data they interpolate.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -94,6 +99,9 @@ pub fn setup_step(
         RegState::Registered => SetupStep::Ready,
         RegState::NotConfigured | RegState::Registering => SetupStep::NotRegistered(String::new()),
         RegState::Failed(why) => SetupStep::NotRegistered(why),
+        RegState::CertificateRejected => {
+            SetupStep::NotRegistered(CERTIFICATE_REJECTED_REASON.to_owned())
+        }
     }
 }
 

@@ -617,6 +617,7 @@ dependencies = [
  "log",
  "mcp",
  "phone-core",
+ "phone-sip",
  "phone-store",
  "regex",
  "reqwest 0.13.5",
