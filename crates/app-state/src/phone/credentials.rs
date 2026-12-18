@@ -38,10 +38,12 @@ impl From<keyring::Error> for CredError {
 }
 
 fn api_entry_name(account: &str) -> String {
+    debug_assert!(!account.contains('.'), "account ids contain no '.'");
     format!("{account}.api")
 }
 
 fn sip_entry_name(account: &str, username: &str) -> String {
+    debug_assert!(!account.contains('.'), "account ids contain no '.'");
     format!("{account}.sip.{username}")
 }
 
@@ -147,24 +149,40 @@ pub async fn delete_account_secrets_async(
 }
 
 /// Builds a scrubber holding the account's API password and the given SIP passwords.
-/// Missing entries are skipped; a keyring failure leaves the scrubber without them.
-pub fn scrubber_for(account: &str, sip_usernames: &[String]) -> Scrubber {
+/// Blocking (keyring access): async callers use `scrubber_for_async`.
+///
+/// Returns `(scrubber, complete)`. A missing entry is normal and keeps `complete` true; any
+/// other keyring failure sets it false (and logs a notice without the value), so callers know
+/// the scrubber may not cover every secret.
+pub fn scrubber_for(account: &str, sip_usernames: &[String]) -> (Scrubber, bool) {
     let mut s = Scrubber::default();
-    if let Ok(pw) = load_api_password(account) {
-        s.add(&pw);
-    }
-    for u in sip_usernames {
-        if let Ok(pw) = load_sip_password(account, u) {
-            s.add(&pw);
+    let mut complete = true;
+    let mut take = |r: Result<Secret, CredError>| match r {
+        Ok(pw) => s.add(&pw),
+        Err(CredError::Missing) => {}
+        Err(e) => {
+            log::warn!("phone credential scrubber incomplete: {e}");
+            complete = false;
         }
+    };
+    take(load_api_password(account));
+    for u in sip_usernames {
+        take(load_sip_password(account, u));
     }
-    s
+    (s, complete)
 }
 
-/// Diagnostic-safe text: URL userinfo masked, then every registered secret and
-/// `api_password=` parameter scrubbed.
+pub async fn scrubber_for_async(
+    account: String,
+    sip_usernames: Vec<String>,
+) -> Result<(Scrubber, bool), CredError> {
+    blocking(move || Ok(scrubber_for(&account, &sip_usernames))).await
+}
+
+/// Diagnostic-safe text: every registered secret and `api_password=` parameter scrubbed
+/// first (so a secret containing `@` or `:` is masked whole), then URL userinfo masked.
 pub fn redact(text: &str, scrubber: &Scrubber) -> String {
-    scrubber.scrub(&redact_secret_text(text))
+    redact_secret_text(&scrubber.scrub(text))
 }
 
 #[cfg(test)]
@@ -244,10 +262,42 @@ mod tests {
     }
 
     #[test]
+    fn secrets_with_at_and_colon_are_masked_whole() {
+        let s = scrubber("ab@cd:ef", "p@ss@w0rd");
+        for text in [
+            "GET https://joe:p@ss@w0rd@host/x ok",
+            "GET https://api.example/?api_password=ab@cd:ef&x=1",
+            "sip ab@cd:ef and p@ss@w0rd",
+            "https://joe:ab@cd:ef@host/",
+        ] {
+            let out = redact(text, &s);
+            for frag in ["ab@cd:ef", "cd:ef", "b@cd", "ss@w0rd", "w0rd", "@w0", "p@s"] {
+                assert!(!out.contains(frag), "{frag} leaked in {out}");
+            }
+        }
+    }
+
+    #[test]
     fn all_phone_error_types_display_without_secrets() {
         const API: &str = "planted-api-secret-1";
         const SIP: &str = "planted-sip-secret-2";
         let s = scrubber(API, SIP);
+        let clean = [
+            ProviderError::BadCredentials.to_string(),
+            ProviderError::RateLimited.to_string(),
+            ProviderError::Unavailable.to_string(),
+            ProviderError::Malformed.to_string(),
+            ProviderError::NotAllowedIp { seen_ip: None }.to_string(),
+            phone_store::Error::SchemaTooNew {
+                found: 9,
+                supported: 1,
+            }
+            .to_string(),
+            CredError::Missing.to_string(),
+        ];
+        for t in &clean {
+            assert!(!t.contains(API) && !t.contains(SIP), "{t}");
+        }
         let texts: Vec<String> = vec![
             ProviderError::Rejected(format!("bad {API}")).to_string(),
             ProviderError::NotAllowedIp {

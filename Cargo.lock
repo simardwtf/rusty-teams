@@ -618,7 +618,6 @@ dependencies = [
  "mcp",
  "phone-core",
  "phone-store",
- "phone-voipms",
  "regex",
  "reqwest 0.13.5",
  "serde",
