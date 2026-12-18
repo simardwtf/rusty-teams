@@ -304,6 +304,7 @@ dependencies = [
  "image",
  "log",
  "objc2 0.6.5",
+ "omp",
  "regex",
  "rustc-hash 2.1.5",
  "serde_json",

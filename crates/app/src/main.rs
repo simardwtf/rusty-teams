@@ -20,6 +20,7 @@ mod linux_park;
 mod loaded_orgs;
 #[cfg(any(target_os = "macos", test))]
 mod mac_terminate;
+pub mod omp;
 mod quit;
 mod sign_out;
 mod views;

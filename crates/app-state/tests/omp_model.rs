@@ -9,7 +9,8 @@ use tokio::time::Instant;
 use omp::{Event, LiveSession, SessionSummary, UiRequest};
 use serde_json::{Value, json};
 use state::omp::{
-    ApprovalQueue, GroupKind, Row, SessionListModel, TodoStatus, ToolStatus, TranscriptModel,
+    ApprovalQueue, GroupKind, OUTPUT_CUT_MARKER, Row, SessionListModel, TOOL_OUTPUT_LIMIT,
+    TodoStatus, ToolStatus, TranscriptModel,
 };
 
 fn fixture(name: &str) -> Vec<Value> {
@@ -400,4 +401,294 @@ fn notices_and_prompt_errors_become_rows() {
             },
         ]
     );
+}
+
+fn tool_update(id: &str, text: &str) -> Event {
+    agent(
+        json!({"type":"tool_execution_update","toolCallId":id,"toolName":"bash",
+        "partialResult":{"content":[{"type":"text","text":text}]}}),
+    )
+}
+
+fn tool_output(model: &TranscriptModel, id: &str) -> Option<String> {
+    model.rows().iter().find_map(|r| match r {
+        Row::Tool {
+            call_id, output, ..
+        } if call_id == id => output.clone(),
+        _ => None,
+    })
+}
+
+#[test]
+fn tool_output_keeps_the_last_64_kib_behind_a_marker() {
+    let mut model = TranscriptModel::default();
+    let small = "x".repeat(TOOL_OUTPUT_LIMIT);
+    model.apply(&tool_update("c1", &small));
+    assert_eq!(
+        tool_output(&model, "c1").as_deref(),
+        Some(small.as_str()),
+        "output at the limit is kept whole"
+    );
+
+    // 100 KiB of two-byte characters with a recognisable end: the cut lands
+    // on a character boundary and only the tail survives.
+    let big = format!("{}TAIL", "é".repeat(50 * 1024));
+    model.apply(&tool_update("c1", &big));
+    let kept = tool_output(&model, "c1").unwrap();
+    let rest = kept
+        .strip_prefix(OUTPUT_CUT_MARKER)
+        .expect("a cut output starts with the marker");
+    assert!(rest.ends_with("éTAIL"));
+    assert!(rest.len() <= TOOL_OUTPUT_LIMIT && rest.len() >= TOOL_OUTPUT_LIMIT - 1);
+    assert!(big.ends_with(rest));
+
+    // The end result is capped the same way, across several text blocks.
+    let end = agent(
+        json!({"type":"tool_execution_end","toolCallId":"c1","toolName":"bash",
+        "result":{"content":[
+            {"type":"text","text":"a".repeat(TOOL_OUTPUT_LIMIT)},
+            {"type":"image","data":"…"},
+            {"type":"text","text":"last block"}
+        ]},"isError":false}),
+    );
+    model.apply(&end);
+    let kept = tool_output(&model, "c1").unwrap();
+    let rest = kept.strip_prefix(OUTPUT_CUT_MARKER).unwrap();
+    assert_eq!(rest.len(), TOOL_OUTPUT_LIMIT);
+    assert!(rest.ends_with("alast block"));
+}
+
+#[test]
+fn a_repeated_message_end_adds_no_second_row() {
+    let mut model = TranscriptModel::default();
+    let events = turn_events();
+    for ev in &events {
+        model.apply(ev);
+    }
+    let before = model.rows().to_vec();
+    let last_end = events
+        .iter()
+        .rev()
+        .find(|ev| matches!(ev, Event::Agent { kind, raw } if kind == "message_end" && raw["message"]["role"] == "assistant"))
+        .unwrap()
+        .clone();
+    model.apply(&last_end);
+    assert_eq!(model.rows(), before.as_slice(), "same messageId again");
+
+    // Without a messageId, an end equal to the last assistant row is a repeat too.
+    let mut anonymous = last_end.clone();
+    if let Event::Agent { raw, .. } = &mut anonymous {
+        raw.as_object_mut().unwrap().remove("messageId");
+    }
+    model.apply(&anonymous);
+    assert_eq!(model.rows(), before.as_slice(), "same content again");
+
+    // The end of a message whose start was never seen (attached late) still shows.
+    model.apply(&agent(json!({"type":"message_end","messageId":"msg-late",
+        "message":{"role":"assistant","content":[{"type":"text","text":"late answer"}],"stopReason":"stop"}})));
+    assert_eq!(model.rows().len(), before.len() + 1);
+    assert!(
+        matches!(model.rows().last(), Some(Row::Assistant { text, streaming: false, .. }) if text == "late answer")
+    );
+}
+
+#[test]
+fn an_assistant_error_stop_becomes_one_error_notice() {
+    let mut model = TranscriptModel::default();
+    let message = json!({"role":"assistant","content":[],"stopReason":"error",
+        "errorMessage":"401 invalid api key"});
+    model.apply(&agent(
+        json!({"type":"message_start","messageId":"m1","message":message}),
+    ));
+    model.apply(&agent(
+        json!({"type":"message_end","messageId":"m1","message":message}),
+    ));
+    model.apply(&Event::PromptResult {
+        id: Some("p1".into()),
+        status: omp::PromptStatus::Error,
+        error: Some("401 invalid api key".into()),
+    });
+    assert_eq!(
+        model.rows(),
+        [Row::Notice {
+            level: "error".into(),
+            text: "401 invalid api key".into()
+        }],
+        "no empty assistant row, and the prompt's copy of the error is not repeated"
+    );
+
+    // Text before the error stays, the notice follows it.
+    let mut model = TranscriptModel::default();
+    model.apply(&agent(json!({"type":"message_end","messageId":"m2",
+        "message":{"role":"assistant","content":[{"type":"text","text":"partial"}],
+            "stopReason":"error","errorMessage":"stream cut"}})));
+    assert!(matches!(&model.rows()[0], Row::Assistant { text, .. } if text == "partial"));
+    assert_eq!(
+        model.rows()[1],
+        Row::Notice {
+            level: "error".into(),
+            text: "stream cut".into()
+        }
+    );
+}
+
+#[test]
+fn cleared_and_resolved_requests_never_come_back() {
+    let mut q = ApprovalQueue::default();
+    q.push(approval("a"));
+    assert!(q.answer("a").is_some());
+    q.push(approval("a"));
+    assert!(q.pending().is_empty(), "an answered id is not reopened");
+
+    q.push(approval("b"));
+    q.cancel("b");
+    q.push(approval("b"));
+    assert!(q.pending().is_empty(), "a cancelled id is not reopened");
+
+    q.push(approval("c"));
+    q.push(approval("d"));
+    q.clear();
+    assert!(q.pending().is_empty(), "the child ended: every card goes");
+    assert!(q.answer("c").is_none(), "nothing to answer after clear");
+    q.push(approval("d"));
+    assert!(q.pending().is_empty(), "a cleared id is not reopened");
+
+    q.push(approval("e"));
+    assert_eq!(q.pending().len(), 1, "new requests still open cards");
+}
+
+#[test]
+fn parallel_tool_calls_keep_one_row_each() {
+    let call = |id: &str, cmd: &str| json!({"type":"toolCall","id":id,"name":"bash","arguments":{"command":cmd}});
+    let partial = json!({"role":"assistant","content":[call("c1","ls"), call("c2","pwd")]});
+    let mut model = TranscriptModel::default();
+    model.apply(&agent(json!({"type":"message_start","messageId":"m1",
+        "message":{"role":"assistant","content":[]}})));
+    for (id, cmd) in [("c1", "ls"), ("c2", "pwd")] {
+        model.apply(&agent(
+            json!({"type":"message_update","messageId":"m1","assistantMessageEvent":{
+            "type":"toolcall_end","toolCall":call(id, cmd),"partial":partial}}),
+        ));
+    }
+    model.apply(&agent(
+        json!({"type":"message_end","messageId":"m1","message":partial}),
+    ));
+    for (id, cmd) in [("c1", "ls"), ("c2", "pwd")] {
+        model.apply(&agent(
+            json!({"type":"tool_execution_start","toolCallId":id,
+            "toolName":"bash","args":{"command":cmd}}),
+        ));
+    }
+    model.apply(&tool_update("c2", "/work"));
+    model.apply(&tool_update("c1", "a.rs"));
+    model.apply(&agent(
+        json!({"type":"tool_execution_end","toolCallId":"c2","toolName":"bash",
+        "result":{"content":[{"type":"text","text":"/work"}]},"isError":false}),
+    ));
+    assert_eq!(tool_output(&model, "c1").as_deref(), Some("a.rs"));
+    model.apply(&agent(
+        json!({"type":"tool_execution_end","toolCallId":"c1","toolName":"bash",
+        "result":{"content":[{"type":"text","text":"denied"}]},"isError":true}),
+    ));
+
+    let tools: Vec<_> = model
+        .rows()
+        .iter()
+        .filter_map(|r| match r {
+            Row::Tool {
+                call_id,
+                summary,
+                status,
+                output,
+                ..
+            } => Some((
+                call_id.as_str(),
+                summary.as_str(),
+                *status,
+                output.as_deref(),
+            )),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        tools,
+        [
+            ("c1", "ls", ToolStatus::Failed, Some("denied")),
+            ("c2", "pwd", ToolStatus::Done, Some("/work")),
+        ]
+    );
+    assert_eq!(model.rows().len(), 2, "the tool-only message leaves no row");
+}
+
+#[test]
+fn the_streaming_row_is_exactly_the_latest_partial() {
+    let text_partial =
+        |text: &str| json!({"role":"assistant","content":[{"type":"text","text":text}]});
+    let update = |delta: &str, partial: Value| {
+        agent(
+            json!({"type":"message_update","messageId":"m1","assistantMessageEvent":{
+            "type":"text_delta","contentIndex":0,"delta":delta,"partial":partial}}),
+        )
+    };
+    let streamed = |model: &TranscriptModel| match model.rows() {
+        [
+            Row::Assistant {
+                text,
+                streaming: true,
+                thinking: None,
+            },
+        ] => text.clone(),
+        other => panic!("unexpected rows {other:?}"),
+    };
+    let mut model = TranscriptModel::default();
+    model.apply(&agent(json!({"type":"message_start","messageId":"m1",
+        "message":{"role":"assistant","content":[]}})));
+    model.apply(&update("Hel", text_partial("Hel")));
+    assert_eq!(streamed(&model), "Hel");
+    // Merged under backpressure: the delta is not the difference, the partial is the truth.
+    model.apply(&update("lo", text_partial("Hello, wor")));
+    assert_eq!(streamed(&model), "Hello, wor");
+    // An update without a partial changes nothing.
+    model.apply(&agent(json!({"type":"message_update","messageId":"m1",
+        "assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"ld"}})));
+    assert_eq!(streamed(&model), "Hello, wor");
+}
+
+#[test]
+fn saved_messages_rebuild_the_rows_the_events_built() {
+    let events = turn_events();
+    let mut live = TranscriptModel::default();
+    for ev in &events {
+        live.apply(ev);
+    }
+    let messages = events
+        .iter()
+        .find_map(|ev| match ev {
+            Event::Agent { kind, raw } if kind == "agent_end" => {
+                Some(raw["messages"].as_array().unwrap().clone())
+            }
+            _ => None,
+        })
+        .unwrap();
+    let mut loaded = TranscriptModel::default();
+    loaded.load_messages(&messages);
+    assert_eq!(loaded.rows(), live.rows());
+
+    // Loading replaces what was there, and a todo result restores the list.
+    let todo_messages = vec![
+        json!({"role":"user","content":"plan it"}),
+        json!({"role":"assistant","content":[{"type":"toolCall","id":"t1","name":"todo","arguments":{"op":"set"}}],"stopReason":"toolUse"}),
+        json!({"role":"toolResult","toolCallId":"t1","toolName":"todo","isError":false,
+            "content":[{"type":"text","text":"ok"}],
+            "details":{"phases":[{"name":"Plan","tasks":[{"content":"a","status":"in_progress"}]}]}}),
+    ];
+    loaded.load_messages(&todo_messages);
+    assert!(matches!(&loaded.rows()[0], Row::User { text } if text == "plan it"));
+    assert!(
+        matches!(&loaded.rows()[1], Row::Tool { name, status: ToolStatus::Done, output: Some(o), .. } if name == "todo" && o == "ok")
+    );
+    assert!(
+        matches!(&loaded.rows()[2], Row::Todos(items) if items.len() == 1 && items[0].status == TodoStatus::InProgress)
+    );
+    assert_eq!(loaded.rows().len(), 3);
 }

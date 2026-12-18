@@ -8,4 +8,6 @@ mod transcript;
 
 pub use approvals::ApprovalQueue;
 pub use sessions::{GroupKind, SessionEntry, SessionGroup, SessionListModel};
-pub use transcript::{Row, TodoItem, TodoStatus, ToolStatus, TranscriptModel};
+pub use transcript::{
+    OUTPUT_CUT_MARKER, Row, TOOL_OUTPUT_LIMIT, TodoItem, TodoStatus, ToolStatus, TranscriptModel,
+};

@@ -294,6 +294,15 @@ pub(crate) mod frames {
         "shell/islands/main/call-header/leave",
     ];
     const AGENTS_LIST: &str = "shell/islands/sidebar/agents";
+    /// The omp panel in demo mode: a session with a pending approval is open.
+    const OMP_TAGS: &[&str] = &[
+        crate::omp::SESSIONS_TAG,
+        crate::omp::SESSION_TAG,
+        crate::omp::HEADER_TAG,
+        crate::omp::TRANSCRIPT_TAG,
+        crate::omp::APPROVALS_TAG,
+        crate::omp::COMPOSER_TAG,
+    ];
     const CALENDAR: &str = "shell/islands/calendar";
     use crate::views::calendar_picker::{CALENDAR_PANE_TAG, MINI_MONTH_TAG};
     use crate::views::calendar_view::{
@@ -712,6 +721,7 @@ pub(crate) mod frames {
             ])
             .chain(&AGENT_TAGS)
             .chain(SETTINGS_TAGS)
+            .chain(OMP_TAGS)
             .chain(MEMBERS_TAGS)
             .chain(EDGE_DIVIDERS)
             .filter_map(|path| visual.debug_bounds(path).map(|bounds| (*path, bounds)))
@@ -1117,6 +1127,10 @@ pub(crate) mod frames {
                     Some(|visual| visual.dispatch_action(OpenCalendar)),
                 ),
                 Screen::Tab("calls", Some(|visual| visual.dispatch_action(OpenCallsTab))),
+                Screen::Tab(
+                    "omp",
+                    Some(|visual| visual.dispatch_action(crate::omp::OpenOmp)),
+                ),
                 Screen::Tab("agents", Some(|visual| visual.dispatch_action(OpenAgents))),
                 Screen::Prejoin,
                 Screen::StatusMenu,
@@ -1273,6 +1287,10 @@ pub(crate) mod frames {
                         }
                     }
                     "agents" => expected.push(AGENTS_LIST),
+                    "omp" => {
+                        expected.retain(|path| *path != "shell/islands/sidebar");
+                        expected.extend(OMP_TAGS);
+                    }
                     "calendar" => {
                         expected.retain(|path| {
                             !matches!(*path, "shell/islands/sidebar" | "shell/islands/main")

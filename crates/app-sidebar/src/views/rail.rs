@@ -205,6 +205,9 @@ impl RailView {
         if let Some(runs) = &runs {
             observations.push(cx.observe(runs, |_, _, cx| cx.notify()));
         }
+        if let Some(omp) = crate::omp::workspace(cx) {
+            observations.push(cx.observe(&omp, |_, _, cx| cx.notify()));
+        }
         RailView {
             state,
             activity,
@@ -284,7 +287,7 @@ impl Render for RailView {
         } else {
             None
         };
-        let items = rail_items(
+        let mut items = rail_items(
             activity_unread,
             unread_chats as usize,
             channel_dot,
@@ -293,6 +296,15 @@ impl Render for RailView {
             calls,
             agents,
         );
+        if show_agents {
+            items.push(RailItem {
+                tab: SidebarTab::Omp,
+                label: tr("omp.rail"),
+                shortcut_label: "Open OMP",
+                icon: IconName::Code,
+                badge: count_badge_for(crate::omp::pending_requests(cx)),
+            });
+        }
         v_flex()
             .debug_selector(|| "shell/islands/rail".into())
             .w(px(RAIL_WIDTH))

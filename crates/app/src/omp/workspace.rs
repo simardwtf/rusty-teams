@@ -1,0 +1,1496 @@
+//! Shared state of the omp panel: the host, the sessions opened in this run,
+//! the session history and the dialogs omp waits on. One per app, because the
+//! host must be one per app: the first panel creates it, every panel view
+//! observes it.
+//!
+//! Process work (locating omp, opening sessions, prompts, answers) runs on
+//! the network runtime; results come back through `runtime::spawn`'s channel
+//! and a session's events through the host's bounded channel, read by a task
+//! on the UI executor. Nothing here waits on a process on the UI thread,
+//! except the bounded `shutdown(true)` at app quit, when nothing is drawn any
+//! more.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+
+use ::omp::{
+    BinaryError, EndReason, Event, ExitInfo, HostError, HostEvent, HostLimits, LiveSession,
+    ModelRef, OmpBinary, OmpHost, ProfileDir, RpcClient, RpcError, SessionHandle, SessionSummary,
+    SpawnConfig, UiAnswer, UiRequest,
+};
+use gpui_kit::*;
+use serde_json::{Value, json};
+use state::omp::{ApprovalQueue, SessionListModel, TranscriptModel};
+use tokio::sync::mpsc;
+use tokio::time::Instant;
+
+use super::composer::SendMode;
+use crate::app_state::AppState;
+use crate::i18n::{tr, tr_with};
+use crate::runtime;
+
+/// Local setting (`meta` table): where omp is, when it is not on `PATH` or in
+/// `~/.local/bin`.
+const BINARY_PATH_KEY: &str = "omp_binary_path";
+const PROFILE_FOLDER: &str = "omp";
+const DEFAULT_ACCOUNT: &str = "default";
+/// Events applied in one UI update.
+const EVENT_BATCH: usize = 256;
+/// Time a closed session's child gets to exit before it is killed.
+const CLOSE_GRACE: Duration = Duration::from_secs(5);
+const ABORT_WAIT: Duration = Duration::from_secs(5);
+/// Longest the app's quit waits for `shutdown(true)`: abort, close, daemon.
+const QUIT_WAIT: Duration = Duration::from_secs(8);
+/// Lines of a crashed child's stderr shown in its banner.
+const STDERR_LINES: usize = 3;
+/// Longest name the panel gives a session from its first prompt.
+pub const SESSION_NAME_CHARS: usize = 60;
+/// Flags of the short-lived child that only lists models: no session file, no
+/// tools, nothing that reads the project.
+const PICKER_ARGS: &[&str] = &[
+    "--mode",
+    "rpc-ui",
+    "--no-session",
+    "--no-tools",
+    "--no-lsp",
+    "--no-extensions",
+    "--no-skills",
+    "--no-rules",
+    "--no-context-files",
+    "--no-title",
+];
+
+pub struct OmpWorkspaceHandle(pub Entity<OmpWorkspace>);
+
+impl Global for OmpWorkspaceHandle {}
+
+pub fn workspace(cx: &App) -> Option<Entity<OmpWorkspace>> {
+    cx.try_global::<OmpWorkspaceHandle>()
+        .map(|handle| handle.0.clone())
+}
+
+/// The app's workspace, made on first use.
+pub fn workspace_or_install(app: &Entity<AppState>, cx: &mut App) -> Entity<OmpWorkspace> {
+    if let Some(workspace) = workspace(cx) {
+        return workspace;
+    }
+    let demo = app.read(cx).mode.demo;
+    let workspace = cx.new(|cx| OmpWorkspace::new(app.clone(), demo, cx));
+    cx.set_global(OmpWorkspaceHandle(workspace.clone()));
+    workspace
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Status {
+    /// omp was not looked for yet: that happens when the panel first shows.
+    Idle,
+    Locating,
+    Ready,
+    Setup(SetupProblem),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SetupProblem {
+    NotFound,
+    NotExecutable(PathBuf),
+    TooOld {
+        found: String,
+        need: String,
+    },
+    VersionUnreadable,
+    /// The app has no data folder to keep the omp profile in.
+    NoProfile,
+}
+
+impl SetupProblem {
+    fn of(error: BinaryError) -> Self {
+        match error {
+            BinaryError::NotFound => SetupProblem::NotFound,
+            BinaryError::NotExecutable(path) => SetupProblem::NotExecutable(path),
+            BinaryError::TooOld { found, need } => SetupProblem::TooOld {
+                found,
+                need: need.to_owned(),
+            },
+            BinaryError::VersionUnreadable => SetupProblem::VersionUnreadable,
+        }
+    }
+}
+
+/// Where a session stands, as far as its child goes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Phase {
+    /// The child is starting or resuming.
+    Opening,
+    Ready,
+    /// The child died without being asked; the stderr tail says why.
+    Crashed {
+        stderr: Vec<String>,
+    },
+    /// Opening failed.
+    Failed(String),
+}
+
+/// What applying events asks the workspace to do.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Effect {
+    /// omp waits for an answer to a request the panel cannot show.
+    Cancel(String),
+    /// The child the user closed is gone: forget the session.
+    Closed,
+    /// Session files may have changed (a new title, a new file).
+    Rescan,
+}
+
+/// A session opened in this run: live, parked, crashed or opening.
+pub struct OmpSession {
+    pub id: String,
+    pub cwd: PathBuf,
+    /// The model it runs on, as omp names it.
+    pub model: Option<String>,
+    /// The name the panel gave it from its first prompt: omp does not title
+    /// sessions in RPC mode.
+    pub name: Option<String>,
+    pub transcript: TranscriptModel,
+    pub approvals: ApprovalQueue,
+    pub phase: Phase,
+    handle: Option<SessionHandle>,
+    /// A prompt was sent and its `prompt_result` has not come.
+    prompt_pending: bool,
+    /// Between `agent_start` and `agent_end`.
+    agent_running: bool,
+    /// The user closed it; its end is not a crash.
+    closing: bool,
+    last_activity: Instant,
+    /// Which child the events belong to: a resume makes a new one.
+    generation: u64,
+    _pump: Option<Task<()>>,
+}
+
+impl OmpSession {
+    pub fn new(id: String, cwd: PathBuf, phase: Phase) -> Self {
+        OmpSession {
+            id,
+            cwd,
+            model: None,
+            name: None,
+            transcript: TranscriptModel::default(),
+            approvals: ApprovalQueue::default(),
+            phase,
+            handle: None,
+            prompt_pending: false,
+            agent_running: false,
+            closing: false,
+            last_activity: Instant::now(),
+            generation: 0,
+            _pump: None,
+        }
+    }
+
+    /// A turn (or the prompt that starts one) is running.
+    pub fn busy(&self) -> bool {
+        self.prompt_pending || self.agent_running
+    }
+
+    pub fn live(&self) -> bool {
+        self.handle.is_some()
+    }
+
+    pub fn closing(&self) -> bool {
+        self.closing
+    }
+
+    pub(super) fn set_busy(&mut self, busy: bool) {
+        self.prompt_pending = busy;
+        self.agent_running = busy;
+    }
+
+    /// Names the session from `text` when it has no title yet (neither a
+    /// saved one nor one given in this run). The name to send to omp, once.
+    pub fn name_from(&mut self, text: &str, saved_title: Option<&str>) -> Option<String> {
+        let name = name_from_prompt(text, self.name.as_deref().or(saved_title))?;
+        self.name = Some(name.clone());
+        Some(name)
+    }
+
+    /// Applies one event of this session's child.
+    pub fn apply(&mut self, event: HostEvent, effects: &mut Vec<Effect>) {
+        self.last_activity = Instant::now();
+        match event {
+            HostEvent::Event(event) => self.apply_event(event, effects),
+            HostEvent::Ended { reason, info } => self.ended(reason, info, effects),
+        }
+    }
+
+    fn apply_event(&mut self, event: Event, effects: &mut Vec<Effect>) {
+        match &event {
+            Event::UiRequest(request) => {
+                if shows(request) {
+                    self.approvals.push(request.clone());
+                } else if request.expects_answer() {
+                    effects.push(Effect::Cancel(request.id.clone()));
+                }
+                return;
+            }
+            Event::UiCancel { target_id } => {
+                self.approvals.cancel(target_id);
+                return;
+            }
+            Event::Agent { kind, .. } if kind == "agent_start" => self.agent_running = true,
+            Event::Agent { kind, .. } if kind == "agent_end" => self.agent_running = false,
+            Event::PromptResult { .. } => self.prompt_pending = false,
+            Event::SessionSettled => {
+                self.set_busy(false);
+                effects.push(Effect::Rescan);
+            }
+            Event::Exited(info) => {
+                // The host turns this into `Ended`; handled the same if it comes.
+                self.ended(EndReason::Crashed, info.clone(), effects);
+                return;
+            }
+            _ => {}
+        }
+        self.transcript.apply(&event);
+    }
+
+    fn ended(&mut self, reason: EndReason, info: ExitInfo, effects: &mut Vec<Effect>) {
+        // Nobody waits on the dialogs of a child that is gone.
+        self.approvals.clear();
+        self.handle = None;
+        self.set_busy(false);
+        self.transcript.apply(&Event::Exited(info.clone()));
+        if self.closing {
+            effects.push(Effect::Closed);
+            return;
+        }
+        match reason {
+            EndReason::Crashed | EndReason::Overflow => {
+                let skip = info.stderr_tail.len().saturating_sub(STDERR_LINES);
+                self.phase = Phase::Crashed {
+                    stderr: info.stderr_tail.into_iter().skip(skip).collect(),
+                };
+            }
+            // Parked or evicted children come back on the next prompt, unseen.
+            EndReason::Parked | EndReason::Evicted | EndReason::Shutdown => {}
+        }
+        effects.push(Effect::Rescan);
+    }
+}
+
+/// Requests the panel shows as a card: selects (tool approvals and other
+/// choices) and confirms. A tool approval always gets a card, it is never
+/// answered for the user. Every other request omp waits on is cancelled.
+fn shows(request: &UiRequest) -> bool {
+    match request.method.as_str() {
+        "select" => request.approval || !request.options.is_empty(),
+        "confirm" => true,
+        _ => false,
+    }
+}
+
+/// The name for a session without a title: the prompt's first non-blank
+/// line, trimmed, at most [`SESSION_NAME_CHARS`] characters. `None` when the
+/// session has a title already.
+pub fn name_from_prompt(text: &str, title: Option<&str>) -> Option<String> {
+    if title.is_some_and(|title| !title.trim().is_empty()) {
+        return None;
+    }
+    let line = text.lines().map(str::trim).find(|line| !line.is_empty())?;
+    let name = match line.char_indices().nth(SESSION_NAME_CHARS) {
+        Some((cut, _)) => line[..cut].trim_end(),
+        None => line,
+    };
+    Some(name.to_owned())
+}
+
+/// A prompt on its way, and the name it gives the session once omp took it.
+struct Outgoing {
+    text: String,
+    mode: SendMode,
+    name: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelRow {
+    pub provider: String,
+    pub id: String,
+    pub name: String,
+    /// The profile's current default.
+    pub current: bool,
+}
+
+impl ModelRow {
+    pub fn model_ref(&self) -> ModelRef {
+        ModelRef {
+            provider: self.provider.clone(),
+            model_id: self.id.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum Models {
+    #[default]
+    Unknown,
+    Loading,
+    Ready(Vec<ModelRow>),
+    Failed(String),
+}
+
+/// The rows of a `get_model_picker` answer.
+pub fn picker_rows(answer: &Value) -> Vec<ModelRow> {
+    answer["rows"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| {
+            let provider = row["provider"].as_str()?.to_owned();
+            let id = row["id"].as_str()?.to_owned();
+            let name = row["name"].as_str().unwrap_or(&id).to_owned();
+            Some(ModelRow {
+                provider,
+                id,
+                name,
+                current: row["current"].as_bool() == Some(true),
+            })
+        })
+        .collect()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum QuitPhase {
+    #[default]
+    Idle,
+    /// The question is on screen.
+    Asking,
+    /// "Stop and quit": turns are being aborted and children closed.
+    Stopping,
+    /// Children are gone; the quit may go on.
+    Confirmed,
+}
+
+pub enum WorkspaceEvent {
+    /// The session's saved model is gone: ask for another one.
+    PickModel { session_id: String, saved: String },
+}
+
+pub struct OmpWorkspace {
+    app: Entity<AppState>,
+    demo: bool,
+    pub status: Status,
+    host: Option<Arc<OmpHost>>,
+    binary: Option<OmpBinary>,
+    profile: Option<ProfileDir>,
+    history: Vec<SessionSummary>,
+    pub sessions: Vec<OmpSession>,
+    pub list: SessionListModel,
+    pub selected: Option<String>,
+    /// omp's effective approval mode approves every tool call.
+    pub unsafe_mode: Option<String>,
+    /// A failure that belongs to no session.
+    pub notice: Option<String>,
+    pub models: Models,
+    pub quit: QuitPhase,
+    next_generation: u64,
+    _quit_hook: Subscription,
+}
+
+impl EventEmitter<WorkspaceEvent> for OmpWorkspace {}
+
+impl OmpWorkspace {
+    fn new(app: Entity<AppState>, demo: bool, cx: &mut Context<Self>) -> Self {
+        let quit_hook = cx.on_app_quit(|this, _| {
+            this.shut_down_for_quit();
+            async {}
+        });
+        let mut workspace = OmpWorkspace {
+            app,
+            demo,
+            status: if demo { Status::Ready } else { Status::Idle },
+            host: None,
+            binary: None,
+            profile: None,
+            history: Vec::new(),
+            sessions: Vec::new(),
+            list: SessionListModel::default(),
+            selected: None,
+            unsafe_mode: None,
+            notice: None,
+            models: Models::Unknown,
+            quit: QuitPhase::Idle,
+            next_generation: 0,
+            _quit_hook: quit_hook,
+        };
+        if demo {
+            let (sessions, history, selected) = super::demo::sessions();
+            workspace.sessions = sessions;
+            workspace.history = history;
+            workspace.selected = Some(selected);
+        }
+        workspace.rebuild_list();
+        workspace
+    }
+
+    pub fn is_demo(&self) -> bool {
+        self.demo
+    }
+
+    pub fn session(&self, id: &str) -> Option<&OmpSession> {
+        self.sessions.iter().find(|session| session.id == id)
+    }
+
+    pub(super) fn session_mut(&mut self, id: &str) -> Option<&mut OmpSession> {
+        self.sessions.iter_mut().find(|session| session.id == id)
+    }
+
+    pub fn selected_session(&self) -> Option<&OmpSession> {
+        self.session(self.selected.as_deref()?)
+    }
+
+    /// A session's title: the name the panel gave it, else its saved title.
+    pub fn title(&self, id: &str) -> Option<&str> {
+        if let Some(name) = self.session(id).and_then(|session| session.name.as_deref()) {
+            return Some(name);
+        }
+        self.history
+            .iter()
+            .find(|summary| summary.id == id)
+            .and_then(|summary| summary.title.as_deref())
+    }
+
+    /// Working folders of saved sessions, most recent first, once each.
+    pub fn recent_folders(&self) -> Vec<PathBuf> {
+        let mut folders: Vec<PathBuf> = Vec::new();
+        for summary in &self.history {
+            if !folders.contains(&summary.cwd) {
+                folders.push(summary.cwd.clone());
+            }
+        }
+        folders
+    }
+
+    /// Turns running in children that live: what a quit would abort.
+    pub fn running_turns(&self) -> usize {
+        self.sessions
+            .iter()
+            .filter(|session| session.live() && session.busy())
+            .count()
+    }
+
+    /// Dialogs omp waits on, over every session.
+    pub fn pending_requests(&self) -> usize {
+        self.sessions
+            .iter()
+            .map(|session| session.approvals.pending().len())
+            .sum()
+    }
+
+    pub fn select(&mut self, id: Option<String>, cx: &mut Context<Self>) {
+        self.selected = id;
+        cx.notify();
+    }
+
+    fn rebuild_list(&mut self) {
+        let open: Vec<LiveSession> = self
+            .sessions
+            .iter()
+            .map(|session| LiveSession {
+                session_id: session.id.clone(),
+                cwd: session.cwd.clone(),
+                busy: session.busy(),
+                last_activity: session.last_activity,
+            })
+            .collect();
+        self.list = SessionListModel::build(&open, &self.history, SystemTime::now());
+    }
+
+    fn changed(&mut self, cx: &mut Context<Self>) {
+        self.rebuild_list();
+        cx.notify();
+    }
+
+    /// Looks for omp the first time the panel shows.
+    pub fn ensure_started(&mut self, cx: &mut Context<Self>) {
+        if self.status == Status::Idle {
+            self.locate(cx);
+        }
+    }
+
+    pub fn binary_path(&self, cx: &App) -> Option<PathBuf> {
+        self.app
+            .read(cx)
+            .store
+            .meta(BINARY_PATH_KEY)
+            .ok()
+            .flatten()
+            .filter(|path| !path.trim().is_empty())
+            .map(PathBuf::from)
+    }
+
+    /// Remembers where omp is (blank: search) and looks again.
+    pub fn set_binary_path(&mut self, path: &str, cx: &mut Context<Self>) {
+        let path = path.trim();
+        if let Err(error) = self.app.read(cx).store.set_meta(BINARY_PATH_KEY, path) {
+            log::warn!("saving {BINARY_PATH_KEY} failed: {error}");
+        }
+        self.locate(cx);
+    }
+
+    pub fn locate(&mut self, cx: &mut Context<Self>) {
+        if self.demo || self.host.is_some() || self.status == Status::Locating {
+            return;
+        }
+        let configured = self.binary_path(cx);
+        self.status = Status::Locating;
+        cx.notify();
+        let found = runtime::spawn(async move { ::omp::locate(configured.as_deref()).await });
+        cx.spawn(async move |this, cx| {
+            let found = found.await;
+            this.update(cx, |this, cx| {
+                this.status = match found {
+                    Ok(Ok(binary)) => this.adopt_binary(binary, cx),
+                    Ok(Err(error)) => Status::Setup(SetupProblem::of(error)),
+                    Err(_) => Status::Setup(SetupProblem::VersionUnreadable),
+                };
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn adopt_binary(&mut self, binary: OmpBinary, cx: &mut Context<Self>) -> Status {
+        let Some(profile) = profile_dir() else {
+            return Status::Setup(SetupProblem::NoProfile);
+        };
+        self.host = Some(Arc::new(OmpHost::new(
+            binary.clone(),
+            profile.clone(),
+            HostLimits::default(),
+        )));
+        self.binary = Some(binary);
+        self.profile = Some(profile);
+        self.rescan(cx);
+        Status::Ready
+    }
+
+    /// Reads the session files again, off the UI thread.
+    pub fn rescan(&mut self, cx: &mut Context<Self>) {
+        let Some(dir) = self.profile.as_ref().map(ProfileDir::sessions_dir) else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let history = cx
+                .background_executor()
+                .spawn(async move { ::omp::scan_sessions(&dir) })
+                .await;
+            this.update(cx, |this, cx| {
+                this.history = history;
+                this.changed(cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Starts a session in `cwd`. Resolves to the error to show, if any.
+    pub fn start_session(
+        &mut self,
+        cwd: PathBuf,
+        model: Option<ModelRow>,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), String>> {
+        if self.demo {
+            self.start_demo_session(cwd, model, cx);
+            return Task::ready(Ok(()));
+        }
+        let Some(host) = self.host.clone() else {
+            return Task::ready(Err(tr("omp.error.not_ready")));
+        };
+        let opened = runtime::spawn(async move {
+            let handle = host
+                .start_session(cwd.clone(), model.map(|row| row.model_ref()))
+                .await?;
+            let events = host.take_events(&handle.session_id);
+            let state = handle.client.request("get_state", Value::Null).await.ok();
+            Ok::<_, HostError>((cwd, handle, events, state))
+        });
+        cx.spawn(async move |this, cx| {
+            let opened = opened.await.unwrap_or(Err(HostError::ShuttingDown));
+            this.update(cx, |this, cx| match opened {
+                Ok((cwd, handle, events, state)) => {
+                    let id = handle.session_id.clone();
+                    let mut session = OmpSession::new(id.clone(), cwd, Phase::Ready);
+                    session.model = state.as_ref().and_then(model_label);
+                    this.sessions.push(session);
+                    this.attach(&id, handle, events, cx);
+                    this.selected = Some(id);
+                    this.unsafe_mode = None;
+                    this.changed(cx);
+                    Ok(())
+                }
+                Err(error) => {
+                    let message = this.describe(&error);
+                    cx.notify();
+                    Err(message)
+                }
+            })
+            .unwrap_or_else(|_| Err(tr("omp.error.not_ready")))
+        })
+    }
+
+    /// Opens a session of the list: selects it when it is open already,
+    /// resumes it otherwise.
+    pub fn open(&mut self, id: &str, cwd: PathBuf, cx: &mut Context<Self>) {
+        self.selected = Some(id.to_owned());
+        if self.session(id).is_some() {
+            cx.notify();
+            return;
+        }
+        if self.demo {
+            self.sessions.push(super::demo::history_session(id, cwd));
+            self.changed(cx);
+            return;
+        }
+        self.sessions
+            .push(OmpSession::new(id.to_owned(), cwd, Phase::Opening));
+        self.resume(id, None, true, None, cx);
+        self.changed(cx);
+    }
+
+    /// Resumes a session that is not live (crashed, parked, evicted, or
+    /// failed to open), optionally on another model, with `reload` reading
+    /// its transcript and `then` sent once it runs.
+    fn resume(
+        &mut self,
+        id: &str,
+        model: Option<ModelRow>,
+        reload: bool,
+        then: Option<Outgoing>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(host) = self.host.clone() else {
+            return;
+        };
+        let Some(session) = self.session_mut(id) else {
+            return;
+        };
+        session.phase = Phase::Opening;
+        let cwd = session.cwd.clone();
+        let session_id = id.to_owned();
+        let opened = runtime::spawn(async move {
+            let handle = host
+                .resume_session(&session_id, &cwd, model.map(|row| row.model_ref()))
+                .await?;
+            let events = host.take_events(&session_id);
+            let messages = match reload {
+                true => Some(handle.client.messages().await),
+                false => None,
+            };
+            let state = handle.client.request("get_state", Value::Null).await.ok();
+            Ok::<_, HostError>((handle, events, messages, state))
+        });
+        let id = id.to_owned();
+        cx.spawn(async move |this, cx| {
+            let opened = opened.await.unwrap_or(Err(HostError::ShuttingDown));
+            this.update(cx, |this, cx| {
+                this.resumed(&id, opened, then, cx);
+                this.changed(cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn resumed(
+        &mut self,
+        id: &str,
+        opened: Result<
+            (
+                SessionHandle,
+                Option<mpsc::Receiver<HostEvent>>,
+                Option<Result<Vec<Value>, RpcError>>,
+                Option<Value>,
+            ),
+            HostError,
+        >,
+        then: Option<Outgoing>,
+        cx: &mut Context<Self>,
+    ) {
+        match opened {
+            Ok((handle, events, messages, state)) => {
+                self.unsafe_mode = None;
+                let model = state.as_ref().and_then(model_label);
+                let attach_handle = handle.clone();
+                let Some(session) = self.session_mut(id) else {
+                    return;
+                };
+                session.phase = Phase::Ready;
+                if model.is_some() {
+                    session.model = model;
+                }
+                match messages {
+                    Some(Ok(messages)) => session.transcript.load_messages(&messages),
+                    Some(Err(error)) => session.transcript.apply(&Event::Notice {
+                        level: "error".to_owned(),
+                        message: tr_with(
+                            "omp.error.transcript",
+                            &[("error", error.to_string().as_str())],
+                        ),
+                    }),
+                    None => {}
+                }
+                self.attach(id, attach_handle, events, cx);
+                if let Some(outgoing) = then {
+                    self.spawn_prompt(id, handle, outgoing, false, cx);
+                }
+            }
+            Err(HostError::ModelRestore { saved }) => {
+                if let Some(session) = self.session_mut(id) {
+                    session.phase = Phase::Failed(tr_with(
+                        "omp.error.model_restore",
+                        &[("model", saved.as_str())],
+                    ));
+                    session.set_busy(false);
+                }
+                cx.emit(WorkspaceEvent::PickModel {
+                    session_id: id.to_owned(),
+                    saved,
+                });
+            }
+            Err(error) => {
+                let message = self.describe(&error);
+                if let Some(session) = self.session_mut(id) {
+                    session.phase = Phase::Failed(message);
+                    session.set_busy(false);
+                }
+            }
+        }
+    }
+
+    /// Opens the session again on `model`, after its saved model was gone.
+    pub fn resume_with_model(&mut self, id: &str, model: ModelRow, cx: &mut Context<Self>) {
+        self.resume(id, Some(model), true, None, cx);
+        self.changed(cx);
+    }
+
+    /// Restart after a crash: a new child, and the transcript read again.
+    pub fn restart(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.demo {
+            if let Some(session) = self.session_mut(id) {
+                session.phase = Phase::Ready;
+            }
+            cx.notify();
+            return;
+        }
+        self.resume(id, None, true, None, cx);
+        self.changed(cx);
+    }
+
+    /// Hands the child to the session and starts reading its events. With no
+    /// stream (the child was live already and its stream is being read) the
+    /// old reader stays.
+    fn attach(
+        &mut self,
+        id: &str,
+        handle: SessionHandle,
+        events: Option<mpsc::Receiver<HostEvent>>,
+        cx: &mut Context<Self>,
+    ) {
+        self.next_generation += 1;
+        let generation = self.next_generation;
+        let Some(session) = self.session_mut(id) else {
+            return;
+        };
+        session.handle = Some(handle);
+        let Some(mut events) = events else {
+            return;
+        };
+        session.generation = generation;
+        let id = id.to_owned();
+        session._pump = Some(cx.spawn(async move |this, cx| {
+            while let Some(first) = events.recv().await {
+                let mut batch = vec![first];
+                while batch.len() < EVENT_BATCH {
+                    match events.try_recv() {
+                        Ok(event) => batch.push(event),
+                        Err(_) => break,
+                    }
+                }
+                let applied =
+                    this.update(cx, |this, cx| this.apply_events(&id, generation, batch, cx));
+                if applied.is_err() {
+                    break;
+                }
+            }
+        }));
+    }
+
+    fn apply_events(
+        &mut self,
+        id: &str,
+        generation: u64,
+        batch: Vec<HostEvent>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut effects = Vec::new();
+        let Some(session) = self
+            .session_mut(id)
+            .filter(|session| session.generation == generation)
+        else {
+            // An earlier child of a session that was resumed since.
+            return;
+        };
+        for event in batch {
+            session.apply(event, &mut effects);
+        }
+        let client = session.handle.as_ref().map(|handle| handle.client.clone());
+        let mut rescan = false;
+        for effect in effects {
+            match effect {
+                Effect::Cancel(request_id) => {
+                    if let Some(client) = client.clone() {
+                        drop(runtime::spawn(async move {
+                            let _ = client.answer_ui(&request_id, UiAnswer::Cancelled).await;
+                        }));
+                    }
+                }
+                Effect::Closed => {
+                    self.forget(id);
+                    rescan = true;
+                }
+                Effect::Rescan => rescan = true,
+            }
+        }
+        if rescan {
+            self.rescan(cx);
+        }
+        self.changed(cx);
+    }
+
+    fn forget(&mut self, id: &str) {
+        self.sessions.retain(|session| session.id != id);
+        if self.selected.as_deref() == Some(id) {
+            self.selected = None;
+        }
+    }
+
+    /// Sends the composer's text. A session whose child is gone (parked,
+    /// evicted, crashed) is resumed first.
+    pub fn send(&mut self, id: &str, text: String, mode: SendMode, cx: &mut Context<Self>) {
+        let saved_title = self
+            .history
+            .iter()
+            .find(|summary| summary.id == id)
+            .and_then(|summary| summary.title.clone());
+        if self.demo {
+            if let Some(session) = self.session_mut(id) {
+                session.name_from(&text, saved_title.as_deref());
+            }
+            super::demo::send(self, id, &text);
+            self.changed(cx);
+            return;
+        }
+        let Some(session) = self.session_mut(id) else {
+            return;
+        };
+        let name = session.name_from(&text, saved_title.as_deref());
+        session.last_activity = Instant::now();
+        if mode == SendMode::Prompt {
+            session.prompt_pending = true;
+        }
+        let handle = session.handle.clone();
+        // A new turn after a quit was answered and then cancelled asks again.
+        self.quit = QuitPhase::Idle;
+        let outgoing = Outgoing { text, mode, name };
+        match handle {
+            Some(handle) => self.spawn_prompt(id, handle, outgoing, true, cx),
+            None => self.resume(id, None, false, Some(outgoing), cx),
+        }
+        self.changed(cx);
+    }
+
+    /// Sends the prompt, then names the session when the prompt brought a
+    /// name. `retry`: a child parked or evicted at this very moment fails the
+    /// prompt with `Exited`; the session is resumed and the prompt sent again,
+    /// once.
+    fn spawn_prompt(
+        &mut self,
+        id: &str,
+        handle: SessionHandle,
+        outgoing: Outgoing,
+        retry: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let sent = runtime::spawn(async move {
+            let result = handle
+                .prompt(&outgoing.text, outgoing.mode.behavior())
+                .await;
+            let named = match (&result, &outgoing.name) {
+                (Ok(()), Some(name)) => Some(
+                    handle
+                        .client
+                        .request("set_session_name", json!({ "name": name }))
+                        .await
+                        .map(drop),
+                ),
+                _ => None,
+            };
+            (outgoing, result, named)
+        });
+        let id = id.to_owned();
+        cx.spawn(async move |this, cx| {
+            let Ok((outgoing, result, named)) = sent.await else {
+                return;
+            };
+            this.update(cx, |this, cx| {
+                match (result, named) {
+                    (Ok(()), Some(Err(error))) => {
+                        log::warn!("omp did not take the session name: {error}");
+                    }
+                    // The title slot changed: the list shows it from now on.
+                    (Ok(()), Some(Ok(()))) => this.rescan(cx),
+                    (Ok(()), None) => {}
+                    (Err(RpcError::Exited(_)), _) if retry => {
+                        if let Some(session) = this.session_mut(&id) {
+                            session.handle = None;
+                        }
+                        this.resume(&id, None, false, Some(outgoing), cx);
+                    }
+                    (Err(error), _) => {
+                        if let Some(session) = this.session_mut(&id) {
+                            session.prompt_pending = false;
+                            // The next prompt names it instead.
+                            if outgoing.name.is_some() {
+                                session.name = None;
+                            }
+                            session.transcript.apply(&Event::Notice {
+                                level: "error".to_owned(),
+                                message: tr_with(
+                                    "omp.error.send",
+                                    &[("error", error.to_string().as_str())],
+                                ),
+                            });
+                        }
+                    }
+                }
+                this.changed(cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Stop: aborts the running turn.
+    pub fn stop(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.demo {
+            super::demo::stop(self, id);
+            self.changed(cx);
+            return;
+        }
+        if let Some(handle) = self.session(id).and_then(|session| session.handle.clone()) {
+            drop(runtime::spawn(async move {
+                let _ = handle.client.abort().await;
+            }));
+        }
+    }
+
+    /// Answers a dialog. A second answer, or one to a dialog omp cancelled or
+    /// whose child ended, finds no card and sends nothing.
+    pub fn answer(&mut self, id: &str, request_id: &str, answer: UiAnswer, cx: &mut Context<Self>) {
+        let demo = self.demo;
+        let Some(session) = self.session_mut(id) else {
+            return;
+        };
+        let Some(request) = session.approvals.answer(request_id) else {
+            return;
+        };
+        if demo {
+            super::demo::answered(session, &request, &answer);
+        } else if let Some(handle) = session.handle.clone() {
+            drop(runtime::spawn(async move {
+                let _ = handle.client.answer_ui(&request.id, answer).await;
+            }));
+        }
+        self.changed(cx);
+    }
+
+    /// Ends the session's child (aborting a running turn first); the session
+    /// leaves the open list once the child is gone.
+    pub fn close(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(session) = self.session_mut(id) else {
+            return;
+        };
+        session.closing = true;
+        match session.handle.clone() {
+            Some(handle) => {
+                let busy = session.busy();
+                drop(runtime::spawn(async move {
+                    if busy {
+                        let _ = tokio::time::timeout(ABORT_WAIT, handle.client.abort()).await;
+                    }
+                    handle.client.close_shared(CLOSE_GRACE).await;
+                }));
+            }
+            None => {
+                self.forget(id);
+                self.rescan(cx);
+            }
+        }
+        self.changed(cx);
+    }
+
+    /// Fetches the models omp offers, for the new-session and model pickers:
+    /// from a live child when there is one, else from a short-lived child
+    /// that saves no session and loads no tools.
+    pub fn load_models(&mut self, cx: &mut Context<Self>) {
+        if self.models == Models::Loading {
+            return;
+        }
+        if self.demo {
+            self.models = Models::Ready(super::demo::models());
+            cx.notify();
+            return;
+        }
+        let live = self
+            .sessions
+            .iter()
+            .find_map(|session| session.handle.as_ref().map(|handle| handle.client.clone()));
+        let (Some(binary), Some(profile)) = (self.binary.clone(), self.profile.clone()) else {
+            return;
+        };
+        self.models = Models::Loading;
+        cx.notify();
+        let answer = runtime::spawn(async move {
+            match live {
+                Some(client) => client
+                    .request("get_model_picker", json!({}))
+                    .await
+                    .map_err(|error| error.to_string()),
+                None => probe_models(binary, profile).await,
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let answer = answer
+                .await
+                .unwrap_or_else(|_| Err(tr("omp.error.not_ready")));
+            this.update(cx, |this, cx| {
+                this.models = match answer {
+                    Ok(answer) => Models::Ready(picker_rows(&answer)),
+                    Err(error) => Models::Failed(error),
+                };
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub fn dismiss_notice(&mut self, cx: &mut Context<Self>) {
+        self.notice = None;
+        cx.notify();
+    }
+
+    /// The text for an open failure. An unsafe approval mode also raises the
+    /// panel's red banner.
+    fn describe(&mut self, error: &HostError) -> String {
+        match error {
+            HostError::UnsafeApprovalMode { found } => {
+                self.unsafe_mode = Some(found.clone());
+                tr_with("omp.error.unsafe", &[("mode", found.as_str())])
+            }
+            HostError::WorkingDirMissing(path) => tr_with(
+                "omp.error.no_folder",
+                &[("path", path.display().to_string().as_str())],
+            ),
+            HostError::InUse => tr("omp.error.in_use"),
+            HostError::TooManyLive => tr("omp.error.too_many"),
+            HostError::ModelRestore { saved } => {
+                tr_with("omp.error.model_restore", &[("model", saved.as_str())])
+            }
+            HostError::ShuttingDown => tr("omp.error.not_ready"),
+            HostError::OpenTimeout => tr("omp.error.open_timeout"),
+            HostError::Profile(error) => tr_with(
+                "omp.error.profile",
+                &[("error", error.to_string().as_str())],
+            ),
+            HostError::Cli(message) => tr_with("omp.error.omp", &[("error", message.as_str())]),
+            HostError::Rpc(error) => {
+                tr_with("omp.error.omp", &[("error", error.to_string().as_str())])
+            }
+        }
+    }
+
+    /// "Stop and quit": aborts the running turns, then the quit goes on (it
+    /// closes every child). Should the quit stop later (the call question
+    /// cancelled), the sessions stay usable.
+    pub fn stop_for_quit(&mut self, cx: &mut Context<Self>, then: impl FnOnce(&mut App) + 'static) {
+        self.quit = QuitPhase::Stopping;
+        cx.notify();
+        let clients: Vec<Arc<RpcClient>> = self
+            .sessions
+            .iter()
+            .filter(|session| session.busy())
+            .filter_map(|session| session.handle.as_ref().map(|handle| handle.client.clone()))
+            .collect();
+        let stopped = runtime::spawn(async move {
+            let mut aborts = tokio::task::JoinSet::new();
+            for client in clients {
+                aborts.spawn(async move {
+                    let _ = tokio::time::timeout(ABORT_WAIT, client.abort()).await;
+                });
+            }
+            while aborts.join_next().await.is_some() {}
+        });
+        cx.spawn(async move |this, cx| {
+            let _ = stopped.await;
+            this.update(cx, |this, cx| {
+                this.quit = QuitPhase::Confirmed;
+                cx.notify();
+            })
+            .ok();
+            cx.update(then);
+        })
+        .detach();
+    }
+
+    /// The app quits: every turn is aborted and every child closed, so omp
+    /// writes its sessions out. Bounded, so a hung child cannot hold the quit.
+    fn shut_down_for_quit(&mut self) {
+        let Some(host) = self.host.clone() else {
+            return;
+        };
+        let (done, wait) = std::sync::mpsc::channel();
+        runtime::handle().spawn(async move {
+            host.shutdown(true).await;
+            let _ = done.send(());
+        });
+        if wait.recv_timeout(QUIT_WAIT).is_err() {
+            log::warn!("omp children did not stop within {QUIT_WAIT:?} of quitting");
+        }
+    }
+
+    fn start_demo_session(
+        &mut self,
+        cwd: PathBuf,
+        model: Option<ModelRow>,
+        cx: &mut Context<Self>,
+    ) {
+        let id = uuid::Uuid::new_v4().to_string();
+        let mut session = OmpSession::new(id.clone(), cwd, Phase::Ready);
+        session.model =
+            Some(model.map_or_else(|| super::demo::DEFAULT_MODEL.to_owned(), |row| row.name));
+        self.sessions.push(session);
+        self.selected = Some(id);
+        self.changed(cx);
+    }
+}
+
+/// `<app data dir>/omp/<account>`: the profile follows the app's `--account`.
+fn profile_dir() -> Option<ProfileDir> {
+    let account = ::store::account::process();
+    let root = account
+        .data_local_dir()?
+        .join(PROFILE_FOLDER)
+        .join(account.name().unwrap_or(DEFAULT_ACCOUNT));
+    Some(ProfileDir::new(root))
+}
+
+/// `name (provider)` of the model in a `get_state` answer.
+fn model_label(state: &Value) -> Option<String> {
+    let model = &state["model"];
+    let name = model["name"].as_str().or_else(|| model["id"].as_str())?;
+    Some(match model["provider"].as_str() {
+        Some(provider) => format!("{name} · {provider}"),
+        None => name.to_owned(),
+    })
+}
+
+/// `get_model_picker` from a child started only for it, in the profile root.
+async fn probe_models(binary: OmpBinary, profile: ProfileDir) -> Result<Value, String> {
+    profile.ensure().map_err(|error| error.to_string())?;
+    let config = SpawnConfig {
+        binary: binary.path,
+        args: PICKER_ARGS.iter().map(Into::into).collect(),
+        env: profile.child_env(std::env::vars_os()),
+        cwd: profile.root().to_path_buf(),
+        ..SpawnConfig::default()
+    };
+    let (client, _events) = RpcClient::spawn(config)
+        .await
+        .map_err(|error| error.to_string())?;
+    let answer = client
+        .request("get_model_picker", json!({}))
+        .await
+        .map_err(|error| error.to_string());
+    client.close(Duration::from_secs(2)).await;
+    answer
+}
+
+#[cfg(test)]
+mod tests {
+    use ::omp::{EndReason, Event, ExitInfo, HostEvent, UiRequest};
+    use serde_json::json;
+
+    use super::{
+        Effect, OmpSession, Phase, SESSION_NAME_CHARS, name_from_prompt, picker_rows, shows,
+    };
+
+    fn session() -> OmpSession {
+        OmpSession::new("s1".into(), "/work/demo".into(), Phase::Ready)
+    }
+
+    fn request(id: &str, method: &str, approval: bool, options: &[&str]) -> UiRequest {
+        UiRequest {
+            id: id.into(),
+            method: method.into(),
+            title: Some("Allow tool: bash".into()),
+            options: options.iter().map(|o| (*o).to_owned()).collect(),
+            approval,
+            tool_call_id: approval.then(|| "c1".to_owned()),
+            raw: json!({}),
+        }
+    }
+
+    fn apply(session: &mut OmpSession, event: Event) -> Vec<Effect> {
+        let mut effects = Vec::new();
+        session.apply(HostEvent::Event(event), &mut effects);
+        effects
+    }
+
+    fn end(session: &mut OmpSession, reason: EndReason) -> Vec<Effect> {
+        let mut effects = Vec::new();
+        session.apply(
+            HostEvent::Ended {
+                reason,
+                info: ExitInfo {
+                    status: Some(1),
+                    stderr_tail: vec!["a".into(), "b".into(), "c".into(), "boom".into()],
+                },
+            },
+            &mut effects,
+        );
+        effects
+    }
+
+    #[test]
+    fn a_tool_approval_is_shown_and_never_answered_for_the_user() {
+        let mut session = session();
+        let approval = request("r1", "select", true, &["Approve", "Deny"]);
+        assert!(apply(&mut session, Event::UiRequest(approval)).is_empty());
+        assert_eq!(session.approvals.pending().len(), 1);
+        // Even without options it waits for the user.
+        let bare = request("r2", "select", true, &[]);
+        assert!(shows(&bare));
+        assert!(apply(&mut session, Event::UiRequest(bare)).is_empty());
+        assert_eq!(session.approvals.pending().len(), 2);
+    }
+
+    #[test]
+    fn requests_the_panel_cannot_show_are_cancelled_and_presentation_ignored() {
+        let mut session = session();
+        for method in ["form", "ask", "input", "editor", "from_the_future"] {
+            let effects = apply(
+                &mut session,
+                Event::UiRequest(request(method, method, false, &[])),
+            );
+            assert_eq!(effects, [Effect::Cancel(method.to_owned())], "{method}");
+        }
+        for method in ["setWidget", "notify", "open_url"] {
+            assert!(
+                apply(
+                    &mut session,
+                    Event::UiRequest(request(method, method, false, &[]))
+                )
+                .is_empty(),
+                "{method} takes no answer"
+            );
+        }
+        let confirm = request("c", "confirm", false, &[]);
+        assert!(apply(&mut session, Event::UiRequest(confirm)).is_empty());
+        assert_eq!(session.approvals.pending().len(), 1);
+        assert!(session.transcript.rows().is_empty());
+    }
+
+    #[test]
+    fn a_cancelled_or_answered_dialog_does_not_come_back() {
+        let mut session = session();
+        let approval = request("r1", "select", true, &["Approve", "Deny"]);
+        apply(&mut session, Event::UiRequest(approval.clone()));
+        apply(
+            &mut session,
+            Event::UiCancel {
+                target_id: "r1".into(),
+            },
+        );
+        assert!(session.approvals.pending().is_empty());
+        assert!(
+            session.approvals.answer("r1").is_none(),
+            "a click after omp timed the dialog out sends nothing"
+        );
+        apply(&mut session, Event::UiRequest(approval));
+        assert!(
+            session.approvals.pending().is_empty(),
+            "re-delivered after the cancel"
+        );
+
+        let second = request("r2", "select", true, &["Approve", "Deny"]);
+        apply(&mut session, Event::UiRequest(second.clone()));
+        assert!(session.approvals.answer("r2").is_some());
+        assert!(session.approvals.answer("r2").is_none(), "answered twice");
+        apply(&mut session, Event::UiRequest(second));
+        assert!(session.approvals.pending().is_empty());
+    }
+
+    #[test]
+    fn a_crash_clears_the_dialogs_and_shows_the_stderr_tail() {
+        let mut session = session();
+        apply(
+            &mut session,
+            Event::UiRequest(request("r1", "select", true, &["Approve"])),
+        );
+        apply(
+            &mut session,
+            Event::Agent {
+                kind: "agent_start".into(),
+                raw: json!({"type":"agent_start"}),
+            },
+        );
+        assert!(session.busy());
+        let effects = end(&mut session, EndReason::Crashed);
+        assert_eq!(effects, [Effect::Rescan]);
+        assert!(session.approvals.pending().is_empty());
+        assert!(!session.busy() && !session.live());
+        assert_eq!(
+            session.phase,
+            Phase::Crashed {
+                stderr: vec!["b".into(), "c".into(), "boom".into()]
+            }
+        );
+        // The re-delivered request of the dead child opens no card.
+        apply(
+            &mut session,
+            Event::UiRequest(request("r1", "select", true, &["Approve"])),
+        );
+        assert!(session.approvals.pending().is_empty());
+    }
+
+    #[test]
+    fn parking_and_eviction_end_the_child_without_a_banner() {
+        for reason in [EndReason::Parked, EndReason::Evicted, EndReason::Shutdown] {
+            let mut session = session();
+            assert_eq!(end(&mut session, reason), [Effect::Rescan]);
+            assert_eq!(session.phase, Phase::Ready, "{reason:?}");
+        }
+        let mut session = session();
+        end(&mut session, EndReason::Overflow);
+        assert!(matches!(session.phase, Phase::Crashed { .. }));
+    }
+
+    #[test]
+    fn the_end_of_a_child_the_user_closed_is_not_a_crash() {
+        let mut session = session();
+        session.closing = true;
+        assert_eq!(end(&mut session, EndReason::Crashed), [Effect::Closed]);
+        assert_eq!(session.phase, Phase::Ready);
+    }
+
+    #[test]
+    fn busy_follows_the_turn_and_settles() {
+        let mut session = session();
+        session.prompt_pending = true;
+        assert!(session.busy());
+        apply(
+            &mut session,
+            Event::Agent {
+                kind: "agent_start".into(),
+                raw: json!({"type":"agent_start"}),
+            },
+        );
+        apply(
+            &mut session,
+            Event::PromptResult {
+                id: None,
+                status: ::omp::PromptStatus::Completed,
+                error: None,
+            },
+        );
+        assert!(session.busy(), "the agent still runs");
+        let effects = apply(&mut session, Event::SessionSettled);
+        assert!(!session.busy());
+        assert_eq!(effects, [Effect::Rescan]);
+    }
+
+    #[test]
+    fn a_session_without_a_title_is_named_from_its_first_prompt() {
+        assert_eq!(
+            name_from_prompt("Fix the flaky test\nand explain why", None).as_deref(),
+            Some("Fix the flaky test")
+        );
+        assert_eq!(
+            name_from_prompt("\n\n   Split lex()  \nrest", None).as_deref(),
+            Some("Split lex()"),
+            "the first line with text, trimmed"
+        );
+        let long = name_from_prompt(&"a".repeat(70), None).unwrap();
+        assert_eq!(long.chars().count(), SESSION_NAME_CHARS);
+        assert_eq!(
+            name_from_prompt(&"é".repeat(61), None),
+            Some("é".repeat(60)),
+            "counted in characters, cut on a character"
+        );
+        let spaced = format!("{} tail", "x".repeat(59));
+        assert_eq!(
+            name_from_prompt(&spaced, None),
+            Some("x".repeat(59)),
+            "no trailing space after the cut"
+        );
+        assert_eq!(
+            name_from_prompt("-rf everything", None).as_deref(),
+            Some("-rf everything")
+        );
+        assert_eq!(name_from_prompt(" \n\t", None), None);
+        assert_eq!(name_from_prompt("A prompt", Some("Saved title")), None);
+        assert_eq!(
+            name_from_prompt("A prompt", Some("  ")).as_deref(),
+            Some("A prompt"),
+            "a blank title is no title"
+        );
+    }
+
+    #[test]
+    fn only_the_first_prompt_of_an_untitled_session_names_it() {
+        let mut fresh = session();
+        assert_eq!(
+            fresh.name_from("First prompt", None).as_deref(),
+            Some("First prompt")
+        );
+        assert_eq!(fresh.name_from("Second prompt", None), None);
+        assert_eq!(fresh.name.as_deref(), Some("First prompt"));
+
+        let mut saved = session();
+        assert_eq!(
+            saved.name_from("A prompt", Some("Refactor the parser")),
+            None
+        );
+        assert!(saved.name.is_none());
+    }
+
+    #[test]
+    fn picker_rows_read_the_model_picker_answer() {
+        let answer = json!({"recent":0,"total":2,"rows":[
+            {"provider":"llama.cpp","id":"qwen","name":"qwen","thinking":["off"],"thinkingLevel":"off"},
+            {"provider":"stub","id":"stub-model","name":"Stub","current":true},
+            {"provider":"broken"}
+        ]});
+        let rows = picker_rows(&answer);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].name, "qwen");
+        assert!(!rows[0].current);
+        assert_eq!(rows[1].model_ref().provider, "stub");
+        assert_eq!(rows[1].model_ref().model_id, "stub-model");
+        assert!(rows[1].current);
+        assert!(picker_rows(&json!({})).is_empty());
+    }
+}

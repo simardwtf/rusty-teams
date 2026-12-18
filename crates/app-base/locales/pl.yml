@@ -2797,3 +2797,98 @@ errors:
     devtools: "devtools: %{error}"
     parse: "nieoczekiwana odpowiedź: %{error}"
     launch: "uruchomienie nie powiodło się: %{error}"
+omp:
+  title: omp
+  rail: OMP
+  list:
+    new: New session
+    search: Search sessions
+    open: Open
+    today: Today
+    yesterday: Yesterday
+    older: Older
+    untitled: New session
+    none: No sessions yet.
+    no_match: No session matches.
+  session:
+    close: Close session
+    opening: Opening the session...
+    crashed: omp stopped unexpectedly.
+    restart: Restart
+    empty: Open a session on the left or start a new one.
+    start_hint: Send a message to start.
+  composer:
+    placeholder: Message omp
+    steer: Steer
+    send_hint: Send (Enter)
+    steer_hint: Send into the running turn
+    more: More ways to send
+    steer_now: Steer the running turn
+    follow_up: Queue after this turn
+    stop_hint: Stop the running turn
+    too_large: "Too long to send: at most %{limit} KB."
+  transcript:
+    thinking: Thinking
+    todo: Todo
+    needs_approval: Needs approval
+    output_cut: Earlier output not shown
+    no_output: No output
+  approval:
+    title: omp asks to run a tool
+    question: omp asks
+    confirm: "Yes"
+    decline: "No"
+  banner:
+    unsafe: "Tools would run without asking: omp's tools.approvalMode is %{mode}. Sessions stay closed until it asks again."
+  dialog:
+    new_title: New session
+    restore_title: Pick a model
+    folder: Folder
+    folder_placeholder: /path/to/project
+    folder_required: Choose the folder omp works in.
+    folder_absolute: Enter the full path of the folder.
+    recent: Recent folders
+    browse: Browse...
+    model: Model
+    default_model: Profile default
+    current_model: "%{model} (current)"
+    pick_model: Choose a model
+    model_required: Choose a model to open the session.
+    model_gone: "The session's model %{model} is not available. Open it with another model."
+    models_loading: Loading models...
+    models_failed: "Could not list the models: %{error}"
+    models_none: No models are set up yet.
+    start: Start
+    starting: Starting...
+  error:
+    not_ready: omp is not ready.
+    no_folder: "The folder %{path} does not exist."
+    in_use: Another omp has this session open.
+    too_many: Too many sessions are busy. Stop or close one first.
+    model_restore: "The session's model %{model} is not available."
+    unsafe: "omp would run tools without asking (tools.approvalMode is %{mode})."
+    open_timeout: omp did not open the session in time.
+    profile: "Could not prepare the omp profile: %{error}"
+    omp: "omp: %{error}"
+    send: "Could not send: %{error}"
+    transcript: "Could not read the transcript: %{error}"
+  setup:
+    locating: Looking for omp...
+    not_found: omp is not installed
+    not_found_detail: The panel needs omp on this computer. It looks on PATH and in ~/.local/bin.
+    not_executable: omp cannot run
+    not_executable_detail: "%{path} is not an executable file."
+    too_old: omp is too old
+    too_old_detail: "omp %{found} is installed. The panel needs %{need} or newer."
+    unreadable: omp did not answer
+    unreadable_detail: "omp --version failed, so the panel cannot tell which omp this is."
+    no_profile: No place for the omp profile
+    no_profile_detail: The app has no data folder to keep its omp profile in.
+    install: "Install omp %{version} or newer, or enter where it is, then check again."
+    path: omp path (optional)
+    path_placeholder: /path/to/omp
+    check: Check again
+  quit:
+    title: An omp turn is still running
+    body: "Running turns: %{count}. Quitting stops them; omp saves each session first."
+    stop_and_quit: Stop and quit

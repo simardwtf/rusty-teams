@@ -2798,3 +2798,98 @@ errors:
     devtools: "DevTools: %{error}"
     parse: "unerwartete Antwort: %{error}"
     launch: "Start fehlgeschlagen: %{error}"
+omp:
+  title: omp
+  rail: OMP
+  list:
+    new: Neue Sitzung
+    search: Sitzungen durchsuchen
+    open: Offen
+    today: Heute
+    yesterday: Gestern
+    older: Älter
+    untitled: Neue Sitzung
+    none: Noch keine Sitzungen.
+    no_match: Keine Sitzung passt.
+  session:
+    close: Sitzung schliessen
+    opening: Sitzung wird geöffnet...
+    crashed: omp wurde unerwartet beendet.
+    restart: Neu starten
+    empty: Öffne links eine Sitzung oder starte eine neue.
+    start_hint: Sende eine Nachricht, um zu beginnen.
+  composer:
+    placeholder: Nachricht an omp
+    steer: Lenken
+    send_hint: Senden (Eingabetaste)
+    steer_hint: In den laufenden Durchgang senden
+    more: Weitere Arten zu senden
+    steer_now: Laufenden Durchgang lenken
+    follow_up: Nach diesem Durchgang einreihen
+    stop_hint: Laufenden Durchgang stoppen
+    too_large: "Zu lang zum Senden: höchstens %{limit} KB."
+  transcript:
+    thinking: Denkt nach
+    todo: Aufgaben
+    needs_approval: Wartet auf Freigabe
+    output_cut: Frühere Ausgabe ausgeblendet
+    no_output: Keine Ausgabe
+  approval:
+    title: omp möchte ein Werkzeug ausführen
+    question: omp fragt
+    confirm: Ja
+    decline: Nein
+  banner:
+    unsafe: "Werkzeuge würden ohne Nachfrage laufen: tools.approvalMode von omp ist %{mode}. Sitzungen bleiben geschlossen, bis wieder gefragt wird."
+  dialog:
+    new_title: Neue Sitzung
+    restore_title: Modell wählen
+    folder: Ordner
+    folder_placeholder: /pfad/zum/projekt
+    folder_required: Wähle den Ordner, in dem omp arbeitet.
+    folder_absolute: Gib den vollständigen Pfad des Ordners ein.
+    recent: Zuletzt verwendete Ordner
+    browse: Durchsuchen...
+    model: Modell
+    default_model: Standard des Profils
+    current_model: "%{model} (aktuell)"
+    pick_model: Modell wählen
+    model_required: Wähle ein Modell, um die Sitzung zu öffnen.
+    model_gone: "Das Modell %{model} der Sitzung ist nicht verfügbar. Öffne sie mit einem anderen Modell."
+    models_loading: Modelle werden geladen...
+    models_failed: "Die Modelle konnten nicht abgerufen werden: %{error}"
+    models_none: Noch keine Modelle eingerichtet.
+    start: Starten
+    starting: Wird gestartet...
+  error:
+    not_ready: omp ist nicht bereit.
+    no_folder: "Der Ordner %{path} existiert nicht."
+    in_use: Ein anderes omp hat diese Sitzung geöffnet.
+    too_many: Zu viele Sitzungen sind beschäftigt. Stoppe oder schliesse zuerst eine.
+    model_restore: "Das Modell %{model} der Sitzung ist nicht verfügbar."
+    unsafe: "omp würde Werkzeuge ohne Nachfrage ausführen (tools.approvalMode ist %{mode})."
+    open_timeout: omp hat die Sitzung nicht rechtzeitig geöffnet.
+    profile: "Das omp-Profil konnte nicht vorbereitet werden: %{error}"
+    omp: "omp: %{error}"
+    send: "Senden fehlgeschlagen: %{error}"
+    transcript: "Der Verlauf konnte nicht gelesen werden: %{error}"
+  setup:
+    locating: omp wird gesucht...
+    not_found: omp ist nicht installiert
+    not_found_detail: Das Panel braucht omp auf diesem Computer. Es sucht im PATH und in ~/.local/bin.
+    not_executable: omp kann nicht ausgeführt werden
+    not_executable_detail: "%{path} ist keine ausführbare Datei."
+    too_old: omp ist zu alt
+    too_old_detail: "omp %{found} ist installiert. Das Panel braucht %{need} oder neuer."
+    unreadable: omp hat nicht geantwortet
+    unreadable_detail: "omp --version ist fehlgeschlagen, daher ist unklar, welches omp das ist."
+    no_profile: Kein Ort für das omp-Profil
+    no_profile_detail: Die App hat keinen Datenordner für ihr omp-Profil.
+    install: "Installiere omp %{version} oder neuer oder gib an, wo es liegt, und prüfe dann erneut."
+    path: omp-Pfad (optional)
+    path_placeholder: /pfad/zu/omp
+    check: Erneut prüfen
+  quit:
+    title: Ein omp-Durchgang läuft noch
+    body: "Laufende Durchgänge: %{count}. Beim Beenden werden sie gestoppt; omp speichert jede Sitzung vorher."
+    stop_and_quit: Stoppen und beenden

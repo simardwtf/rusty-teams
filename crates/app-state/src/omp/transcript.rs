@@ -41,6 +41,8 @@ pub enum Row {
         name: String,
         summary: String,
         status: ToolStatus,
+        /// At most the last [`TOOL_OUTPUT_LIMIT`] bytes; a longer output
+        /// keeps its tail behind [`OUTPUT_CUT_MARKER`].
         output: Option<String>,
     },
     /// The session's todo list; at most one row, replaced in place.
@@ -51,12 +53,21 @@ pub enum Row {
     },
 }
 
+/// Bytes of a tool's output a row keeps: the end of it, where results and
+/// errors are.
+pub const TOOL_OUTPUT_LIMIT: usize = 64 * 1024;
+/// Starts a tool output whose beginning was cut to [`TOOL_OUTPUT_LIMIT`].
+pub const OUTPUT_CUT_MARKER: &str = "[…]\n";
+
 /// Transcript rows built by replaying omp's event stream.
 #[derive(Debug, Default)]
 pub struct TranscriptModel {
     rows: Vec<Row>,
     /// Row of the assistant message being streamed.
     streaming: Option<usize>,
+    /// `messageId` of the last assistant message that ended, so a repeated
+    /// `message_end` is recognised.
+    last_ended: Option<String>,
 }
 
 const SUMMARY_MAX_CHARS: usize = 120;
@@ -77,10 +88,7 @@ impl TranscriptModel {
                 status: PromptStatus::Error,
                 error: Some(error),
                 ..
-            } => self.rows.push(Row::Notice {
-                level: "error".to_owned(),
-                text: error.clone(),
-            }),
+            } => self.push_error(error),
             Event::Exited(_) => self.finish_streaming(),
             _ => {}
         }
@@ -90,7 +98,7 @@ impl TranscriptModel {
         match kind {
             "message_start" => self.message_start(&raw["message"]),
             "message_update" => self.message_update(raw),
-            "message_end" => self.message_end(&raw["message"]),
+            "message_end" => self.message_end(raw),
             "agent_end" => self.finish_streaming(),
             "tool_execution_start" => self.tool_start(raw),
             "tool_execution_update" => self.tool_update(raw),
@@ -136,22 +144,58 @@ impl TranscriptModel {
         }
     }
 
-    fn message_end(&mut self, message: &Value) {
+    fn message_end(&mut self, raw: &Value) {
+        let message = &raw["message"];
         if message["role"] != "assistant" {
             return;
         }
+        let id = raw["messageId"].as_str();
         let row = assistant_row(message, false);
-        // A message of only tool calls has no text and no thinking to show.
-        let empty = matches!(&row, Row::Assistant { text, thinking: None, .. } if text.is_empty());
-        if empty {
-            if let Some(at) = self.streaming.take() {
-                self.rows.remove(at);
-            }
+        if self.streaming.is_none() && self.is_repeat(id, &row) {
             return;
         }
-        match self.streaming.take() {
-            Some(at) => self.rows[at] = row,
-            None => self.rows.push(row),
+        self.last_ended = id.map(str::to_owned);
+        // A message of only tool calls has no text and no thinking to show.
+        let empty = matches!(&row, Row::Assistant { text, thinking: None, .. } if text.is_empty());
+        match (self.streaming.take(), empty) {
+            (Some(at), true) => {
+                self.rows.remove(at);
+            }
+            (Some(at), false) => self.rows[at] = row,
+            (None, true) => {}
+            (None, false) => self.rows.push(row),
+        }
+        if message["stopReason"] == "error"
+            && let Some(error) = message["errorMessage"].as_str()
+        {
+            self.push_error(error);
+        }
+    }
+
+    /// Whether a `message_end` that finds no streaming row repeats the end
+    /// of the last message: the same `messageId`, or without one, the same
+    /// content as the last assistant row.
+    fn is_repeat(&self, id: Option<&str>, row: &Row) -> bool {
+        match id {
+            Some(id) => self.last_ended.as_deref() == Some(id),
+            None => self
+                .rows
+                .iter()
+                .rev()
+                .find(|r| matches!(r, Row::Assistant { .. } | Row::User { .. }))
+                .is_some_and(|last| last == row),
+        }
+    }
+
+    /// An error notice, unless the last row already says the same (omp
+    /// reports a failed turn on the message and again on the prompt).
+    fn push_error(&mut self, error: &str) {
+        let repeated = matches!(self.rows.last(), Some(Row::Notice { level, text }) if level == "error" && text == error);
+        if !repeated {
+            self.rows.push(Row::Notice {
+                level: "error".to_owned(),
+                text: error.to_owned(),
+            });
         }
     }
 
@@ -175,7 +219,7 @@ impl TranscriptModel {
         let Some(id) = raw["toolCallId"].as_str() else {
             return;
         };
-        let output = join_blocks(&raw["partialResult"], "text", "text");
+        let output = output_tail(&raw["partialResult"]);
         self.upsert_tool(
             id,
             raw["toolName"].as_str(),
@@ -199,7 +243,7 @@ impl TranscriptModel {
             ToolStatus::Done
         };
         self.upsert_tool(id, raw["toolName"].as_str(), String::new(), status);
-        let output = join_blocks(&raw["result"], "text", "text");
+        let output = output_tail(&raw["result"]);
         if let Some(Row::Tool {
             output: slot,
             status: slot_status,
@@ -212,6 +256,66 @@ impl TranscriptModel {
         if !failed
             && raw["toolName"] == "todo"
             && let Some(phases) = raw["result"]["details"]["phases"].as_array()
+        {
+            self.set_todos(todo_items(phases));
+        }
+    }
+
+    /// Replaces the rows with the transcript of a saved session, from its
+    /// messages as `get_messages_page` returns them.
+    pub fn load_messages(&mut self, messages: &[Value]) {
+        self.rows.clear();
+        self.streaming = None;
+        self.last_ended = None;
+        for message in messages {
+            match message["role"].as_str() {
+                Some("user") => self.rows.push(Row::User {
+                    text: join_blocks(message, "text", "text"),
+                }),
+                Some("assistant") => self.load_assistant(message),
+                Some("toolResult") => self.load_tool_result(message),
+                _ => {}
+            }
+        }
+    }
+
+    fn load_assistant(&mut self, message: &Value) {
+        let row = assistant_row(message, false);
+        if !matches!(&row, Row::Assistant { text, thinking: None, .. } if text.is_empty()) {
+            self.rows.push(row);
+        }
+        for call in message["content"].as_array().into_iter().flatten() {
+            if call["type"] == "toolCall"
+                && let Some(id) = call["id"].as_str()
+            {
+                let summary = summarize_args(&call["arguments"]);
+                self.upsert_tool(id, call["name"].as_str(), summary, ToolStatus::Pending);
+            }
+        }
+        if message["stopReason"] == "error"
+            && let Some(error) = message["errorMessage"].as_str()
+        {
+            self.push_error(error);
+        }
+    }
+
+    fn load_tool_result(&mut self, message: &Value) {
+        let Some(id) = message["toolCallId"].as_str() else {
+            return;
+        };
+        let failed = message["isError"].as_bool() == Some(true);
+        let status = if failed {
+            ToolStatus::Failed
+        } else {
+            ToolStatus::Done
+        };
+        self.upsert_tool(id, message["toolName"].as_str(), String::new(), status);
+        if let Some(Row::Tool { output, .. }) = self.tool_row(id) {
+            *output = Some(output_tail(message));
+        }
+        if !failed
+            && message["toolName"] == "todo"
+            && let Some(phases) = message["details"]["phases"].as_array()
         {
             self.set_todos(todo_items(phases));
         }
@@ -296,6 +400,41 @@ fn join_blocks(message: &Value, ty: &str, field: &str) -> String {
             .collect(),
         _ => String::new(),
     }
+}
+
+/// The text blocks of `result.content` joined, cut to their last
+/// [`TOOL_OUTPUT_LIMIT`] bytes behind [`OUTPUT_CUT_MARKER`]. Copies only what
+/// it keeps: omp resends the whole partial output with every update.
+fn output_tail(result: &Value) -> String {
+    let parts: Vec<&str> = match &result["content"] {
+        Value::String(s) => vec![s.as_str()],
+        Value::Array(blocks) => blocks
+            .iter()
+            .filter(|b| b["type"] == "text")
+            .filter_map(|b| b["text"].as_str())
+            .collect(),
+        _ => Vec::new(),
+    };
+    let total: usize = parts.iter().map(|p| p.len()).sum();
+    if total <= TOOL_OUTPUT_LIMIT {
+        return parts.concat();
+    }
+    let mut skip = total - TOOL_OUTPUT_LIMIT;
+    let mut kept = String::with_capacity(OUTPUT_CUT_MARKER.len() + TOOL_OUTPUT_LIMIT);
+    kept.push_str(OUTPUT_CUT_MARKER);
+    for part in parts {
+        if skip >= part.len() {
+            skip -= part.len();
+            continue;
+        }
+        let mut start = skip;
+        while !part.is_char_boundary(start) {
+            start += 1;
+        }
+        kept.push_str(&part[start..]);
+        skip = 0;
+    }
+    kept
 }
 
 fn assistant_row(message: &Value, streaming: bool) -> Row {

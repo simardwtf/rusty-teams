@@ -220,7 +220,7 @@ fn current_step(cx: &App) -> Step {
 /// True when a quit now would not quit right away (question, or hang-up running).
 /// Callers that would otherwise quit themselves call [`request`] instead.
 pub fn would_ask(cx: &App) -> bool {
-    current_step(cx) != Step::QuitNow
+    current_step(cx) != Step::QuitNow || crate::omp::quit_would_ask(cx)
 }
 
 /// Quits, or during a call shows the question first, in the window `from` names.
@@ -230,6 +230,10 @@ pub fn request(from: QuitFrom, cx: &mut App) {
 }
 
 fn request_now(from: QuitFrom, cx: &mut App) {
+    // A running omp turn asks first; its "Stop and quit" requests again.
+    if crate::omp::ask_before_quit(from, cx) {
+        return;
+    }
     // The question went away without an answer: drop it and ask afresh. A quit macOS
     // waits for now belongs to this request (`settle` answered the gone question's own
     // when its window closed), so it is not answered here.
