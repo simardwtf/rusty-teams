@@ -446,6 +446,7 @@ async fn a_tool_approval_labels_the_session_grant_in_english() {
     client.close(Duration::from_secs(2)).await;
 }
 
+#[tokio::test]
 async fn approval_blocks_bash_until_answered() {
     let bin = require_omp!();
     assert!(
