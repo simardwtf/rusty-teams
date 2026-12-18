@@ -3,11 +3,13 @@
 //! No GPUI and no network: process launching, `mailto:` links and a private
 //! staging area for files that are about to be attached.
 
+mod control;
 mod detect;
 mod launch;
 mod mailto;
 mod staging;
 
+pub use control::{AppStatus, Capabilities, ComposeOutcome, ControlClient, ControlError};
 pub use detect::{
     DetectError, FLATPAK_APP_ID, Install, Launch, Version, detect, key_path, parse_version,
     settings_dir,
