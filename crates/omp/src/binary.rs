@@ -1,6 +1,9 @@
+use std::ffi::OsString;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+use crate::ProfileDir;
 
 pub const MIN_OMP_VERSION: &str = "19.7.1";
 
@@ -75,8 +78,31 @@ fn exe_name() -> &'static str {
 }
 
 /// Finds omp: configured path, then `PATH`, then `~/.local/bin`; verifies
-/// that it runs and meets [`MIN_OMP_VERSION`].
-pub async fn locate(configured: Option<&Path>) -> Result<OmpBinary, BinaryError> {
+/// that it runs and meets [`MIN_OMP_VERSION`]. `omp --version` runs in the
+/// environment of the profile's children ([`ProfileDir::child_env`] of this
+/// process's).
+pub async fn locate(
+    configured: Option<&Path>,
+    profile: &ProfileDir,
+) -> Result<OmpBinary, BinaryError> {
+    let env = profile.child_env(std::env::vars_os());
+    find(configured, env).await
+}
+
+/// [`locate`] over an explicit parent environment (a test's).
+pub async fn locate_with_env(
+    configured: Option<&Path>,
+    profile: &ProfileDir,
+    parent_env: Vec<(OsString, OsString)>,
+) -> Result<OmpBinary, BinaryError> {
+    find(configured, profile.child_env(parent_env.into_iter())).await
+}
+
+/// `env`: what `omp --version` runs with.
+async fn find(
+    configured: Option<&Path>,
+    env: Vec<(OsString, OsString)>,
+) -> Result<OmpBinary, BinaryError> {
     let path = if let Some(p) = configured {
         if !p.exists() {
             return Err(BinaryError::NotFound);
@@ -88,7 +114,7 @@ pub async fn locate(configured: Option<&Path>) -> Result<OmpBinary, BinaryError>
     } else {
         search_default().ok_or(BinaryError::NotFound)?
     };
-    let version = read_version(&path).await?;
+    let version = read_version(&path, env).await?;
     let min = Version::parse(MIN_OMP_VERSION).expect("valid MIN_OMP_VERSION");
     if version < min {
         return Err(BinaryError::TooOld {
@@ -111,11 +137,13 @@ fn search_default() -> Option<PathBuf> {
         .find(|p| is_executable(p))
 }
 
-async fn read_version(path: &Path) -> Result<Version, BinaryError> {
+async fn read_version(path: &Path, env: Vec<(OsString, OsString)>) -> Result<Version, BinaryError> {
     let out = tokio::time::timeout(
         Duration::from_secs(5),
         tokio::process::Command::new(path)
             .arg("--version")
+            .env_clear()
+            .envs(env)
             .stdin(std::process::Stdio::null())
             .kill_on_drop(true)
             .output(),

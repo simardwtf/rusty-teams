@@ -742,15 +742,22 @@ impl OmpWorkspace {
         if self.demo || self.host.is_some() || self.status == Status::Locating {
             return;
         }
+        let Some(profile) = profile_dir() else {
+            self.status = Status::Setup(SetupProblem::NoProfile);
+            cx.notify();
+            return;
+        };
         let configured = self.binary_path(cx);
         self.status = Status::Locating;
         cx.notify();
-        let found = runtime::spawn(async move { ::omp::locate(configured.as_deref()).await });
+        let probed = profile.clone();
+        let found =
+            runtime::spawn(async move { ::omp::locate(configured.as_deref(), &probed).await });
         cx.spawn(async move |this, cx| {
             let found = found.await;
             this.update(cx, |this, cx| {
                 this.status = match found {
-                    Ok(Ok(binary)) => this.adopt_binary(binary, cx),
+                    Ok(Ok(binary)) => this.adopt_binary(binary, profile, cx),
                     Ok(Err(error)) => Status::Setup(SetupProblem::of(error)),
                     Err(_) => Status::Setup(SetupProblem::VersionUnreadable),
                 };
@@ -761,10 +768,12 @@ impl OmpWorkspace {
         .detach();
     }
 
-    fn adopt_binary(&mut self, binary: OmpBinary, cx: &mut Context<Self>) -> Status {
-        let Some(profile) = profile_dir() else {
-            return Status::Setup(SetupProblem::NoProfile);
-        };
+    fn adopt_binary(
+        &mut self,
+        binary: OmpBinary,
+        profile: ProfileDir,
+        cx: &mut Context<Self>,
+    ) -> Status {
         // Before any child: a crash may have left a registration behind.
         let bridge = Arc::new(Bridge::new(profile.clone()));
         if let Err(error) = bridge.sweep() {

@@ -12,7 +12,7 @@ pub mod login;
 pub mod models;
 pub mod profile;
 
-pub use binary::{BinaryError, MIN_OMP_VERSION, OmpBinary, Version, locate};
+pub use binary::{BinaryError, MIN_OMP_VERSION, OmpBinary, Version, locate, locate_with_env};
 pub use bridge::{
     APPROVAL_MODE_KEY, Bridge, BridgeError, McpEndpoint, RESTRICTED_FOLDERS_KEY, Restored,
     TEAMS_SERVER,

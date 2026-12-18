@@ -16,6 +16,28 @@ pub const SAFE_APPROVAL_MODE: &str = "always-ask";
 /// only once extracted).
 pub const OMP_CONFIG_DIRNAME: &str = ".rusty-teams-omp";
 
+/// Variables through which omp takes another profile, or parts of one, from
+/// its environment (read in omp 19.7.1's and 19.8.2's own code; the first
+/// three measured with `omp config get`): a child inherits none of them.
+///
+/// - `OMP_PROFILE`, `PI_PROFILE`: a named profile,
+///   `~/$PI_CONFIG_DIR/profiles/<name>/agent`, which wins over
+///   `PI_CODING_AGENT_DIR`;
+/// - `PI_CONFIG_FILES`: config files read on top of the profile's;
+/// - `PI_CODING_AGENT_SESSION_DIR`: where sessions are written;
+/// - `PI_CODING_AGENT_DIR`, `PI_CONFIG_DIR`: replaced by this profile's.
+const PROFILE_VARIABLES: [&str; 6] = [
+    "OMP_PROFILE",
+    "PI_PROFILE",
+    "PI_CONFIG_FILES",
+    "PI_CODING_AGENT_SESSION_DIR",
+    "PI_CODING_AGENT_DIR",
+    "PI_CONFIG_DIR",
+];
+/// omp's `auth.broker.*` settings: sign-ins fetched from a broker instead of
+/// the profile's `agent.db` (`OMP_AUTH_BROKER_URL` measured).
+const AUTH_BROKER_PREFIX: &str = "OMP_AUTH_BROKER_";
+
 /// Isolated omp profile: `<root>/agent` is used as `PI_CODING_AGENT_DIR`.
 #[derive(Debug, Clone)]
 pub struct ProfileDir {
@@ -69,19 +91,24 @@ impl ProfileDir {
         result
     }
 
-    /// Child environment: the parent's variables minus `TEAMS_*` and any
-    /// inherited `PI_CODING_AGENT_DIR` / `PI_CONFIG_DIR`, plus this profile's
-    /// agent dir and [`OMP_CONFIG_DIRNAME`].
+    /// Child environment: the parent's variables minus `TEAMS_*` and those
+    /// that would point omp at another profile ([`PROFILE_VARIABLES`], the
+    /// `OMP_AUTH_BROKER_*` settings; names compared in any letter case),
+    /// plus this profile's agent dir and [`OMP_CONFIG_DIRNAME`].
     pub fn child_env(
         &self,
         parent: impl Iterator<Item = (OsString, OsString)>,
     ) -> Vec<(OsString, OsString)> {
+        let starts = |name: &str, prefix: &str| {
+            name.get(..prefix.len())
+                .is_some_and(|p| p.eq_ignore_ascii_case(prefix))
+        };
         let mut env: Vec<_> = parent
             .filter(|(k, _)| {
                 let k = k.to_string_lossy();
-                !k.get(..6).is_some_and(|p| p.eq_ignore_ascii_case("TEAMS_"))
-                    && k != "PI_CODING_AGENT_DIR"
-                    && k != "PI_CONFIG_DIR"
+                !starts(&k, "TEAMS_")
+                    && !starts(&k, AUTH_BROKER_PREFIX)
+                    && !PROFILE_VARIABLES.iter().any(|v| k.eq_ignore_ascii_case(v))
             })
             .collect();
         env.push((

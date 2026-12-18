@@ -145,6 +145,9 @@ impl Sandbox {
     }
 
     /// The child's whole environment: nothing of the parent's but `PATH`.
+    /// The parent also names another omp profile and session folder, as a
+    /// terminal that runs omp may: `child_env` must drop them, or every test
+    /// here runs on a profile without the stub model.
     fn env(&self) -> Vec<(OsString, OsString)> {
         let p = self.dir.path();
         let parent = [
@@ -155,6 +158,9 @@ impl Sandbox {
             ("XDG_CACHE_HOME", p.join("xdg/cache").into()),
             ("XDG_STATE_HOME", p.join("xdg/state").into()),
             ("STUB_API_KEY", "stub-key".into()),
+            ("OMP_PROFILE", "elsewhere".into()),
+            ("PI_PROFILE", "elsewhere".into()),
+            ("PI_CODING_AGENT_SESSION_DIR", p.join("elsewhere").into()),
         ];
         self.profile
             .child_env(parent.into_iter().map(|(k, v)| (k.into(), v)))
@@ -612,6 +618,15 @@ fn isolation_reads_nothing_from_real_home() {
     let bin = bin.canonicalize().unwrap();
     let sb = Sandbox::new(&bin);
     let (frame, trace) = get_state_under_strace(&bin, sb.env(), &sb.work());
+
+    // The parent named another profile and session folder (see
+    // `Sandbox::env`): the session is still the app profile's.
+    let file = frame["data"]["sessionFile"].as_str().unwrap_or_default();
+    assert!(
+        Path::new(file).starts_with(sb.profile.sessions_dir()),
+        "omp's session is outside the app's profile: {file:?} (want under {})",
+        sb.profile.sessions_dir().display()
+    );
 
     let model = &frame["data"]["model"];
     let loopback: Vec<&str> = trace
