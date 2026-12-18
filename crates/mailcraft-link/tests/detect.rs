@@ -26,6 +26,14 @@ async fn detect_with(configured: Option<&Path>) -> Result<Install, DetectError> 
 
 /// Runs `detect` with `bin` as the whole `PATH` and an empty `HOME`.
 async fn detect_on(configured: Option<&Path>, bin: &Path) -> Result<Install, DetectError> {
+    detect_timed(configured, bin).await.0
+}
+
+/// As `detect_on`, also returning how long `detect` itself took (not the wait for the lock).
+async fn detect_timed(
+    configured: Option<&Path>,
+    bin: &Path,
+) -> (Result<Install, DetectError>, Duration) {
     let _guard = ENV.lock().await;
     let home = tempfile::tempdir().unwrap();
     let saved: Vec<(&str, Option<OsString>)> = ["PATH", "HOME"]
@@ -37,7 +45,9 @@ async fn detect_on(configured: Option<&Path>, bin: &Path) -> Result<Install, Det
         std::env::set_var("PATH", bin);
         std::env::set_var("HOME", home.path());
     }
+    let started = Instant::now();
     let result = detect(configured).await;
+    let took = started.elapsed();
     for (key, value) in saved {
         // SAFETY: as above.
         unsafe {
@@ -47,7 +57,7 @@ async fn detect_on(configured: Option<&Path>, bin: &Path) -> Result<Install, Det
             }
         }
     }
-    result
+    (result, took)
 }
 
 #[tokio::test]
@@ -185,13 +195,12 @@ async fn flatpak_without_the_app_is_not_found() {
 async fn hanging_version_times_out() {
     let dir = tempfile::tempdir().unwrap();
     let path = script(dir.path(), "mailcraft", "/bin/sleep 30");
-    let started = Instant::now();
-    let result = detect_with(Some(&path)).await;
+    let bin = tempfile::tempdir().unwrap();
+    let (result, took) = detect_timed(Some(&path), bin.path()).await;
     assert!(
         matches!(&result, Err(DetectError::VersionUnreadable(m)) if m == "timed out"),
         "{result:?}"
     );
-    let took = started.elapsed();
     assert!(
         took >= Duration::from_secs(4) && took < Duration::from_secs(6),
         "{took:?}"
@@ -215,8 +224,10 @@ async fn hanging_cli_is_dropped_within_the_timeout() {
     let bin = tempfile::tempdir().unwrap();
     script(bin.path(), "mailcraft", "echo 'mailcraft 0.18.0 (x)'");
     script(bin.path(), "mailcraft-cli", "/bin/sleep 30");
-    let started = Instant::now();
-    let install = detect_on(None, bin.path()).await.unwrap();
-    assert_eq!(install.cli, None);
-    assert!(started.elapsed() < Duration::from_secs(6));
+    let (result, took) = detect_timed(None, bin.path()).await;
+    assert_eq!(result.unwrap().cli, None);
+    assert!(
+        took >= Duration::from_secs(4) && took < Duration::from_secs(6),
+        "{took:?}"
+    );
 }
