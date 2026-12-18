@@ -53,13 +53,36 @@ pub enum DriveBody {
     Bytes(Vec<u8>),
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct DriveRequest {
     pub method: Method,
     pub url: String,
     pub headers: Vec<(String, String)>,
     pub body: DriveBody,
     pub auth: Auth,
+}
+
+/// Prints the method and the host only: pre-authenticated URLs carry a credential in the path or query.
+impl std::fmt::Debug for DriveRequest {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let host = self
+            .url
+            .split_once("://")
+            .map_or("", |(_, rest)| rest.split(['/', '?']).next().unwrap_or(""));
+        let body = match &self.body {
+            DriveBody::None => "none",
+            DriveBody::Json(_) => "json",
+            DriveBody::Bytes(_) => "bytes",
+        };
+        formatter
+            .debug_struct("DriveRequest")
+            .field("method", &self.method)
+            .field("host", &host)
+            .field("headers", &self.headers.len())
+            .field("body", &body)
+            .field("auth", &self.auth)
+            .finish()
+    }
 }
 
 impl DriveRequest {
@@ -286,6 +309,19 @@ mod tests {
         })
         .unwrap();
         assert!(is_download && download.binary && download.anonymous);
+    }
+
+    #[test]
+    fn debug_output_shows_the_host_only() {
+        let request = DriveRequest::get("https://upload.example/path/secret?tempauth=abc")
+            .header("If-Match", "etag-text");
+        let shown = format!("{request:?}");
+        assert!(shown.contains("upload.example"));
+        assert!(
+            !shown.contains("secret")
+                && !shown.contains("tempauth")
+                && !shown.contains("etag-text")
+        );
     }
 
     #[test]

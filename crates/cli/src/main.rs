@@ -82,7 +82,7 @@ enum Command {
     /// checkout) and write `files-caps.json` and `files-caps.md`. Reads only, unless `--scratch`.
     FilesCaps {
         /// Also create, edit, check out and delete one scratch file `rusty-teams-probe-<8 hex>.txt` in your
-        /// own OneDrive root. Only with the account owner's yes.
+        /// own OneDrive root. Only with the account owner's yes. Ctrl-C during the run can leave the file behind.
         #[arg(long)]
         scratch: bool,
         /// Where the report goes; docs/research/ is local and untracked.

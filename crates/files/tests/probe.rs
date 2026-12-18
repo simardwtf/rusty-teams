@@ -205,6 +205,7 @@ async fn scratch_probe_against_a_stub_that_honours_if_match_is_all_ok() {
         Capability::UploadSession,
         Capability::ReplaceIfMatch,
         Capability::StaleIfMatchRefused,
+        Capability::CommitRechecksIfMatch,
         Capability::RenameIfMatch,
         Capability::Checkout,
         Capability::DiscardCheckout,
@@ -326,7 +327,7 @@ async fn report_contains_no_ids_names_urls_or_tenant() {
         assert!(text.contains("Files.ReadWrite.All"));
     }
     let json: serde_json::Value = serde_json::from_str(&render_json(&report)).unwrap();
-    assert_eq!(json["rows"].as_array().unwrap().len(), 21);
+    assert_eq!(json["rows"].as_array().unwrap().len(), 23);
 }
 
 #[test]
@@ -348,4 +349,60 @@ fn unrun_write_rows_are_inferred_from_the_scopes() {
             scope: "Files.ReadWrite.All".into()
         }
     );
+}
+
+#[test]
+fn an_unclear_stale_if_match_answer_after_a_scratch_run_is_never_go() {
+    for outcome in [
+        Outcome::Failed {
+            status: 500,
+            code: None,
+        },
+        denied(),
+        Outcome::NotRun,
+    ] {
+        let results = with(all_ok(), Capability::StaleIfMatchRefused, outcome);
+        assert_eq!(
+            verdict(&writer(), &results, true),
+            Verdict::GoWithLimits(vec![Limit::StaleIfMatchUnverified])
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_commit_recheck_is_settled_by_changing_the_item_between_create_and_commit() {
+    let stub = populated();
+    let results = run_scratch(&stub).await;
+    assert_eq!(
+        *find(&results, Capability::CommitRechecksIfMatch),
+        Outcome::Ok
+    );
+    // The stub refuses a stale tag when the session is created, not at the commit.
+    assert_eq!(
+        *find(&results, Capability::StaleRefusedAtCommit),
+        Outcome::NotRun
+    );
+}
+
+#[tokio::test]
+async fn a_refused_create_does_not_delete_anything_by_path() {
+    let stub = populated();
+    stub.fail_next("root:", 409, Some("nameAlreadyExists"));
+    let results = run_scratch(&stub).await;
+    assert_eq!(results.len(), 1);
+    assert!(stub.requests().iter().all(|r| r.method != Method::Delete));
+    assert_eq!(stub.file_names("drive-me"), ["Name MARK.txt"]);
+}
+
+#[tokio::test]
+async fn a_leftover_scratch_file_is_reported_whatever_the_verdict() {
+    let stub = populated();
+    stub.fail_next("DELETE", 500, None);
+    let mut results = run_scratch(&stub).await;
+    results.push((Capability::OneDriveList, denied()));
+    let report = ProbeReport::new(&writer(), vec![], results, true);
+    assert!(matches!(report.verdict, Verdict::Stop(_)));
+    assert!(report.scratch_file_remains());
+    assert!(render_markdown(&report).contains("Warning"));
+    assert!(render_json(&report).contains("\"scratch_file_remains\": true"));
 }

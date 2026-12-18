@@ -62,6 +62,11 @@ pub async fn run(session: &Session, scratch: bool, out: &Path) -> BoxedResult<()
     let (json, markdown) = (out.join("files-caps.json"), out.join("files-caps.md"));
     std::fs::write(&json, render_json(&report))?;
     std::fs::write(&markdown, render_markdown(&report))?;
+    if report.scratch_file_remains() {
+        eprintln!(
+            "WARNING: the scratch file rusty-teams-probe-*.txt could not be deleted; remove it from the OneDrive root by hand"
+        );
+    }
     println!("{}", render_markdown(&report));
     eprintln!("wrote {} and {}", json.display(), markdown.display());
     Ok(())

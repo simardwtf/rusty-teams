@@ -63,6 +63,10 @@ pub enum Capability {
     UploadSession,
     ReplaceIfMatch,
     StaleIfMatchRefused,
+    /// `Ok` when the stale `If-Match` was refused at the commit; `NotRun` when it was refused at session creation.
+    StaleRefusedAtCommit,
+    /// Whether the commit of a session re-checks `If-Match` after the item changed between create and commit.
+    CommitRechecksIfMatch,
     RenameIfMatch,
     Checkout,
     DiscardCheckout,
@@ -73,7 +77,7 @@ pub enum Capability {
 }
 
 impl Capability {
-    const REPORTED: [Capability; 21] = [
+    const REPORTED: [Capability; 23] = [
         Capability::OneDrive,
         Capability::OneDriveList,
         Capability::FollowedSites,
@@ -89,6 +93,8 @@ impl Capability {
         Capability::UploadSession,
         Capability::ReplaceIfMatch,
         Capability::StaleIfMatchRefused,
+        Capability::StaleRefusedAtCommit,
+        Capability::CommitRechecksIfMatch,
         Capability::RenameIfMatch,
         Capability::Checkout,
         Capability::DiscardCheckout,
@@ -114,6 +120,8 @@ impl Capability {
             Capability::UploadSession => "upload-session",
             Capability::ReplaceIfMatch => "replace-if-match",
             Capability::StaleIfMatchRefused => "stale-if-match-refused",
+            Capability::StaleRefusedAtCommit => "stale-refused-at-commit",
+            Capability::CommitRechecksIfMatch => "commit-rechecks-if-match",
             Capability::RenameIfMatch => "rename-if-match",
             Capability::Checkout => "checkout",
             Capability::DiscardCheckout => "discard-checkout",
@@ -150,6 +158,10 @@ impl Capability {
             Capability::DiscardCheckout => "POST /me/drive/items/{item}/discardCheckout",
             Capability::Checkin => "POST /me/drive/items/{item}/checkin",
             Capability::CreateLink => "POST /me/drive/items/{item}/createLink",
+            Capability::StaleRefusedAtCommit => {
+                "PUT {upload session} after a stale If-Match session"
+            }
+            Capability::CommitRechecksIfMatch => "PUT {upload session} after the item changed",
             Capability::DeleteScratch => "DELETE /me/drive/items/{item}",
         }
     }
@@ -161,6 +173,8 @@ impl Capability {
             Capability::UploadSession
                 | Capability::ReplaceIfMatch
                 | Capability::StaleIfMatchRefused
+                | Capability::StaleRefusedAtCommit
+                | Capability::CommitRechecksIfMatch
                 | Capability::RenameIfMatch
                 | Capability::Checkout
                 | Capability::DiscardCheckout
@@ -399,7 +413,8 @@ fn scratch_of(response: &DriveResponse) -> Option<Scratch> {
 
 /// Create the scratch file with an upload session. `Err` is the outcome of the step that failed; a
 /// session that was opened but not completed is cancelled.
-async fn create_scratch(send: &dyn DriveSend, name: &str) -> Result<Scratch, Outcome> {
+/// The flag in `Err` says the file may exist anyway (no definitive refusal of the session).
+async fn create_scratch(send: &dyn DriveSend, name: &str) -> Result<Scratch, (Outcome, bool)> {
     let path = format!(
         "{GRAPH_V1}/me/drive/root:/{}:/createUploadSession",
         segment(name)
@@ -407,9 +422,10 @@ async fn create_scratch(send: &dyn DriveSend, name: &str) -> Result<Scratch, Out
     let body = json!({"item": {"@microsoft.graph.conflictBehavior": "fail"}});
     let (outcome, session) = call(send, DriveRequest::json(Method::Post, path, body)).await;
     let Some(session) = session.filter(|_| outcome == Outcome::Ok) else {
-        return Err(outcome);
+        // An answer that refuses the session (e.g. 409: the name exists) created nothing.
+        return Err((outcome, false));
     };
-    let url = upload_url(&session).ok_or_else(no_answer)?;
+    let url = upload_url(&session).ok_or_else(|| (no_answer(), true))?;
     let (outcome, put) = call(send, put_bytes(url.clone(), CHUNK_V1)).await;
     match put
         .filter(|_| outcome == Outcome::Ok)
@@ -419,11 +435,14 @@ async fn create_scratch(send: &dyn DriveSend, name: &str) -> Result<Scratch, Out
         Some(file) => Ok(file),
         None => {
             call(send, cancel_session(url)).await;
-            Err(if outcome == Outcome::Ok {
-                no_answer()
-            } else {
-                outcome
-            })
+            Err((
+                if outcome == Outcome::Ok {
+                    no_answer()
+                } else {
+                    outcome
+                },
+                true,
+            ))
         }
     }
 }
@@ -464,22 +483,55 @@ async fn replace(send: &dyn DriveSend, file: &Scratch) -> Result<String, Outcome
 }
 
 /// A write with a stale `If-Match` must be refused with 412, at session creation or at commit.
-async fn stale_replace(send: &dyn DriveSend, id: &str, stale: &str) -> Outcome {
+/// The flag is true when the refusal came at the commit.
+async fn stale_replace(send: &dyn DriveSend, id: &str, stale: &str) -> (Outcome, bool) {
     let (outcome, session) = call(send, upload_session_request(id, stale)).await;
     let Some(session) = session else {
-        return outcome;
+        return (outcome, false);
     };
     match session.status {
-        412 => return Outcome::Ok,
+        412 => return (Outcome::Ok, false),
         200..=299 => {}
-        _ => return outcome,
+        _ => return (outcome, false),
     }
     let Some(url) = upload_url(&session) else {
-        return no_answer();
+        return (no_answer(), false);
     };
     let (outcome, put) = call(send, put_bytes(url.clone(), CHUNK_V1)).await;
     match put {
+        Some(put) if put.status == 412 => (Outcome::Ok, true),
+        Some(put) if put.is_success() => (
+            Outcome::Failed {
+                status: put.status,
+                code: None,
+            },
+            false,
+        ),
+        _ => {
+            call(send, cancel_session(url)).await;
+            (outcome, false)
+        }
+    }
+}
+
+/// Does the commit re-check `If-Match`? Open a session with the current eTag, change the item through a
+/// second write, then commit the first session: 412 means the commit re-checks.
+async fn commit_rechecks(send: &dyn DriveSend, file: &Scratch) -> Outcome {
+    let (outcome, session) = call(send, upload_session_request(&file.id, &file.etag)).await;
+    let Some(session) = session.filter(|_| outcome == Outcome::Ok) else {
+        return outcome;
+    };
+    let Some(url) = upload_url(&session) else {
+        return no_answer();
+    };
+    if let Err(outcome) = replace(send, file).await {
+        call(send, cancel_session(url)).await;
+        return outcome;
+    }
+    let (outcome, put) = call(send, put_bytes(url.clone(), CHUNK_V1)).await;
+    match put {
         Some(put) if put.status == 412 => Outcome::Ok,
+        // Accepted: the commit does not re-check, save-back must use deferCommit.
         Some(put) if put.is_success() => Outcome::Failed {
             status: put.status,
             code: None,
@@ -561,8 +613,11 @@ pub async fn run_scratch(send: &dyn DriveSend) -> Vec<(Capability, Outcome)> {
     let mut rows = Vec::new();
     let file = match create_scratch(send, &name).await {
         Ok(file) => file,
-        Err(outcome) => {
+        Err((outcome, maybe_created)) => {
             rows.push((Capability::UploadSession, outcome));
+            if !maybe_created {
+                return rows;
+            }
             // The file may exist without us having its id (answer lost): remove it by path.
             let path = format!("{GRAPH_V1}/me/drive/root:/{}", segment(&name));
             let (gone, response) = call(send, DriveRequest::graph(Method::Delete, path)).await;
@@ -577,21 +632,36 @@ pub async fn run_scratch(send: &dyn DriveSend) -> Vec<(Capability, Outcome)> {
     rows.push((Capability::UploadSession, Outcome::Ok));
 
     match replace(send, &file).await {
-        Ok(_) => {
+        Ok(current) => {
             rows.push((Capability::ReplaceIfMatch, Outcome::Ok));
+            let (stale, at_commit) = stale_replace(send, &file.id, &file.etag).await;
+            rows.push((Capability::StaleIfMatchRefused, stale));
             rows.push((
-                Capability::StaleIfMatchRefused,
-                stale_replace(send, &file.id, &file.etag).await,
+                Capability::StaleRefusedAtCommit,
+                if at_commit {
+                    Outcome::Ok
+                } else {
+                    Outcome::NotRun
+                },
             ));
             rows.push((
                 Capability::RenameIfMatch,
                 stale_rename(send, &file.id, &file.etag, &name).await,
+            ));
+            let latest = Scratch {
+                id: file.id.clone(),
+                etag: current,
+            };
+            rows.push((
+                Capability::CommitRechecksIfMatch,
+                commit_rechecks(send, &latest).await,
             ));
         }
         Err(outcome) => {
             rows.push((Capability::ReplaceIfMatch, outcome));
             rows.push((Capability::StaleIfMatchRefused, Outcome::NotRun));
             rows.push((Capability::RenameIfMatch, Outcome::NotRun));
+            rows.push((Capability::CommitRechecksIfMatch, Outcome::NotRun));
         }
     }
 
@@ -626,6 +696,7 @@ pub enum Limit {
     DeltaUnavailable,
     CreateLinkUnavailable,
     RenameIgnoresIfMatch,
+    StaleIfMatchUnverified,
     ScratchFileRemains,
 }
 
@@ -648,6 +719,9 @@ impl Limit {
             Limit::CreateLinkUnavailable => "createLink unavailable (informational)",
             Limit::RenameIgnoresIfMatch => {
                 "rename ignores a stale If-Match: renames are not conflict-safe"
+            }
+            Limit::StaleIfMatchUnverified => {
+                "the stale If-Match check did not give a clear 412: save-back safety is unverified"
             }
             Limit::ScratchFileRemains => {
                 "the scratch file could not be deleted: remove rusty-teams-probe-*.txt from the OneDrive root by hand"
@@ -796,6 +870,10 @@ pub fn verdict(
         Limit::RenameIgnoresIfMatch,
     );
     limit(
+        scratch_ran && row(results, Capability::StaleIfMatchRefused) != Some(&Outcome::Ok),
+        Limit::StaleIfMatchUnverified,
+    );
+    limit(
         unavailable(Capability::DeleteScratch),
         Limit::ScratchFileRemains,
     );
@@ -849,6 +927,16 @@ impl ProbeReport {
             verdict,
             rows,
         }
+    }
+
+    pub fn row_outcome(&self, capability: Capability) -> Option<&Outcome> {
+        row(&self.rows, capability)
+    }
+
+    /// True when the scratch run could not delete its file; shown whatever the verdict is.
+    pub fn scratch_file_remains(&self) -> bool {
+        self.row_outcome(Capability::DeleteScratch)
+            .is_some_and(Outcome::unavailable)
     }
 
     pub fn rows(&self) -> &[(Capability, Outcome)] {
@@ -908,6 +996,7 @@ pub fn render_json(report: &ProbeReport) -> String {
     let document = json!({
         "verdict": {"kind": report.verdict.kind(), "reasons": report.verdict.reasons()},
         "scratch": report.scratch_ran,
+        "scratch_file_remains": report.scratch_file_remains(),
         "token": {"audience": report.audience, "scopes": report.scopes, "candidates": token_names},
         "rows": rows,
     });
@@ -917,6 +1006,24 @@ pub fn render_json(report: &ProbeReport) -> String {
 pub fn render_markdown(report: &ProbeReport) -> String {
     let mut text = String::from("# Files capability probe\n\n");
     let _ = writeln!(text, "Verdict: **{}**\n", report.verdict.kind());
+    if report.scratch_file_remains() {
+        let _ = writeln!(
+            text,
+            "**Warning: {}**\n",
+            Limit::ScratchFileRemains.as_str()
+        );
+    }
+    let _ = writeln!(
+        text,
+        "COMMIT_RECHECKS_IF_MATCH: {}\n",
+        match report.row_outcome(Capability::CommitRechecksIfMatch) {
+            Some(Outcome::Ok) => "true (the commit refused the changed item)",
+            Some(Outcome::Failed {
+                status: 200..=299, ..
+            }) => "false (the commit accepted it; use deferCommit)",
+            _ => "unknown",
+        }
+    );
     for reason in report.verdict.reasons() {
         let _ = writeln!(text, "- {reason}");
     }
