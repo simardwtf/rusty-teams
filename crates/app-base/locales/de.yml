@@ -2841,6 +2841,7 @@ omp:
     decline: Nein
   banner:
     unsafe: "Werkzeuge würden ohne Nachfrage laufen: tools.approvalMode von omp ist %{mode}. Sitzungen bleiben geschlossen, bis wieder gefragt wird."
+    no_model: "omp hat noch kein Modell, darum startet keine Sitzung. Bei einem Anbieter anmelden oder ein lokales oder eigenes Modell hinzufügen."
   dialog:
     new_title: Neue Sitzung
     restore_title: Modell wählen
@@ -2874,6 +2875,7 @@ omp:
     send: "Senden fehlgeschlagen: %{error}"
     transcript: "Der Verlauf konnte nicht gelesen werden: %{error}"
     picker_timeout: omp hat die Modelle nicht rechtzeitig aufgelistet.
+    no_model: "omp hat noch kein Modell. Unter Anbieter und Modelle bei einem Anbieter anmelden oder ein Modell hinzufügen."
 
     bridge_allowed: "Die Teams-Brücke ist an, und die omp-Konfiguration dieses Ordners führt %{tools} ohne Nachfrage aus. Entferne diese tools.approval-Regel oder schalte die Brücke aus."
 
@@ -2946,6 +2948,7 @@ omp:
   providers:
     title: Anbieter und Modelle
     button: Anbieter und Modelle
+    no_model: "omp hat noch kein Modell. Melden Sie sich unten bei einem Anbieter an oder fügen Sie einen eigenen Anbieter hinzu. Bis dahin stammt diese Liste aus der App: Sie zeigt nicht, wo Sie angemeldet sind, und Abmelden ist hier nicht möglich."
     loading: Anbieter und Modelle werden gelesen...
     failed: "Die Anbieter konnten nicht gelesen werden: %{error}"
     providers: Anbieter

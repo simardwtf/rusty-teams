@@ -26,8 +26,9 @@ pub use host::{
     EndReason, HostError, HostEvent, HostLimits, LiveSession, ModelRef, OmpHost, SessionHandle,
 };
 pub use login::{
-    LoginError, LoginOptions, LogoutAccount, ProviderInfo, SecretString, login_oauth,
-    login_with_key, logout, logout_accounts, providers,
+    LoginError, LoginOptions, LogoutAccount, ProviderInfo, SecretString, SignInPage,
+    known_providers, login_browser, login_oauth, login_with_key, logout, logout_accounts,
+    providers,
 };
 pub use models::{
     API_TYPES, CustomProvider, ModelRow, model_picker, set_model, write_custom_provider,

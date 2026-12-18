@@ -7,6 +7,12 @@
 //! the field is emptied the moment it is submitted, and nothing keeps or logs
 //! the text. Settings are written through `omp config` only
 //! ([`::omp::ConfigStore`]); `models.yml` is merged, never rewritten.
+//!
+//! While the profile has no model omp cannot be asked for anything
+//! ([`AskError::NoModel`]): the providers then come from
+//! [`login::known_providers`], all shown as signed out, and both ways of
+//! signing in still work (`omp login` needs no model). The page says so, and
+//! reads omp's own list again after a sign-in.
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -26,7 +32,7 @@ use state::omp::{
 
 use super::model_picker::{OmpModelPicker, PickerEvent};
 use super::setting_widgets::{self as widgets, Act};
-use super::workspace::{Backend, OmpWorkspace, Status};
+use super::workspace::{AskError, Backend, OmpWorkspace, Status};
 use super::{PROVIDERS_BACK_TAG, PROVIDERS_CONTENT_TAG, PROVIDERS_TAG};
 use crate::i18n::{tr, tr_with};
 use crate::runtime;
@@ -55,7 +61,8 @@ enum Flow {
         provider: ProviderRow,
         error: Option<String>,
     },
-    /// The browser sign-in runs; `url` is the page omp asked to open.
+    /// The browser sign-in runs; `url` is the page to sign in on (opened by
+    /// the app, or by omp itself while the profile has no model).
     Browser {
         provider: ProviderRow,
         url: Option<String>,
@@ -87,6 +94,9 @@ pub struct OmpProvidersPage {
     load: Load,
     loading: bool,
     infos: Vec<ProviderInfo>,
+    /// omp has no model yet: the providers are the recorded ones, none
+    /// shown as signed in.
+    no_model: bool,
     disabled: Vec<String>,
     model: ProvidersModel,
     roles: RoleAssignments,
@@ -170,6 +180,7 @@ impl OmpProvidersPage {
             load: Load::Loading,
             loading: false,
             infos: Vec::new(),
+            no_model: false,
             disabled: Vec::new(),
             model: ProvidersModel::default(),
             roles: RoleAssignments::default(),
@@ -260,29 +271,41 @@ impl OmpProvidersPage {
         self.loading = true;
         cx.notify();
         let listed = runtime::spawn(async move {
-            let (infos, rows) = backend
+            let asked = backend
                 .with_client(|client| async move {
                     let infos = login::providers(&client).await?;
                     let rows = models::model_picker(&client, "", PICKER_LIMIT).await?;
                     Ok((infos, rows))
                 })
-                .await?;
+                .await;
+            // omp answers nothing while it has no model: the providers it
+            // can sign in to are the recorded ones, and it offers no model.
+            let (infos, rows, no_model) = match asked {
+                Ok((infos, rows)) => (infos, rows, false),
+                Err(AskError::NoModel) => (login::known_providers(), Vec::new(), true),
+                Err(AskError::Failed(error)) => return Err(error),
+            };
             let disabled = store.get(DISABLED_KEY).await.ok().and_then(|e| e.value);
             let roles = store.get(ROLES_KEY).await.ok().and_then(|e| e.value);
-            Ok::<_, String>((infos, rows, disabled, roles))
+            Ok::<_, String>((infos, rows, disabled, roles, no_model))
         });
         cx.spawn(async move |this, cx| {
             let listed = listed.await;
             this.update(cx, |this, cx| {
                 this.loading = false;
                 match listed {
-                    Ok(Ok((infos, rows, disabled, roles))) => this.adopt(
-                        infos,
-                        rows,
-                        string_list(disabled.as_ref()),
-                        RoleAssignments::from_value(roles.as_ref()),
-                        cx,
-                    ),
+                    Ok(Ok((infos, rows, disabled, roles, no_model))) => {
+                        this.no_model = no_model;
+                        this.workspace
+                            .update(cx, |workspace, cx| workspace.set_no_model(no_model, cx));
+                        this.adopt(
+                            infos,
+                            rows,
+                            string_list(disabled.as_ref()),
+                            RoleAssignments::from_value(roles.as_ref()),
+                            cx,
+                        )
+                    }
                     Ok(Err(error)) => {
                         this.load = Load::Failed(error);
                         cx.notify();
@@ -470,9 +493,11 @@ impl OmpProvidersPage {
         .detach();
     }
 
-    /// Signs in through the browser: omp's `open_url` requests (http and
-    /// https only, filtered by [`login::login_oauth`]) open the app's
-    /// preferred external browser.
+    /// Signs in through the browser ([`login::login_browser`]): the pages
+    /// omp names (http and https only) open in the app's preferred external
+    /// browser. While the profile has no model the sign-in runs as `omp
+    /// login`, which opens the page in the system's browser itself: the
+    /// page is then shown, not opened again.
     fn start_browser_login(&mut self, provider: ProviderRow, cx: &mut Context<Self>) {
         let Some(backend) = self.workspace.read(cx).backend() else {
             self.say(Notice::Failed(tr("omp.error.not_ready")), cx);
@@ -484,24 +509,24 @@ impl OmpProvidersPage {
             error: None,
         };
         self.busy = true;
-        let (urls, mut opened) = tokio::sync::mpsc::unbounded_channel::<String>();
+        let (urls, mut pages) = tokio::sync::mpsc::unbounded_channel::<(String, bool)>();
         let id = provider.id.clone();
         let (done, abort) = runtime::spawn_abortable(async move {
-            login::login_oauth(
+            login::login_browser(
                 &backend.binary,
                 &backend.profile,
                 &id,
-                move |url: &str, _launch: Option<&str>| {
-                    let _ = urls.send(url.to_owned());
+                move |page: login::SignInPage<'_>| {
+                    let _ = urls.send((page.url.to_owned(), page.opened));
                 },
             )
             .await
         });
         self.browser_login = Some(abort);
         cx.spawn(async move |this, cx| {
-            while let Some(url) = opened.recv().await {
+            while let Some((url, opened)) = pages.recv().await {
                 if this
-                    .update(cx, |this, cx| this.open_login_url(url, cx))
+                    .update(cx, |this, cx| this.open_login_url(url, opened, cx))
                     .is_err()
                 {
                     return;
@@ -548,9 +573,12 @@ impl OmpProvidersPage {
         cx.notify();
     }
 
-    fn open_login_url(&mut self, url: String, cx: &mut Context<Self>) {
-        let store = self.workspace.read(cx).store(cx);
-        crate::external_browser::open_url(cx, &store, &url);
+    /// Shows the sign-in page, and opens it unless omp did (`opened`).
+    fn open_login_url(&mut self, url: String, opened: bool, cx: &mut Context<Self>) {
+        if !opened {
+            let store = self.workspace.read(cx).store(cx);
+            crate::external_browser::open_url(cx, &store, &url);
+        }
         if let Flow::Browser { url: shown, .. } = &mut self.flow {
             *shown = Some(url);
         }
@@ -589,7 +617,7 @@ impl OmpProvidersPage {
                     cx.notify();
                 }
                 Ok(Ok(_)) => this.say(Notice::Failed(tr("omp.providers.no_accounts")), cx),
-                Ok(Err(error)) => this.say(Notice::Failed(error), cx),
+                Ok(Err(error)) => this.say(Notice::Failed(error.to_string()), cx),
                 Err(_) => this.say(Notice::Failed(tr("omp.error.not_ready")), cx),
             })
             .ok();
@@ -623,7 +651,7 @@ impl OmpProvidersPage {
                     );
                     this.refresh(cx);
                 }
-                Ok(Err(error)) => this.say(Notice::Failed(error), cx),
+                Ok(Err(error)) => this.say(Notice::Failed(error.to_string()), cx),
                 Err(_) => this.say(Notice::Failed(tr("omp.error.not_ready")), cx),
             })
             .ok();
@@ -1066,6 +1094,10 @@ impl Render for OmpProvidersPage {
                     Notice::Done(text) => widgets::note(text.clone(), theme::accent_text()),
                     Notice::Failed(text) => widgets::note(text.clone(), theme::red_soft()),
                 });
+                // Said first: it explains why nothing is shown as signed in.
+                let no_model = self
+                    .no_model
+                    .then(|| widgets::note(tr("omp.providers.no_model"), theme::amber()));
                 let flow = self.flow_card(cx);
                 let content = v_flex()
                     .w_full()
@@ -1073,6 +1105,7 @@ impl Render for OmpProvidersPage {
                     .pb(px(20.))
                     .gap(px(8.))
                     .children(notice)
+                    .children(no_model)
                     .child(Self::section(tr("omp.providers.providers")))
                     .children(flow)
                     .child(self.provider_rows(cx))

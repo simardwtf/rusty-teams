@@ -612,6 +612,232 @@ async fn oauth_passes_only_web_urls_to_the_callback() {
     );
 }
 
+// ---- a profile without a model -------------------------------------------
+
+/// The fake's RPC child ends as omp 19.8.1 does when it has no model.
+fn no_model_script(fake: &Fake) {
+    fake.script(vec![
+        json!({"stderr": "No default model selected. Use /login, set an API key environment variable, or select a local model with /model or --model."}),
+        json!({"stderr": ""}),
+        json!({"stderr": "Set an API key environment variable:"}),
+        json!({"exit": 1}),
+    ]);
+}
+
+/// `(url, launch_url, opened)` of every page a browser login reported.
+type Pages = Mutex<Vec<(String, Option<String>, bool)>>;
+
+async fn browser_login(
+    fake: &Fake,
+    provider: &str,
+    pages: &Pages,
+    timeout: Duration,
+) -> Result<(), LoginError> {
+    login::login_browser_opts(
+        &fake.binary(),
+        &fake.profile(),
+        provider,
+        |page| {
+            pages.lock().unwrap().push((
+                page.url.to_owned(),
+                page.launch_url.map(str::to_owned),
+                page.opened,
+            ))
+        },
+        &fake.opts(timeout),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn oauth_over_rpc_names_a_profile_without_a_model() {
+    let fake = Fake::new();
+    no_model_script(&fake);
+    let err = login::login_oauth_opts(
+        &fake.binary(),
+        &fake.profile(),
+        "anthropic",
+        |_, _| {},
+        &fake.opts(SHORT),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(err, LoginError::NoModel), "{err:?}");
+}
+
+#[tokio::test]
+async fn browser_login_without_a_model_runs_omp_login_and_reports_the_page_as_opened() {
+    let fake = Fake::new();
+    no_model_script(&fake);
+    fake.login_spec(json!({"browser": {
+        "url": "https://auth.example/authorize?client_id=x&state=y",
+        "launch": "http://localhost:54545/launch",
+        "instructions": "Complete login in your browser.",
+    }}));
+    let pages = Pages::default();
+    browser_login(&fake, "anthropic", &pages, SHORT)
+        .await
+        .unwrap();
+    assert_eq!(
+        *pages.lock().unwrap(),
+        [(
+            "https://auth.example/authorize?client_id=x&state=y".to_owned(),
+            Some("http://localhost:54545/launch".to_owned()),
+            true
+        )]
+    );
+
+    let record = fake.record();
+    assert_eq!(record["argv"], json!(["login", "anthropic"]));
+    assert!(
+        record["stdin"].is_null(),
+        "something was typed into omp login: {record}"
+    );
+    let env = record["env"].as_array().unwrap();
+    let has = |name: &str| env.iter().any(|v| v.as_str().unwrap().starts_with(name));
+    assert!(has("PI_CODING_AGENT_DIR="), "profile env missing");
+    assert!(
+        env.iter().any(|v| v == "PI_CONFIG_DIR=.rusty-teams-omp"),
+        "config root missing"
+    );
+    assert!(has("FAKE_PARENT="), "parent env is the base of the child's");
+    let pid = record["pid"].as_u64().unwrap() as u32;
+    assert!(!alive(pid), "the login child was left running");
+}
+
+#[tokio::test]
+async fn browser_login_with_a_model_stays_on_rpc_and_leaves_the_page_to_the_caller() {
+    let fake = Fake::new();
+    fake.script(steps(vec![
+        json!({"expect": {"type": "login", "providerId": "anthropic"}}),
+        json!({"send": {"type": "extension_ui_request", "id": "u1", "method": "open_url",
+            "url": "https://auth.example/authorize?x=1", "launchUrl": "http://localhost:54545/launch"}}),
+        json!({"reply": "login", "data": {}}),
+    ]));
+    // Would answer `omp login`, if it ran.
+    fake.login_spec(json!({"browser": {}}));
+    let pages = Pages::default();
+    browser_login(&fake, "anthropic", &pages, SHORT)
+        .await
+        .unwrap();
+    assert_eq!(
+        *pages.lock().unwrap(),
+        [(
+            "https://auth.example/authorize?x=1".to_owned(),
+            Some("http://localhost:54545/launch".to_owned()),
+            false
+        )]
+    );
+    assert!(
+        !fake.dir().join("login.record.json").exists(),
+        "omp login ran although omp's RPC mode started"
+    );
+}
+
+#[tokio::test]
+async fn terminal_browser_login_reports_a_question_asked_before_the_page() {
+    let fake = Fake::new();
+    no_model_script(&fake);
+    fake.login_spec(json!({"browser": {
+        "ask_first": "GitHub Enterprise URL/domain (blank for github.com) (company.ghe.com): "
+    }}));
+    let pages = Pages::default();
+    let err = browser_login(&fake, "github-copilot", &pages, SHORT)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, LoginError::InputRequired(t) if t.contains("GitHub Enterprise")),
+        "{err:?}"
+    );
+    assert!(pages.lock().unwrap().is_empty());
+    let record = fake.record();
+    assert!(record["stdin"].is_null(), "the question was answered");
+    assert!(!alive(record["pid"].as_u64().unwrap() as u32));
+}
+
+#[tokio::test]
+async fn terminal_browser_login_never_types_into_a_key_prompt() {
+    let fake = Fake::new();
+    no_model_script(&fake);
+    // A key provider: the page where the key is made, then the key prompt.
+    fake.login_spec(json!({}));
+    let pages = Pages::default();
+    let err = browser_login(&fake, "deepseek", &pages, SHORT)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, LoginError::UnsupportedKeyPrompt), "{err:?}");
+    assert_eq!(
+        *pages.lock().unwrap(),
+        [("https://example.invalid/keys".to_owned(), None, true)]
+    );
+    assert_eq!(stdin_seen(&fake), None);
+}
+
+#[tokio::test]
+async fn terminal_browser_login_failure_is_omps_last_line() {
+    let fake = Fake::new();
+    no_model_script(&fake);
+    fake.login_spec(json!({"browser": {
+        "outcome": "reject",
+        "reject_line": "Login failed: access was denied"
+    }}));
+    let pages = Pages::default();
+    let err = browser_login(&fake, "anthropic", &pages, SHORT)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, LoginError::Rejected(m) if m == "Login failed: access was denied"),
+        "{err:?}"
+    );
+    assert_eq!(pages.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn terminal_browser_login_is_killed_on_timeout() {
+    let fake = Fake::new();
+    no_model_script(&fake);
+    fake.login_spec(json!({"browser": {"hang": true}}));
+    let pages = Pages::default();
+    let started = std::time::Instant::now();
+    let err = browser_login(&fake, "anthropic", &pages, Duration::from_millis(1500))
+        .await
+        .unwrap_err();
+    assert!(started.elapsed() < Duration::from_secs(10));
+    assert!(
+        matches!(&err, LoginError::Rejected(m) if m.contains("timed out")),
+        "{err:?}"
+    );
+    assert_eq!(
+        pages.lock().unwrap().len(),
+        1,
+        "the page came before the wait"
+    );
+    let pid = fake.record()["pid"].as_u64().unwrap() as u32;
+    assert!(!alive(pid), "the login child outlived its timeout");
+}
+
+#[test]
+fn the_known_providers_cover_every_key_provider_and_none_is_signed_in() {
+    let known = login::known_providers();
+    assert!(known.len() > 50, "only {} providers", known.len());
+    let mut ids: Vec<&str> = known.iter().map(|p| p.id.as_str()).collect();
+    ids.sort_unstable();
+    let count = ids.len();
+    ids.dedup();
+    assert_eq!(count, ids.len(), "an id is listed twice");
+    for key_provider in login::KEY_PROVIDERS {
+        assert!(ids.contains(key_provider), "{key_provider} is missing");
+    }
+    assert!(ids.contains(&"anthropic") && ids.contains(&"openai-codex"));
+    for provider in &known {
+        assert!(!provider.authenticated, "{provider:?}");
+        assert!(
+            provider.available && !provider.name.trim().is_empty(),
+            "{provider:?}"
+        );
+    }
+}
+
 // ---- real omp ---------------------------------------------------------
 
 mod real {
@@ -647,9 +873,27 @@ mod real {
     impl Sandbox {
         fn new(bin: &Path) -> Self {
             let dir = tempfile::tempdir().unwrap();
-            for sub in ["home", "xdg/config", "xdg/data", "xdg/cache", "xdg/state"] {
+            for sub in [
+                "home",
+                "bin",
+                "xdg/config",
+                "xdg/data",
+                "xdg/cache",
+                "xdg/state",
+            ] {
                 std::fs::create_dir_all(dir.path().join(sub)).unwrap();
             }
+            // `omp login` opens the sign-in page itself: this stand-in, first
+            // on the child's PATH, records the URL and opens nothing.
+            let opener = dir.path().join("bin/xdg-open");
+            let record = dir.path().join("opened.txt");
+            let script = format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$1\" >> '{}'\n",
+                record.display()
+            );
+            std::fs::write(&opener, script).unwrap();
+            std::fs::set_permissions(&opener, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+                .unwrap();
             let profile = ProfileDir::new(dir.path().join("profile"));
             profile.ensure().unwrap();
             Self {
@@ -664,8 +908,10 @@ mod real {
 
         fn opts(&self, timeout: Duration) -> LoginOptions {
             let p = self.dir.path();
+            let mut path = p.join("bin").into_os_string();
+            path.push(":/usr/bin:/bin");
             let env: [(&str, OsString); 6] = [
-                ("PATH", "/usr/bin:/bin".into()),
+                ("PATH", path),
                 ("HOME", p.join("home").into()),
                 ("XDG_CONFIG_HOME", p.join("xdg/config").into()),
                 ("XDG_DATA_HOME", p.join("xdg/data").into()),
@@ -676,6 +922,24 @@ mod real {
                 timeout,
                 parent_env: env.into_iter().map(|(k, v)| (k.into(), v)).collect(),
             }
+        }
+
+        /// Switches the local engines omp looks for off, so the profile has
+        /// no model on any machine, whatever listens on its loopback ports.
+        fn without_model(&self) {
+            use std::io::Write;
+            let config = self.profile.agent_dir().join("config.yml");
+            let mut file = std::fs::OpenOptions::new()
+                .append(true)
+                .open(config)
+                .unwrap();
+            file.write_all(b"disabledProviders:\n  - ollama\n  - llama.cpp\n  - lm-studio\n")
+                .unwrap();
+        }
+
+        /// The URLs omp handed to the stand-in opener.
+        fn opened(&self) -> String {
+            std::fs::read_to_string(self.dir.path().join("opened.txt")).unwrap_or_default()
         }
 
         async fn client(&self) -> (omp::RpcClient, tokio::sync::mpsc::Receiver<omp::Event>) {
@@ -793,5 +1057,114 @@ mod real {
         };
         assert!(message.contains("Unknown OAuth provider"), "{message}");
         assert!(!message.contains("hunter2"));
+    }
+
+    /// The signal [`omp::ExitInfo::no_model`] reads, on the real omp: with
+    /// and without a session file, and through the RPC login.
+    #[tokio::test]
+    async fn real_omp_without_a_model_exits_with_the_signal_the_client_reads() {
+        let Some(bin) = omp_bin() else {
+            eprintln!("skipped: OMP_BIN is not set");
+            return;
+        };
+        let sb = Sandbox::new(&bin);
+        sb.without_model();
+        for args in [
+            vec!["--mode", "rpc-ui"],
+            vec!["--mode", "rpc-ui", "--no-session"],
+        ] {
+            let spawned = omp::RpcClient::spawn(omp::SpawnConfig {
+                binary: sb.binary.path.clone(),
+                args: args.iter().map(OsString::from).collect(),
+                env: sb.profile.child_env(sb.opts(SHORT).parent_env.into_iter()),
+                cwd: sb.profile.root().to_path_buf(),
+                ..omp::SpawnConfig::default()
+            })
+            .await;
+            let Err(err) = spawned else {
+                panic!("omp {args:?} started on a profile without a model");
+            };
+            assert!(err.no_model(), "{args:?}: {err:?}");
+        }
+        let err = login::login_oauth_opts(
+            &sb.binary,
+            &sb.profile,
+            "anthropic",
+            |_, _| {},
+            &sb.opts(Duration::from_secs(60)),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, LoginError::NoModel), "{err:?}");
+    }
+
+    /// The key path needs no model: `omp login` is no RPC child.
+    #[tokio::test]
+    async fn real_omp_takes_a_key_on_a_profile_without_a_model() {
+        let Some(bin) = omp_bin() else {
+            eprintln!("skipped: OMP_BIN is not set");
+            return;
+        };
+        let sb = Sandbox::new(&bin);
+        sb.without_model();
+        login::login_with_key_opts(
+            &sb.binary,
+            &sb.profile,
+            "litellm",
+            secret(KEY),
+            &sb.opts(Duration::from_secs(60)),
+        )
+        .await
+        .unwrap();
+        let db = std::fs::read(sb.profile.agent_dir().join("agent.db")).unwrap();
+        assert!(
+            db.windows(KEY.len()).any(|w| w == KEY.as_bytes()),
+            "agent.db does not hold the key: omp did not store it"
+        );
+    }
+
+    /// The browser sign-in on a profile without a model: `omp login` names
+    /// the page and opens it itself (here: the stand-in opener), so the page
+    /// is reported as opened. Nothing is signed in: the login is dropped
+    /// once the page is there, which ends omp's child.
+    #[tokio::test]
+    async fn real_omp_browser_sign_in_reaches_its_page_on_a_profile_without_a_model() {
+        let Some(bin) = omp_bin() else {
+            eprintln!("skipped: OMP_BIN is not set");
+            return;
+        };
+        let sb = Sandbox::new(&bin);
+        sb.without_model();
+        let (tx, mut pages) = tokio::sync::mpsc::unbounded_channel();
+        let opts = sb.opts(Duration::from_secs(60));
+        let login = Box::pin(login::login_browser_opts(
+            &sb.binary,
+            &sb.profile,
+            "anthropic",
+            move |page| {
+                let _ = tx.send((page.url.to_owned(), page.opened));
+            },
+            &opts,
+        ));
+        let mut login = login;
+        let (url, opened) = tokio::select! {
+            ended = &mut login => panic!("the sign-in ended before it named a page: {ended:?}"),
+            page = pages.recv() => page.expect("the login holds the sender"),
+        };
+        assert!(opened, "omp login opens the page itself");
+        assert!(url.starts_with("https://"), "{url}");
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !sb.opened().lines().any(|line| line == url) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "omp did not hand the page to the system's opener: {:?}",
+                sb.opened()
+            );
+            tokio::select! {
+                ended = &mut login => panic!("the sign-in ended by itself: {ended:?}"),
+                () = tokio::time::sleep(Duration::from_millis(50)) => {}
+            }
+        }
+        drop(login);
     }
 }

@@ -10,6 +10,30 @@ pub struct ExitInfo {
     pub stderr_tail: Vec<String>,
 }
 
+/// The fixed parts of the two messages omp writes to stderr before it exits
+/// with status 1 because it has no model to start on (checked on omp 19.8.1,
+/// in rpc-ui mode with and without `--no-session`): nothing is signed in, no
+/// provider key is in the environment and no local engine answers; or
+/// `enabledModels` is set and matches no model with credentials.
+const NO_MODEL_MESSAGES: [&str; 2] = [
+    "No default model selected",
+    "No model available matching enabledModels",
+];
+
+impl ExitInfo {
+    /// Whether omp refused to start because the profile has no usable model:
+    /// exit status 1 and one of omp's two messages for it in the stderr
+    /// tail. A model that was named and is gone (`Model "..." not found`) and
+    /// every other exit are not that.
+    pub fn no_model(&self) -> bool {
+        self.status == Some(1)
+            && self
+                .stderr_tail
+                .iter()
+                .any(|line| NO_MODEL_MESSAGES.iter().any(|fixed| line.contains(fixed)))
+    }
+}
+
 /// Outcome of a prompt, from its `prompt_result` frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PromptStatus {

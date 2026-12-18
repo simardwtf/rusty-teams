@@ -249,7 +249,7 @@ impl OmpPanel {
         let subscription = cx.subscribe_in(
             &dialog,
             window,
-            move |this, _, _: &NewSessionDialogEvent, window, cx| {
+            move |this, _, event: &NewSessionDialogEvent, window, cx| {
                 this.dialog = None;
                 // A message that waited for a model nobody picked comes back
                 // (after a pick it was sent already: nothing waits).
@@ -259,6 +259,9 @@ impl OmpPanel {
                 }
                 this.composer_input
                     .update(cx, |input, cx| input.focus(window, cx));
+                if matches!(event, NewSessionDialogEvent::Providers) {
+                    this.open_providers(window, cx);
+                }
                 cx.notify();
             },
         );
@@ -507,6 +510,35 @@ impl OmpPanel {
                             .label(tr("common.settings"))
                             .on_click(move |_, window, cx| {
                                 settings.update(cx, |this, cx| this.open_settings(window, cx))
+                            }),
+                    )
+                    .into_any_element(),
+            );
+        }
+        if workspace.no_model {
+            let providers = panel.clone();
+            banners.push(
+                h_flex()
+                    .w_full()
+                    .flex_none()
+                    .px(px(16.))
+                    .py(px(8.))
+                    .gap(px(12.))
+                    .items_center()
+                    .bg(theme::red_tint())
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(13.))
+                            .child(tr("omp.banner.no_model")),
+                    )
+                    .child(
+                        Button::new("omp-no-model-providers")
+                            .small()
+                            .label(tr("omp.providers.button"))
+                            .on_click(move |_, window, cx| {
+                                providers.update(cx, |this, cx| this.open_providers(window, cx))
                             }),
                     )
                     .into_any_element(),

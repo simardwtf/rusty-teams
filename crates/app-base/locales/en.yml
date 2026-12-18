@@ -2841,6 +2841,7 @@ omp:
     decline: "No"
   banner:
     unsafe: "Tools would run without asking: omp's tools.approvalMode is %{mode}. Sessions stay closed until it asks again."
+    no_model: "omp has no model yet, so no session can start. Sign in to a provider, or add a local or custom model."
   dialog:
     new_title: New session
     restore_title: Pick a model
@@ -2874,6 +2875,7 @@ omp:
     send: "Could not send: %{error}"
     transcript: "Could not read the transcript: %{error}"
     picker_timeout: omp did not list the models in time.
+    no_model: "omp has no model yet. Sign in to a provider or add a model under Providers and models."
 
     bridge_allowed: "The Teams bridge is on, and the omp config of this folder runs %{tools} without asking. Remove that tools.approval rule or turn the bridge off."
 
@@ -2946,6 +2948,7 @@ omp:
   providers:
     title: Providers and models
     button: Providers and models
+    no_model: "omp has no model yet. Sign in to a provider below or add a custom provider. Until then this list is the app's own: it cannot show where you are signed in, and signing out is not available here."
     loading: Reading providers and models...
     failed: "Could not read the providers: %{error}"
     providers: Providers

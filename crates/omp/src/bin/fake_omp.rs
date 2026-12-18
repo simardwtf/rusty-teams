@@ -58,6 +58,17 @@
 //! line and read again), `split_banner` (the banner ends in `: ` and arrives
 //! in two writes), `hang` (sleep after reading instead of finishing).
 //!
+//! With a `browser` object in `login.json`, `omp login <provider>` behaves as
+//! omp 19.8.1 does for a browser sign-in: it prints the page to open, the
+//! local shortcut, the wait line and the prompt for a pasted address, and
+//! finishes by itself (the browser called back) after `finish_ms` (default
+//! 300). End of input before that is `Login failed: Login cancelled`, exit 1.
+//! The record is written at start, with a null `stdin` until a line arrives.
+//! Keys of `browser`, all optional: `url`, `launch` (the shortcut; none when
+//! absent), `instructions` (a line after them), `ask_first` (a prompt printed
+//! before the page, answered on stdin), `finish_ms`, `outcome` and
+//! `reject_line` as above, `hang` (wait for the browser for ever).
+//!
 //! `FAKE_OMP_CAPTURE`, when set, names a JSONL file that receives one
 //! `{"pid", "argv", "cwd", "env"}` record at start (`env` holds the sorted
 //! variable names), then one `{"sent": <n>, "frame": <command>}` record per
@@ -149,6 +160,9 @@ fn answer_login(dir: &Path) -> bool {
     }
     let spec: Value = serde_json::from_str(&read_or(dir, "login.json", "{}"))
         .unwrap_or_else(|e| fail(&format!("bad login.json: {e}")));
+    if let Some(browser) = spec.get("browser") {
+        browser_login(dir, &argv, browser);
+    }
     let text = |k: &str, d: &str| spec.get(k).and_then(Value::as_str).unwrap_or(d).to_owned();
     let flag = |k: &str| spec.get(k).and_then(Value::as_bool).unwrap_or(false);
     let prompt = text("prompt", "Paste your Fake API key (sk-...): ");
@@ -245,6 +259,86 @@ fn answer_login(dir: &Path) -> bool {
     }
     say(&mut out, "\nLogged in to Fake\n");
     true
+}
+
+/// `omp login <provider>` for a browser sign-in; see the module docs.
+fn browser_login(dir: &Path, argv: &[String], spec: &Value) -> ! {
+    let text = |k: &str| spec.get(k).and_then(Value::as_str);
+    let env: Vec<String> = std::env::vars_os()
+        .map(|(k, v)| format!("{}={}", k.to_string_lossy(), v.to_string_lossy()))
+        .collect();
+    let record_path = dir.join("login.record.json");
+    let write_record = |stdin: Option<&str>| {
+        let record = json!({"pid": std::process::id(), "argv": argv, "env": env,
+            "prompt": Value::Null, "stdin": stdin});
+        std::fs::write(&record_path, record.to_string())
+            .unwrap_or_else(|e| fail(&format!("cannot write the login record: {e}")));
+    };
+    write_record(None);
+    let (tx, input) = mpsc::channel::<Option<String>>();
+    std::thread::spawn(move || {
+        let mut stdin = std::io::stdin().lock();
+        loop {
+            let mut line = String::new();
+            match stdin.read_line(&mut line) {
+                Ok(n) if n > 0 => {
+                    let _ = tx.send(Some(line.trim_end_matches(['\n', '\r']).to_owned()));
+                }
+                _ => {
+                    let _ = tx.send(None);
+                    return;
+                }
+            }
+        }
+    });
+    let say = |s: &str| {
+        let mut out = std::io::stdout().lock();
+        let _ = out.write_all(s.as_bytes());
+        let _ = out.flush();
+    };
+    let cancelled = || -> ! {
+        eprintln!("Login failed: Login cancelled");
+        std::process::exit(1)
+    };
+    if let Some(prompt) = text("ask_first") {
+        say(prompt);
+        match input.recv_timeout(WAIT) {
+            Ok(Some(line)) => write_record(Some(&line)),
+            _ => cancelled(),
+        }
+    }
+    let url = text("url").unwrap_or("https://auth.example/authorize?state=fake");
+    say(&format!("\nOpen this URL in your browser:\n{url}\n"));
+    if let Some(launch) = text("launch") {
+        say(&format!("Local shortcut (this machine only): {launch}\n"));
+    }
+    if let Some(instructions) = text("instructions") {
+        say(&format!("{instructions}\n"));
+    }
+    say("\n");
+    say("Waiting for you to finish in the browser\u{2026}\n");
+    say("Paste the address from your browser (or the code it shows): ");
+    if spec.get("hang").and_then(Value::as_bool) == Some(true) {
+        std::thread::sleep(Duration::from_secs(600));
+    }
+    let finish =
+        Duration::from_millis(spec.get("finish_ms").and_then(Value::as_u64).unwrap_or(300));
+    match input.recv_timeout(finish) {
+        // A pasted address stands in for the browser's callback.
+        Ok(Some(line)) => write_record(Some(&line)),
+        Ok(None) => cancelled(),
+        // The browser called back.
+        Err(_) => {}
+    }
+    if text("outcome") == Some("reject") {
+        eprintln!(
+            "{}",
+            text("reject_line").unwrap_or("Login failed: sign-in rejected")
+        );
+        std::process::exit(1);
+    }
+    say("\nLogged in to Fake\n");
+    std::process::exit(0)
 }
 
 fn resolve_lease(dir: &Path, lease: &str) -> String {

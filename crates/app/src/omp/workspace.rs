@@ -362,7 +362,43 @@ pub enum Models {
     Unknown,
     Loading,
     Ready(Vec<ModelRow>),
+    /// omp has no model it can use: it lists none, and starts no session,
+    /// until a provider is signed in or a model is added.
+    NoModel,
     Failed(String),
+}
+
+/// Why omp gave no answer to a request made outside a session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AskError {
+    /// omp does not start: the profile has no model it can use yet
+    /// ([`RpcError::no_model`]).
+    NoModel,
+    /// Anything else, as the text to show.
+    Failed(String),
+}
+
+impl AskError {
+    fn of(error: RpcError) -> Self {
+        if error.no_model() {
+            AskError::NoModel
+        } else {
+            AskError::Failed(error.to_string())
+        }
+    }
+
+    fn failed(key: &str) -> Self {
+        AskError::Failed(tr(key))
+    }
+}
+
+impl std::fmt::Display for AskError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            AskError::NoModel => f.write_str(&tr("omp.error.no_model")),
+            AskError::Failed(text) => f.write_str(text),
+        }
+    }
 }
 
 /// The rows of a `get_model_picker` answer.
@@ -517,6 +553,10 @@ pub struct OmpWorkspace {
     pub(super) bridge_api: Option<Subscription>,
     /// omp's effective approval mode approves every tool call.
     pub unsafe_mode: Option<String>,
+    /// omp has no model it can use, so no session starts: the panel says so
+    /// and leads to the providers page. Known once omp was asked to start
+    /// (a session, the model list, the providers page).
+    pub no_model: bool,
     /// A failure that belongs to no session.
     pub notice: Option<String>,
     pub models: Models,
@@ -560,6 +600,7 @@ impl OmpWorkspace {
             bridge_watch: None,
             bridge_api: None,
             unsafe_mode: None,
+            no_model: false,
             notice: None,
             models: Models::Unknown,
             models_at: None,
@@ -785,6 +826,7 @@ impl OmpWorkspace {
                     this.attach(&id, handle, events, cx);
                     this.selected = Some(id);
                     this.unsafe_mode = None;
+                    this.no_model = false;
                     this.changed(cx);
                     Ok(())
                 }
@@ -880,6 +922,7 @@ impl OmpWorkspace {
         match opened {
             Ok((handle, events, messages, state)) => {
                 self.unsafe_mode = None;
+                self.no_model = false;
                 let model = state.as_ref().and_then(model_label);
                 let attach_handle = handle.clone();
                 let Some(session) = self.session_mut(id) else {
@@ -1299,6 +1342,15 @@ impl OmpWorkspace {
         }
     }
 
+    /// Raises or clears the "omp has no model yet" banner: the providers
+    /// page knows after it asked omp for its providers.
+    pub fn set_no_model(&mut self, no_model: bool, cx: &mut Context<Self>) {
+        if self.no_model != no_model {
+            self.no_model = no_model;
+            cx.notify();
+        }
+    }
+
     /// Closes the child of each live session and opens it again, so it runs
     /// on the current settings (omp reads most of them at start). A session
     /// with a running turn is left alone unless `include_busy`: that turn
@@ -1415,25 +1467,33 @@ impl OmpWorkspace {
                     client.request("get_model_picker", json!({})),
                 )
                 .await
-                .map_err(|_| tr("omp.error.picker_timeout"))?
-                .map_err(|error| error.to_string()),
+                .map_err(|_| AskError::failed("omp.error.picker_timeout"))?
+                .map_err(AskError::of),
                 None => probe_models(binary, profile, probes, PICKER_TIMEOUT).await,
             }
         });
         cx.spawn(async move |this, cx| {
             let answer = answer
                 .await
-                .unwrap_or_else(|_| Err(tr("omp.error.not_ready")));
+                .unwrap_or_else(|_| Err(AskError::failed("omp.error.not_ready")));
             this.update(cx, |this, cx| {
                 this.models_loading = false;
                 match answer {
                     Ok(answer) => {
                         this.models = Models::Ready(picker_rows(&answer));
                         this.models_at = Some(std::time::Instant::now());
+                        this.no_model = false;
+                    }
+                    // Whatever was listed before, omp has no model now.
+                    Err(AskError::NoModel) => {
+                        this.models = Models::NoModel;
+                        this.no_model = true;
                     }
                     // A refresh that fails leaves the list it had.
-                    Err(error) if keep => log::warn!("refreshing omp's models failed: {error}"),
-                    Err(error) => this.models = Models::Failed(error),
+                    Err(AskError::Failed(error)) if keep => {
+                        log::warn!("refreshing omp's models failed: {error}")
+                    }
+                    Err(AskError::Failed(error)) => this.models = Models::Failed(error),
                 }
                 cx.notify();
             })
@@ -1448,11 +1508,15 @@ impl OmpWorkspace {
     }
 
     /// The text for an open failure. An unsafe approval mode also raises the
-    /// panel's red banner.
+    /// panel's red banner, and a profile without a model the banner that
+    /// leads to the providers page.
     fn describe(&mut self, error: &HostError) -> String {
         let (message, unsafe_mode) = describe(error);
         if unsafe_mode.is_some() {
             self.unsafe_mode = unsafe_mode;
+        }
+        if no_model(error) {
+            self.no_model = true;
         }
         message
     }
@@ -1571,15 +1635,15 @@ impl Backend {
     pub async fn with_client<T, F>(
         self,
         work: impl FnOnce(Arc<RpcClient>) -> F,
-    ) -> Result<T, String>
+    ) -> Result<T, AskError>
     where
         F: std::future::Future<Output = Result<T, RpcError>>,
     {
         match self.live {
             Some(client) => tokio::time::timeout(PICKER_TIMEOUT, work(client))
                 .await
-                .map_err(|_| tr("omp.error.picker_timeout"))?
-                .map_err(|error| error.to_string()),
+                .map_err(|_| AskError::failed("omp.error.picker_timeout"))?
+                .map_err(AskError::of),
             None => {
                 probe_client(self.binary, self.profile, self.probes, PICKER_TIMEOUT, work).await
             }
@@ -1593,7 +1657,7 @@ pub async fn probe_models(
     profile: ProfileDir,
     probes: ProbeSet,
     limit: Duration,
-) -> Result<Value, String> {
+) -> Result<Value, AskError> {
     probe_client(binary, profile, probes, limit, |client| async move {
         client.request("get_model_picker", json!({})).await
     })
@@ -1604,26 +1668,30 @@ pub async fn probe_models(
 /// root, within `limit` from start to answer. On expiry the child is killed.
 /// The child is registered in `probes`, so a quit closes it before the daemon
 /// is stopped, and once the set is closed no probe starts.
+/// [`AskError::NoModel`] when omp starts no child because the profile has no
+/// model: the child only ever answers `work`, it is never sent a prompt.
 pub async fn probe_client<T, F>(
     binary: OmpBinary,
     profile: ProfileDir,
     probes: ProbeSet,
     limit: Duration,
     work: impl FnOnce(Arc<RpcClient>) -> F,
-) -> Result<T, String>
+) -> Result<T, AskError>
 where
     F: std::future::Future<Output = Result<T, RpcError>>,
 {
     let _slot = {
         let mut state = probes_lock(&probes);
         if state.closed {
-            return Err(tr("omp.error.not_ready"));
+            return Err(AskError::failed("omp.error.not_ready"));
         }
         state.in_flight += 1;
         ProbeSlot(probes.clone())
     };
     let deadline = tokio::time::Instant::now() + limit;
-    profile.ensure().map_err(|error| error.to_string())?;
+    profile
+        .ensure()
+        .map_err(|error| AskError::Failed(error.to_string()))?;
     let config = SpawnConfig {
         binary: binary.path,
         args: PICKER_ARGS.iter().map(Into::into).collect(),
@@ -1631,9 +1699,7 @@ where
         cwd: profile.root().to_path_buf(),
         startup_timeout: limit,
     };
-    let (client, _events) = RpcClient::spawn(config)
-        .await
-        .map_err(|error| error.to_string())?;
+    let (client, _events) = RpcClient::spawn(config).await.map_err(AskError::of)?;
     let client = Arc::new(client);
     let closed = {
         let mut state = probes_lock(&probes);
@@ -1644,7 +1710,7 @@ where
     };
     if closed {
         client.close_shared(Duration::ZERO).await;
-        return Err(tr("omp.error.not_ready"));
+        return Err(AskError::failed("omp.error.not_ready"));
     }
     let answer = tokio::time::timeout_at(deadline, work(client.clone())).await;
     probes_lock(&probes)
@@ -1653,11 +1719,11 @@ where
     match answer {
         Ok(answer) => {
             client.close_shared(Duration::from_secs(2)).await;
-            answer.map_err(|error| error.to_string())
+            answer.map_err(AskError::of)
         }
         Err(_) => {
             client.close_shared(Duration::ZERO).await;
-            Err(tr("omp.error.picker_timeout"))
+            Err(AskError::failed("omp.error.picker_timeout"))
         }
     }
 }
@@ -1680,6 +1746,12 @@ pub async fn close_probes(probes: &ProbeSet) {
         }
         notified.await;
     }
+}
+
+/// Whether a session did not open because omp has no model it can use
+/// ([`RpcError::no_model`]).
+pub fn no_model(error: &HostError) -> bool {
+    matches!(error, HostError::Rpc(error) if error.no_model())
 }
 
 /// What an open failure says, and the approval mode it found when that is
@@ -1717,6 +1789,9 @@ pub fn describe(error: &HostError) -> (String, Option<String>) {
             &[("error", error.to_string().as_str())],
         ),
         HostError::Cli(message) => tr_with("omp.error.omp", &[("error", message.as_str())]),
+        // Not omp's exit status: what is missing, and the banner leads to
+        // the providers page.
+        HostError::Rpc(error) if error.no_model() => tr("omp.error.no_model"),
         HostError::Rpc(error) => tr_with("omp.error.omp", &[("error", error.to_string().as_str())]),
     };
     (message, None)
@@ -1733,15 +1808,15 @@ mod tests {
     use std::time::Duration;
 
     use ::omp::{
-        EndReason, Event, ExitInfo, HostError, HostEvent, OmpBinary, ProfileDir, UiAnswer,
-        UiRequest, Version,
+        EndReason, Event, ExitInfo, HostError, HostEvent, OmpBinary, ProfileDir, RpcError,
+        UiAnswer, UiRequest, Version,
     };
     use serde_json::json;
 
     use super::{
-        Effect, OmpSession, Phase, ProbeSet, QuitPhase, QuitStep, SESSION_NAME_CHARS, close_probes,
-        describe, name_from_prompt, picker_rows, probe_models, probes_in_flight, probes_lock,
-        shows, unsafe_banner,
+        AskError, Effect, OmpSession, Phase, ProbeSet, QuitPhase, QuitStep, SESSION_NAME_CHARS,
+        close_probes, describe, name_from_prompt, no_model, picker_rows, probe_models,
+        probes_in_flight, probes_lock, shows, unsafe_banner,
     };
 
     fn session() -> OmpSession {
@@ -2065,6 +2140,84 @@ mod tests {
         ] {
             assert!(describe(&error).1.is_none(), "{error}");
         }
+    }
+
+    /// The first stderr line of omp 19.8.1 on a profile without a model.
+    const NO_MODEL_STDERR: &str = "No default model selected. Use /login, set an API key environment variable, or select a local model with /model or --model.";
+
+    fn exited(stderr: &str) -> HostError {
+        HostError::Rpc(RpcError::Exited(ExitInfo {
+            status: Some(1),
+            stderr_tail: vec![stderr.to_owned()],
+        }))
+    }
+
+    #[test]
+    fn a_start_without_a_model_names_what_is_missing_and_not_omps_exit() {
+        let error = exited(NO_MODEL_STDERR);
+        assert!(no_model(&error));
+        let (message, unsafe_mode) = describe(&error);
+        assert!(unsafe_mode.is_none());
+        assert!(message.contains("no model"), "{message}");
+        assert!(
+            !message.contains("exited") && !message.contains("No default model selected"),
+            "omp's own exit text is shown: {message}"
+        );
+        // Every other exit keeps its text and raises nothing.
+        let crash = exited("panic: something else");
+        assert!(!no_model(&crash));
+        let (message, _) = describe(&crash);
+        assert!(message.contains("exited"), "{message}");
+        assert!(!no_model(&HostError::InUse));
+    }
+
+    /// A stand-in for omp that writes `stderr` and exits with status 1.
+    #[cfg(unix)]
+    fn failing_omp(dir: &Path, stderr: &str) -> OmpBinary {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join("omp");
+        std::fs::write(&path, format!("#!/bin/sh\necho '{stderr}' >&2\nexit 1\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        OmpBinary {
+            path,
+            version: Version {
+                major: 19,
+                minor: 7,
+                patch: 1,
+            },
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn asking_omp_on_a_profile_without_a_model_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let listed = probe_models(
+            failing_omp(dir.path(), NO_MODEL_STDERR),
+            ProfileDir::new(dir.path().join("profile")),
+            ProbeSet::default(),
+            Duration::from_secs(20),
+        )
+        .await;
+        assert_eq!(listed, Err(AskError::NoModel));
+        assert!(
+            AskError::NoModel.to_string().contains("no model"),
+            "{}",
+            AskError::NoModel
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let listed = probe_models(
+            failing_omp(dir.path(), "panic: something else"),
+            ProfileDir::new(dir.path().join("profile")),
+            ProbeSet::default(),
+            Duration::from_secs(20),
+        )
+        .await;
+        assert!(
+            matches!(&listed, Err(AskError::Failed(text)) if text.contains("exited")),
+            "{listed:?}"
+        );
     }
 
     #[test]

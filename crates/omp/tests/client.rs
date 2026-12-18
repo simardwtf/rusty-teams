@@ -92,6 +92,58 @@ mod client {
         json!({"type": "queue_update", "steering": [], "followUp": [], "seq": seq})
     }
 
+    /// A child that writes `stderr`, then exits with `code` before any frame.
+    async fn start_failure(stderr: &[&str], code: i64) -> RpcError {
+        let mut steps: Vec<Value> = stderr.iter().map(|l| json!({"stderr": l})).collect();
+        steps.push(json!({"exit": code}));
+        let fake = Fake::new(steps);
+        match RpcClient::spawn(fake.config()).await {
+            Ok(_) => panic!("a child that exits at once was handed out"),
+            Err(err) => err,
+        }
+    }
+
+    /// What omp 19.8.1 writes after its first line when it has no model, the
+    /// profile path replaced.
+    const NO_MODEL_TAIL: [&str; 5] = [
+        "",
+        "Set an API key environment variable:",
+        "  ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY, etc.",
+        "",
+        "Or create /profile/agent/models.yml",
+    ];
+
+    #[tokio::test]
+    async fn a_start_without_a_model_is_told_from_every_other_exit() {
+        let with_tail = |first: &'static str| {
+            let mut lines = vec![first];
+            lines.extend(NO_MODEL_TAIL);
+            lines
+        };
+        for first in [
+            "No default model selected. Use /login, set an API key environment variable, or select a local model with /model or --model.",
+            // With colours forced on.
+            "\u{1b}[31mNo default model selected. Use /login, set an API key environment variable, or select a local model with /model or --model.\u{1b}[39m",
+            "No model available matching enabledModels (anthropic/*) with usable credentials. Configure auth for an allowed provider or adjust enabledModels.",
+        ] {
+            let err = start_failure(&with_tail(first), 1).await;
+            assert!(err.no_model(), "{first}: {err:?}");
+        }
+        // A model that is named and gone, a crash, and the same words under
+        // another status are not that state.
+        let err = start_failure(&with_tail("Model \"nosuch/model\" not found"), 1).await;
+        assert!(!err.no_model(), "{err:?}");
+        let err = start_failure(&["panic: something else"], 1).await;
+        assert!(!err.no_model(), "{err:?}");
+        let err = start_failure(&with_tail("No default model selected."), 2).await;
+        assert!(!err.no_model(), "{err:?}");
+        let refused = RpcError::Command {
+            code: None,
+            message: "No default model selected".to_owned(),
+        };
+        assert!(!refused.no_model());
+    }
+
     /// More frames than the event channel holds: whatever follows waits in
     /// the reader's backlog while nobody consumes.
     const OVER_CAPACITY: u64 = 300;

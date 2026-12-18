@@ -161,6 +161,22 @@ async fn real_ready_state_and_providers() {
         .await
         .unwrap();
     assert!(!providers.is_null(), "get_login_providers returned nothing");
+    // The table used while omp cannot be asked (a profile without a model)
+    // names nothing this omp does not know.
+    let live = omp::providers(&client).await.unwrap();
+    let unknown: Vec<String> = omp::known_providers()
+        .into_iter()
+        .filter(|known| !live.iter().any(|p| p.id == known.id))
+        .map(|known| known.id)
+        .collect();
+    assert!(
+        unknown.is_empty(),
+        "login_providers.tsv lists providers this omp does not have: {unknown:?}"
+    );
+    let missing = live.len() - omp::known_providers().len();
+    if missing > 0 {
+        eprintln!("login_providers.tsv lacks {missing} providers of this omp");
+    }
     client.close(Duration::from_secs(2)).await;
 }
 

@@ -38,6 +38,9 @@ pub enum DialogPurpose {
 
 pub enum NewSessionDialogEvent {
     Close,
+    /// Close, and show the providers page: omp has no model to start a
+    /// session on.
+    Providers,
 }
 
 pub struct NewSessionDialog {
@@ -300,9 +303,11 @@ impl NewSessionDialog {
         let note = match &models {
             Models::Loading | Models::Unknown => Some(tr("omp.dialog.models_loading")),
             Models::Failed(error) => Some(tr_with("omp.dialog.models_failed", &[("error", error)])),
+            Models::NoModel => Some(tr("omp.error.no_model")),
             Models::Ready(rows) if rows.is_empty() => Some(tr("omp.dialog.models_none")),
             Models::Ready(_) => None,
         };
+        let no_model = matches!(models, Models::NoModel);
         let dialog = cx.entity();
         let selected = self.model.clone();
         let value = match (&selected, restore) {
@@ -379,6 +384,17 @@ impl NewSessionDialog {
                     .text_size(px(11.))
                     .text_color(theme::text_muted())
                     .child(note)
+            }))
+            .children(no_model.then(|| {
+                div().pl(px(LABEL_WIDTH + 12.)).child(
+                    Button::new("omp-dialog-providers")
+                        .small()
+                        .outline()
+                        .label(tr("omp.providers.button"))
+                        .on_click(
+                            cx.listener(|_, _, _, cx| cx.emit(NewSessionDialogEvent::Providers)),
+                        ),
+                )
             }))
     }
 }

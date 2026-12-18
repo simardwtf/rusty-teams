@@ -121,6 +121,15 @@ pub enum RpcError {
     Frame(#[from] FrameError),
 }
 
+impl RpcError {
+    /// Whether the child exited because the profile has no usable model
+    /// ([`ExitInfo::no_model`]): nothing that needs an RPC child works until
+    /// a provider is signed in or a model is added.
+    pub fn no_model(&self) -> bool {
+        matches!(self, RpcError::Exited(info) if info.no_model())
+    }
+}
+
 fn exit_status(info: &ExitInfo) -> String {
     match info.status {
         Some(code) => format!("status {code}"),

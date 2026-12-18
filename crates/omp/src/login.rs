@@ -15,10 +15,20 @@
 //! your ... API key"), so [`login_oauth`] reports those as
 //! [`LoginError::UnsupportedKeyPrompt`] and leaves keys to [`login_with_key`].
 //!
-//! Both flows run in their own short-lived omp child with the profile's
+//! omp starts no RPC child while the profile has no model it can use
+//! ([`ExitInfo::no_model`](crate::ExitInfo::no_model)): a new profile on a
+//! computer without a local model server and without a provider key in the
+//! environment. Nothing may be asked of omp then, so [`known_providers`]
+//! lists the providers from a recorded table, keys go through `omp login`
+//! as always (it needs no model), and [`login_browser`] runs the browser
+//! sign-in through `omp login` too. No child is started with a stand-in
+//! credential or model to get past omp's check.
+//!
+//! Every flow runs in its own short-lived omp child with the profile's
 //! environment ([`ProfileDir::child_env`]) and an overall timeout, and kill it
 //! when they end. The detached daemon an RPC child may start is shared with
-//! the app's sessions and is stopped with them ([`crate::stop_daemon`]).
+//! the app's sessions and is stopped with them ([`crate::stop_daemon`]). None
+//! of them sends a prompt to a model.
 
 use std::ffi::OsString;
 use std::io;
@@ -29,8 +39,8 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
-use tokio::process::Command;
-use tokio::sync::watch;
+use tokio::process::{Child, Command};
+use tokio::sync::{mpsc, watch};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::binary::OmpBinary;
@@ -55,6 +65,13 @@ const MIN_SCRUB: usize = 4;
 /// How long stdout must stay quiet after a line ending in `": "` for it to
 /// count as the prompt omp is blocked on (a banner can arrive in two writes).
 const PROMPT_QUIET: Duration = Duration::from_millis(150);
+/// The line `omp login` prints ahead of the page to sign in on.
+const PAGE_HEADING: &str = "Open this URL in your browser:";
+/// What `omp login` puts before its shortcut to that page.
+const SHORTCUT_LABEL: &str = "Local shortcut (this machine only):";
+/// How the prompt starts that `omp login` leaves open while it waits for the
+/// browser: pasting the redirect address is its alternative to the callback.
+const PASTE_PROMPT: &str = "Paste the address from your browser";
 
 /// An API key. No `Debug`, no `Display`, no `Clone`; [`expose`](Self::expose)
 /// is the only way to read it, and the memory is zeroised on drop.
@@ -97,6 +114,11 @@ pub enum LoginError {
     /// is not secret; carries the prompt's title. The dialog was cancelled.
     #[error("the login asks for input: {0}")]
     InputRequired(String),
+    /// omp has no model it can use, so its RPC mode does not start
+    /// ([`ExitInfo::no_model`](crate::ExitInfo::no_model)); [`login_browser`]
+    /// signs in through `omp login` then.
+    #[error("omp has no model yet")]
+    NoModel,
     #[error("could not run omp: {0}")]
     Spawn(io::Error),
 }
@@ -243,19 +265,7 @@ pub async fn login_with_key_opts(
         ));
     }
     profile.ensure().map_err(LoginError::Spawn)?;
-    let mut command = Command::new(&binary.path);
-    command
-        .args(["login", provider])
-        .env_clear()
-        .envs(profile.child_env(opts.parent_env.iter().cloned()))
-        .current_dir(profile.root())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    #[cfg(windows)]
-    command.creation_flags(0x0800_0000);
-    let mut child = command.spawn().map_err(LoginError::Spawn)?;
+    let mut child = login_child(binary, profile, provider, &opts.parent_env)?;
     let mut stdin = child.stdin.take().expect("stdin is piped");
     let stdout = child.stdout.take().expect("stdout is piped");
     let stderr = child.stderr.take().expect("stderr is piped");
@@ -331,17 +341,7 @@ pub async fn login_with_key_opts(
         }
         Ended::Exited(status, shown) => (status, shown),
     };
-    // Readers end at EOF; a grandchild holding the pipes must not hold us.
-    let mut readers = (out_task, err_task);
-    let drained = tokio::time::timeout(DRAIN, async {
-        let _ = (&mut readers.0).await;
-        let _ = (&mut readers.1).await;
-    })
-    .await;
-    if drained.is_err() {
-        readers.0.abort();
-        readers.1.abort();
-    }
+    drain(out_task, err_task).await;
     if status.success() {
         return Ok(());
     }
@@ -354,12 +354,54 @@ pub async fn login_with_key_opts(
         .map(Zeroizing::new);
     let message = match line {
         Some(line) => scrub(&line, secret),
-        None => match status.code() {
-            Some(code) => format!("omp login exited with status {code}"),
-            None => "omp login was terminated by a signal".to_owned(),
-        },
+        None => exit_text(status),
     };
     Err(LoginError::Rejected(message))
+}
+
+/// Starts `omp login <provider>` with the profile's environment and piped
+/// stdio; the child is killed when its handle is dropped.
+fn login_child(
+    binary: &OmpBinary,
+    profile: &ProfileDir,
+    provider: &str,
+    parent_env: &[(OsString, OsString)],
+) -> Result<Child, LoginError> {
+    let mut command = Command::new(&binary.path);
+    command
+        .args(["login", provider])
+        .env_clear()
+        .envs(profile.child_env(parent_env.iter().cloned()))
+        .current_dir(profile.root())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    command.creation_flags(0x0800_0000);
+    command.spawn().map_err(LoginError::Spawn)
+}
+
+/// Lets the readers of an exited child finish. They end at EOF; a grandchild
+/// holding the pipes must not hold us.
+async fn drain(out_task: tokio::task::JoinHandle<()>, err_task: tokio::task::JoinHandle<()>) {
+    let mut readers = (out_task, err_task);
+    let drained = tokio::time::timeout(DRAIN, async {
+        let _ = (&mut readers.0).await;
+        let _ = (&mut readers.1).await;
+    })
+    .await;
+    if drained.is_err() {
+        readers.0.abort();
+        readers.1.abort();
+    }
+}
+
+fn exit_text(status: std::process::ExitStatus) -> String {
+    match status.code() {
+        Some(code) => format!("omp login exited with status {code}"),
+        None => "omp login was terminated by a signal".to_owned(),
+    }
 }
 
 /// Waits until the line in progress on stdout is a prompt that stays put for
@@ -393,6 +435,9 @@ async fn await_prompt(lines: &Mutex<Lines>, activity: &mut watch::Receiver<u64>)
     }
 }
 
+/// Told each completed line of a stream.
+type LineHook = Box<dyn FnMut(&str) + Send>;
+
 /// Completed lines of one output stream, and the line in progress.
 #[derive(Default)]
 struct Lines {
@@ -401,6 +446,8 @@ struct Lines {
     /// Prompts seen so far: lines in progress that ended in `": "`.
     prompts: u32,
     in_prompt: bool,
+    /// Told every completed line, trimmed (blank ones too).
+    on_line: Option<LineHook>,
 }
 
 impl Drop for Lines {
@@ -450,6 +497,9 @@ impl Lines {
                 let line = line.trim();
                 if !line.is_empty() {
                     self.last = line.to_owned();
+                }
+                if let Some(on_line) = &mut self.on_line {
+                    on_line(line);
                 }
                 self.partial.clear();
             }
@@ -571,6 +621,7 @@ pub async fn login_oauth_opts(
     .await
     .map_err(|e| match e {
         RpcError::Spawn(e) => LoginError::Spawn(e),
+        other if other.no_model() => LoginError::NoModel,
         other => LoginError::Rejected(other.to_string()),
     })?;
     let remaining = opts.timeout.saturating_sub(started.elapsed());
@@ -677,6 +728,225 @@ fn looks_like_a_key(title: &str) -> bool {
     .any(|needle| title.contains(needle))
 }
 
+// ---- Browser sign-in, with or without a model ----------------------------
+
+/// A sign-in page a browser login reports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SignInPage<'a> {
+    /// The provider's authorization page (`http` or `https`).
+    pub url: &'a str,
+    /// omp's shortcut on this machine that redirects to `url`, when it
+    /// offers one.
+    pub launch_url: Option<&'a str>,
+    /// omp opened `url` in the system's browser itself: show the page, do
+    /// not open it a second time. `false` leaves opening to the caller.
+    pub opened: bool,
+}
+
+/// Signs in through the browser, whether or not the profile has a model.
+///
+/// With a model this is [`login_oauth`]: `on_page` gets each page with
+/// `opened: false` and opens it. Without one omp's RPC mode does not start
+/// ([`LoginError::NoModel`]), and the login runs as `omp login <provider>`,
+/// the terminal counterpart of the RPC command, in a short-lived child with
+/// the profile's environment. Checked on omp 19.8.1 (anthropic, openai-codex,
+/// openrouter, google-ai-ultra): that command prints the page (and a local
+/// shortcut to it), opens the page in the system's browser itself
+/// (`xdg-open`, `open`, or PowerShell's `Start-Process`; there is no switch
+/// for that), listens on a loopback port for the browser's redirect and
+/// exits with status 0 once signed in; end of input cancels it. Nothing is
+/// ever written to its stdin, which is only held open. `on_page` then gets
+/// the page with `opened: true`.
+///
+/// A question `omp login` asks before it names a page, or any after it
+/// other than its offer to paste the redirect address, ends the login as it
+/// does over RPC: [`LoginError::UnsupportedKeyPrompt`] for a key,
+/// [`LoginError::InputRequired`] otherwise. Gives up after
+/// [`OAUTH_LOGIN_TIMEOUT`], both attempts together.
+pub async fn login_browser(
+    binary: &OmpBinary,
+    profile: &ProfileDir,
+    provider_id: &str,
+    on_page: impl Fn(SignInPage<'_>),
+) -> Result<(), LoginError> {
+    login_browser_opts(
+        binary,
+        profile,
+        provider_id,
+        on_page,
+        &LoginOptions::for_oauth(),
+    )
+    .await
+}
+
+/// [`login_browser`] with explicit timeout and environment.
+pub async fn login_browser_opts(
+    binary: &OmpBinary,
+    profile: &ProfileDir,
+    provider_id: &str,
+    on_page: impl Fn(SignInPage<'_>),
+    opts: &LoginOptions,
+) -> Result<(), LoginError> {
+    let started = Instant::now();
+    let page = |opened| {
+        let on_page = &on_page;
+        move |url: &str, launch_url: Option<&str>| {
+            on_page(SignInPage {
+                url,
+                launch_url,
+                opened,
+            })
+        }
+    };
+    let over_rpc = login_oauth_opts(binary, profile, provider_id, page(false), opts).await;
+    let Err(LoginError::NoModel) = over_rpc else {
+        return over_rpc;
+    };
+    let left = opts.timeout.saturating_sub(started.elapsed());
+    login_in_terminal(binary, profile, provider_id, page(true), opts, left).await
+}
+
+/// The browser sign-in of `omp login <provider>`; see [`login_browser`].
+/// `left` is what remains of `opts.timeout`.
+async fn login_in_terminal(
+    binary: &OmpBinary,
+    profile: &ProfileDir,
+    provider_id: &str,
+    on_url: impl Fn(&str, Option<&str>),
+    opts: &LoginOptions,
+    left: Duration,
+) -> Result<(), LoginError> {
+    let mut child = login_child(binary, profile, provider_id, &opts.parent_env)?;
+    // Held open and never written: end of input cancels omp's login.
+    let _stdin = child.stdin.take();
+    let stdout = child.stdout.take().expect("stdout is piped");
+    let stderr = child.stderr.take().expect("stderr is piped");
+
+    let (found, mut pages) = mpsc::unbounded_channel::<(String, Option<String>)>();
+    let mut scan = PageScan::default();
+    let mut lines = Lines::default();
+    lines.on_line = Some(Box::new(move |line| {
+        if let Some(page) = scan.line(line) {
+            let _ = found.send(page);
+        }
+    }));
+    let (activity_tx, mut activity) = watch::channel(0u64);
+    let out_lines = Arc::new(Mutex::new(lines));
+    let err_lines = Arc::new(Mutex::new(Lines::default()));
+    let out_task = tokio::spawn(pump(stdout, Arc::clone(&out_lines), Some(activity_tx)));
+    let err_task = tokio::spawn(pump(stderr, Arc::clone(&err_lines), None));
+
+    enum Ended {
+        Exited(std::process::ExitStatus),
+        /// omp asks for input this client does not give: the prompt.
+        Asked(String),
+    }
+    let session = async {
+        let mut announced = false;
+        let mut watching = true;
+        loop {
+            tokio::select! {
+                Some((url, launch)) = pages.recv() => {
+                    announced = true;
+                    on_url(&url, launch.as_deref());
+                }
+                prompt = await_prompt(&out_lines, &mut activity), if watching => {
+                    // The page omp printed ahead of the prompt comes first.
+                    while let Ok((url, launch)) = pages.try_recv() {
+                        announced = true;
+                        on_url(&url, launch.as_deref());
+                    }
+                    match prompt {
+                        Some(text) if !(announced && text.starts_with(PASTE_PROMPT)) => {
+                            return Ok(Ended::Asked(text));
+                        }
+                        // omp waits for the browser, or stdout ended: its
+                        // exit is what is left to wait for.
+                        _ => watching = false,
+                    }
+                }
+                status = child.wait() => {
+                    return status.map(Ended::Exited).map_err(LoginError::Spawn);
+                }
+            }
+        }
+    };
+    let stop = async |child: &mut Child| {
+        let _ = child.start_kill();
+        let _ = child.wait().await;
+    };
+    let status = match tokio::time::timeout(left, session).await {
+        Ok(Ok(Ended::Exited(status))) => status,
+        Ok(Ok(Ended::Asked(prompt))) => {
+            stop(&mut child).await;
+            out_task.abort();
+            err_task.abort();
+            return Err(if is_key_prompt(&prompt) || looks_like_a_key(&prompt) {
+                LoginError::UnsupportedKeyPrompt
+            } else {
+                LoginError::InputRequired(prompt.trim_end_matches(':').trim_end().to_owned())
+            });
+        }
+        Ok(Err(error)) => return Err(error),
+        Err(_) => {
+            stop(&mut child).await;
+            out_task.abort();
+            err_task.abort();
+            return Err(timed_out(opts.timeout));
+        }
+    };
+    drain(out_task, err_task).await;
+    // A page printed just before the exit.
+    while let Ok((url, launch)) = pages.try_recv() {
+        on_url(&url, launch.as_deref());
+    }
+    if status.success() {
+        return Ok(());
+    }
+    let line = lock(&err_lines)
+        .last_line()
+        .or_else(|| lock(&out_lines).last_line());
+    Err(LoginError::Rejected(match line {
+        Some(line) => line.chars().take(MAX_MESSAGE).collect(),
+        None => exit_text(status),
+    }))
+}
+
+/// Reads the sign-in page out of what `omp login` prints (checked on omp
+/// 19.8.1): the line [`PAGE_HEADING`], the URL on the next line and, when omp
+/// offers a shortcut, [`SHORTCUT_LABEL`] and its URL on the line after. Only
+/// `http` and `https` URLs count.
+#[derive(Default)]
+enum PageScan {
+    #[default]
+    Idle,
+    /// The heading was the last line.
+    Heading,
+    /// The page; the next line may hold its shortcut.
+    Page(String),
+}
+
+impl PageScan {
+    /// Takes one printed line, trimmed. Returns the page it completes, with
+    /// its shortcut if it has one.
+    fn line(&mut self, line: &str) -> Option<(String, Option<String>)> {
+        match std::mem::take(self) {
+            PageScan::Page(url) => {
+                let launch = line
+                    .strip_prefix(SHORTCUT_LABEL)
+                    .map(str::trim)
+                    .filter(|shortcut| is_web_url(shortcut))
+                    .map(str::to_owned);
+                return Some((url, launch));
+            }
+            PageScan::Heading if is_web_url(line) => *self = PageScan::Page(line.to_owned()),
+            _ if line == PAGE_HEADING => *self = PageScan::Heading,
+            _ => {}
+        }
+        None
+    }
+}
+
 // ---- Providers and logout ------------------------------------------------
 
 /// A provider `omp login` can sign in to.
@@ -688,6 +958,28 @@ pub struct ProviderInfo {
     pub available: bool,
     #[serde(default)]
     pub authenticated: bool,
+}
+
+/// The providers `omp login` knows, for a profile omp cannot be asked about:
+/// [`providers`] needs an RPC child, and omp starts none without a model
+/// ([`ExitInfo::no_model`](crate::ExitInfo::no_model)). The ids and names are
+/// the `get_login_providers` answer of omp 19.8.1, kept in
+/// `login_providers.tsv`. None is marked signed in: only omp can tell, and
+/// the list is replaced by omp's own as soon as the profile has a model.
+pub fn known_providers() -> Vec<ProviderInfo> {
+    include_str!("login_providers.tsv")
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .filter_map(|line| {
+            let (id, name) = line.split_once('\t')?;
+            Some(ProviderInfo {
+                id: id.to_owned(),
+                name: name.to_owned(),
+                available: true,
+                authenticated: false,
+            })
+        })
+        .collect()
 }
 
 /// A stored credential `logout` can remove.
@@ -892,5 +1184,48 @@ mod tests {
             assert_eq!(row.split('\t').nth(1), Some("yes"), "{id}");
         }
         assert!(accepts_key("google") && !accepts_key("anthropic"));
+    }
+
+    /// The pages in `printed`, fed line by line as `Lines` hands them over.
+    fn pages(printed: &str) -> Vec<(String, Option<String>)> {
+        let mut scan = PageScan::default();
+        printed
+            .lines()
+            .filter_map(|line| scan.line(line.trim()))
+            .collect()
+    }
+
+    #[test]
+    fn the_sign_in_page_is_read_from_what_omp_login_prints() {
+        // As omp 19.8.1 prints a browser login, the URL shortened.
+        let printed = "\nOpen this URL in your browser:\n\
+            https://auth.example/authorize?client_id=x&state=y\n\
+            Local shortcut (this machine only): http://localhost:54545/launch\n\
+            Complete login in your browser.\n\n\
+            Waiting for you to finish in the browser\u{2026}\n";
+        assert_eq!(
+            pages(printed),
+            [(
+                "https://auth.example/authorize?client_id=x&state=y".to_owned(),
+                Some("http://localhost:54545/launch".to_owned())
+            )]
+        );
+        // Without a shortcut the page is complete at the next line.
+        assert_eq!(
+            pages("Open this URL in your browser:\nhttps://auth.example/a\n\n"),
+            [("https://auth.example/a".to_owned(), None)]
+        );
+        // Only web URLs count, and only on the line after the heading.
+        assert!(pages("Open this URL in your browser:\nfile:///etc/passwd\n\n").is_empty());
+        assert!(
+            pages("See https://example.invalid/docs\nhttps://example.invalid/x\n\n").is_empty()
+        );
+        assert_eq!(
+            pages(
+                "Open this URL in your browser:\nhttps://auth.example/a\n\
+                 Local shortcut (this machine only): ms-settings:x\n"
+            ),
+            [("https://auth.example/a".to_owned(), None)]
+        );
     }
 }
