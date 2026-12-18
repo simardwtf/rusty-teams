@@ -125,6 +125,7 @@ mod mailcraft {
         assert!(!shown(Availability::Unknown));
         assert!(!shown(Availability::Missing));
         assert!(!shown(too_old()));
+        assert!(!shown(Availability::Unavailable));
         assert!(shown(installed()));
         assert!(shown(Availability::Installed {
             version: "0.18.0".to_owned(),
@@ -134,7 +135,12 @@ mod mailcraft {
 
     #[test]
     fn launcher_always_shows_when_missing_and_never_hides() {
-        for availability in [Availability::Unknown, Availability::Missing, too_old()] {
+        for availability in [
+            Availability::Unknown,
+            Availability::Missing,
+            too_old(),
+            Availability::Unavailable,
+        ] {
             let missing = model(availability, Reach::NotRunning, None);
             assert!(missing.show_launcher(RailMode::Always));
             assert!(!missing.show_launcher(RailMode::Never));
@@ -177,13 +183,19 @@ mod mailcraft {
         );
     }
 
+    /// "Email this file" is offered once detection has answered: a missing or too old MailCraft
+    /// gets the setup card. Only where Teams cannot use MailCraft at all (the Flatpak build) is
+    /// it never offered.
     #[test]
     fn email_level_follows_availability_and_reach() {
         let level = |availability, reach| model(availability, reach, None).email_level();
-        assert_eq!(
-            level(Availability::Unknown, Reach::NotRunning),
-            EmailLevel::None
-        );
+        for availability in [Availability::Unknown, Availability::Unavailable] {
+            assert_eq!(
+                level(availability.clone(), Reach::NotRunning),
+                EmailLevel::None,
+                "{availability:?}"
+            );
+        }
         assert_eq!(
             level(Availability::Missing, Reach::NotRunning),
             EmailLevel::Setup
@@ -255,7 +267,11 @@ mod mailcraft {
         );
         assert_eq!(
             key(too_old(), Reach::NotRunning, None),
-            "mailcraft.tooltip_missing"
+            "mailcraft.tooltip_too_old"
+        );
+        assert_eq!(
+            key(Availability::Unavailable, Reach::NotRunning, None),
+            "mailcraft.unavailable_flatpak_teams"
         );
         assert_eq!(
             key(Availability::Unknown, Reach::NotRunning, None),
@@ -271,6 +287,8 @@ mod mailcraft {
             model(installed(), Reach::Connected(ALL), None),
             model(installed(), Reach::NotRunning, None),
             model(Availability::Missing, Reach::NotRunning, None),
+            model(too_old(), Reach::NotRunning, None),
+            model(Availability::Unavailable, Reach::NotRunning, None),
         ];
         for locale in ["en", "de"] {
             app_base::ui_locale::apply_locale(locale);

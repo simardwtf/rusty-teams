@@ -8,7 +8,7 @@ superseded-by:
 
 ## Context
 
-The owner reads mail in MailCraft, a separate desktop mail client. Teams should open it, show its unread count and hand it a Teams file to email. The options were: bundle or install MailCraft with Teams, build mail into Teams, or treat MailCraft as an external program and talk to it over its loopback control channel (JSON-RPC on `127.0.0.1`, guarded by an HMAC proof from a key file in MailCraft's config folder). Plain `mailto:` alone cannot attach a file.
+The owner reads mail in MailCraft, a separate desktop mail client. Teams should open it, show its unread count and hand it a Teams file to email. The options were: bundle or install MailCraft with Teams, build mail into Teams, or treat MailCraft as an external program and talk to it over its loopback control channel (JSON lines on `127.0.0.1`: one request and one reply per line, in MailCraft's own `id`/`method`/`ok` shape, guarded by an HMAC proof from a key file in MailCraft's config folder). Plain `mailto:` alone cannot attach a file.
 
 ## Decision
 

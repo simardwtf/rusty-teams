@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use hmac::{Hmac, Mac};
 use serde_json::{Map, Value, json};
-use sha2::Sha256;
+use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use tokio::io::{
     AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader, ReadHalf,
@@ -129,6 +129,11 @@ impl ControlKey {
         mac.update(nonce.as_bytes());
         hex(&mac.finalize().into_bytes())
     }
+
+    /// A digest of the key, so a later key can be told apart without keeping this one.
+    fn digest(&self) -> [u8; 32] {
+        Sha256::digest(self.0.as_bytes()).into()
+    }
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -229,9 +234,11 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Conn<S> {
         let nonce = hex(&rand::random::<[u8; 16]>());
         let mut params = Map::new();
         params.insert("params".into(), json!({ "nonce": nonce }));
+        // A genuine MailCraft answers the challenge at once, even while its mailbox opens:
+        // whatever stays silent is not MailCraft.
         let (_, reply) = match self.exchange("auth.challenge", params).await {
             Ok(reply) => reply,
-            Err(ControlError::Protocol(_) | ControlError::LineTooLong) => {
+            Err(ControlError::Protocol(_) | ControlError::LineTooLong | ControlError::Timeout) => {
                 return Err(ControlError::Impostor);
             }
             Err(e) => return Err(e),
@@ -265,6 +272,11 @@ fn refusal(reply: &Value) -> ControlError {
     }
 }
 
+/// What the key file held at one moment, without the key: a start with the control channel
+/// writes a new key, so a key that is still the same was not written by that start.
+/// No `Debug`, `Display` or `Clone`.
+pub struct KeyMark(Option<[u8; 32]>);
+
 #[derive(Clone, Debug)]
 pub struct ControlClient {
     port: u16,
@@ -284,11 +296,24 @@ impl ControlClient {
         self.key_file.exists()
     }
 
-    /// Waits until the key file holds a complete key. Never connects.
-    pub async fn wait_key(&self, deadline: Duration) -> bool {
+    /// The key file as it is now; taken before a start for `wait_key`. Never connects.
+    pub fn key_mark(&self) -> KeyMark {
+        KeyMark(
+            ControlKey::read(&self.key_file)
+                .ok()
+                .map(|key| key.digest()),
+        )
+    }
+
+    /// Waits until the key file holds a complete key other than the one `since` saw. Never
+    /// connects.
+    pub async fn wait_key(&self, since: &KeyMark, deadline: Duration) -> bool {
         timeout(deadline, async {
-            while ControlKey::read(&self.key_file).is_err() {
-                tokio::time::sleep(KEY_POLL).await;
+            loop {
+                match ControlKey::read(&self.key_file) {
+                    Ok(key) if since.0 != Some(key.digest()) => break,
+                    _ => tokio::time::sleep(KEY_POLL).await,
+                }
             }
         })
         .await
@@ -531,6 +556,26 @@ mod tests {
             other => panic!("{other:?}"),
         }
         drop(script.await.unwrap());
+    }
+
+    /// A genuine MailCraft answers the challenge even while its mailbox opens: a listener that
+    /// says nothing is not MailCraft, and never gets the key.
+    #[tokio::test(start_paused = true)]
+    async fn a_silent_challenge_is_an_impostor_and_gets_no_key() {
+        let (client, mut server) = tokio::io::duplex(4096);
+        let mut conn = Conn::new(client);
+        let key = ControlKey("a".repeat(64));
+        let err = conn.authenticate(&key).await.unwrap_err();
+        assert!(matches!(err, ControlError::Impostor), "{err:?}");
+        drop(conn);
+        let mut written = String::new();
+        server.read_to_string(&mut written).await.unwrap();
+        let methods: Vec<Value> = written
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap()["method"].clone())
+            .collect();
+        assert_eq!(methods, [json!("auth.challenge")]);
+        assert!(!written.contains(&key.0));
     }
 
     #[test]

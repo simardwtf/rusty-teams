@@ -36,8 +36,10 @@ pub(crate) fn argv(install: &Install, control_port: Option<u16>) -> Vec<OsString
     args
 }
 
-fn mailto_argv(install: &Install, link: &str) -> Vec<OsString> {
-    let mut args = prefix(&install.launch);
+/// The link after the control port when asked: a fresh start keeps the channel, and a running
+/// MailCraft that takes the link over drops the flag.
+fn mailto_argv(install: &Install, link: &str, control_port: Option<u16>) -> Vec<OsString> {
+    let mut args = argv(install, control_port);
     args.push(link.into());
     args
 }
@@ -47,9 +49,10 @@ pub fn launch(install: &Install, control_port: Option<u16>) -> io::Result<()> {
     spawn(&install.launch, &argv(install, control_port))
 }
 
-/// Hands a `mailto:` link to MailCraft (a running window takes it over).
-pub fn open_mailto(install: &Install, link: &str) -> io::Result<()> {
-    spawn(&install.launch, &mailto_argv(install, link))
+/// Hands a `mailto:` link to MailCraft (a running window takes it over), with the control port
+/// when asked.
+pub fn open_mailto(install: &Install, link: &str, control_port: Option<u16>) -> io::Result<()> {
+    spawn(&install.launch, &mailto_argv(install, link, control_port))
 }
 
 pub(crate) fn spawn(launch: &Launch, args: &[OsString]) -> io::Result<()> {
@@ -158,14 +161,38 @@ mod tests {
     #[test]
     fn mailto_is_the_only_argument() {
         assert_eq!(
-            mailto_argv(&native(), "mailto:?subject=a"),
+            mailto_argv(&native(), "mailto:?subject=a", None),
             vec![OsString::from("mailto:?subject=a")]
         );
         assert_eq!(
-            mailto_argv(&flatpak(), "mailto:?subject=a"),
+            mailto_argv(&flatpak(), "mailto:?subject=a", None),
             vec![
                 OsString::from("run"),
                 "org.example.App".into(),
+                "mailto:?subject=a".into()
+            ]
+        );
+    }
+
+    /// With "Start MailCraft with its control channel" on, a fresh start from the link keeps the
+    /// channel; a running MailCraft that takes the link over drops the flag.
+    #[test]
+    fn mailto_carries_the_control_port_when_asked() {
+        assert_eq!(
+            mailto_argv(&native(), "mailto:?subject=a", Some(7991)),
+            vec![
+                OsString::from("--control"),
+                "7991".into(),
+                "mailto:?subject=a".into()
+            ]
+        );
+        assert_eq!(
+            mailto_argv(&flatpak(), "mailto:?subject=a", Some(1234)),
+            vec![
+                OsString::from("run"),
+                "org.example.App".into(),
+                "--control".into(),
+                "1234".into(),
                 "mailto:?subject=a".into()
             ]
         );

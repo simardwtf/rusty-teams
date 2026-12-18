@@ -150,7 +150,7 @@ Branch `mailcraft` from `main` of the fork, in its own worktree (`git worktree a
 2. The project that lands on `main` second rebases onto it and resolves.
 3. MailCraft publishes `crate::mailcraft::email_file(EmailFile, window, cx)`. Whichever project lands second adds the single "Email this file" item to `row_menu_items` in `crates/app/src/files/row_menu.rs`, with `FileSource::Fetch` for remote rows and `FileSource::Local` for local ones.
 4. The chat-card menu is `views/file_card_menu.rs`, and it hangs off the one optional field `FileActions::menu` (`FileCardMenuActions`, one member per project). Files/Office uses the same file and field for its "Open in <Editor>" item. Whichever project lands first creates them; the second adds its item.
-The same rule covers the omp and phone branches (`rail.rs`, `shell.rs`, `lib.rs`, locales).
+The same rule covers the omp and phone branches (`rail.rs`, `shell.rs`, `lib.rs`, locales). The other complete locales (`fr`, `it`, `ko`, `pl`, `tr`, `uk`, `zh-TW`) carry the `mailcraft:` block too, as English text marked untranslated, because the locale guard test wants every key in every complete locale; they are shared files at rebase under the same rules.
 
 ## 9. Verification strategy
 

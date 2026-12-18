@@ -2803,6 +2803,8 @@ mailcraft:
   tooltip_unread: "MailCraft öffnen · %{count} ungelesen"
   tooltip_no_count: MailCraft öffnen (ungelesene Mails nur, wenn MailCraft aus Teams gestartet wurde)
   tooltip_missing: MailCraft ist nicht installiert
+  tooltip_too_old: Teams benötigt eine neuere MailCraft-Version
+  unavailable_flatpak_teams: MailCraft kann aus der Flatpak-Version von Teams nicht verwendet werden
   setup_title: MailCraft ist ein eigenes Programm
   setup_body: Teams installiert MailCraft nicht. Laden Sie es von der Release-Seite oder über den ArtCraft Launcher und wählen Sie dann „Erneut prüfen“.
   setup_too_old: "MailCraft %{found} ist installiert; Teams benötigt %{need} oder neuer."
@@ -2830,3 +2832,5 @@ mailcraft:
   too_large: Diese Datei ist grösser als 64 MB und zu gross für eine E-Mail. Teilen Sie sie stattdessen in Teams.
   still_opening: MailCraft wird noch geöffnet. Versuchen Sie es gleich noch einmal.
   attach_failed: "Der Entwurf ist in MailCraft geöffnet, aber die Datei konnte nicht angehängt werden: %{detail}"
+  start_failed: "MailCraft wurde nicht gestartet: %{detail}"
+  hand_off_failed: "MailCraft hat keine neue Nachricht geöffnet (%{detail}). %{name} liegt in %{folder}."

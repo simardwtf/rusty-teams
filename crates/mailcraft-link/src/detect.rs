@@ -12,6 +12,14 @@ use crate::launch::child_env;
 pub const FLATPAK_APP_ID: &str = "io.github.billsecond.mailcraft";
 
 const VERSION_TIMEOUT: Duration = Duration::from_secs(5);
+/// Flatpak puts this file at the root of every sandbox.
+const FLATPAK_INFO: &str = "/.flatpak-info";
+
+/// Whether this process runs inside a Flatpak sandbox, where the host's MailCraft can be
+/// neither found nor started.
+pub fn in_flatpak_sandbox() -> bool {
+    Path::new(FLATPAK_INFO).exists()
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Version(pub u32, pub u32, pub u32);

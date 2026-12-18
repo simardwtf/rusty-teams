@@ -1,6 +1,7 @@
 //! Settings → MailCraft: where MailCraft is, how Teams starts and reaches it, and what the rail
 //! shows. The setup card sits on top while MailCraft is missing or too old; otherwise a status
-//! line says which MailCraft was found and whether files can be attached.
+//! line says which MailCraft was found and whether files can be attached, or that the Flatpak
+//! build of Teams cannot use MailCraft.
 
 use std::path::PathBuf;
 
@@ -216,6 +217,9 @@ fn status(model: &MailCraftModel, port: u16) -> (String, String, Option<String>)
         Availability::Installed { version, .. } => format!("MailCraft {version}"),
         _ => tr("mailcraft.settings_title"),
     };
+    if model.availability == Availability::Unavailable {
+        return (title, tr("mailcraft.unavailable_flatpak_teams"), None);
+    }
     if !matches!(model.availability, Availability::Installed { .. }) {
         return (title, String::new(), None);
     }
@@ -241,5 +245,30 @@ fn rail_label(mode: RailMode) -> String {
         RailMode::Auto => tr("mailcraft.rail_auto"),
         RailMode::Always => tr("mailcraft.rail_always"),
         RailMode::Never => tr("mailcraft.rail_never"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Availability, MailCraftModel, status};
+
+    /// The Flatpak build of Teams cannot reach the host's MailCraft: the page says so instead of
+    /// offering a setup it cannot finish.
+    #[test]
+    fn the_flatpak_build_of_teams_says_mailcraft_cannot_be_used() {
+        let _guard = crate::i18n::locale_test_lock();
+        app_base::ui_locale::apply_locale("en");
+        let model = MailCraftModel {
+            availability: Availability::Unavailable,
+            ..MailCraftModel::default()
+        };
+        assert_eq!(
+            status(&model, 7991),
+            (
+                "MailCraft".to_owned(),
+                "MailCraft cannot be used from the Flatpak build of Teams".to_owned(),
+                None
+            )
+        );
     }
 }

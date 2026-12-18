@@ -5,7 +5,8 @@
 //! the main window has the focus and MailCraft's control key file exists: no key file, no
 //! connection. Nothing here starts MailCraft except a user's click, and the demo neither starts
 //! nor reaches one. It also holds the staging folder "Email this file" copies downloads into,
-//! and sweeps copies a crash left behind once at start-up.
+//! and sweeps copies a crash left behind once at start-up. In the Flatpak build of Teams,
+//! whose sandbox neither sees nor starts the host's MailCraft, nothing is looked for.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -14,7 +15,10 @@ use gpui_kit::*;
 use mailcraft_link::{Capabilities, ControlClient, ControlError, Install, Staging, settings_dir};
 use store::Store;
 
+use super::email_file::notice;
 use super::{Availability, MailCraftModel, MailCraftSettings, Reach, demo, setup_card};
+use crate::i18n::tr_with;
+use crate::notice::short_error;
 
 const POLL_INTERVAL: Duration = Duration::from_secs(60);
 /// MailCraft writes its key file well within a second of starting.
@@ -37,17 +41,19 @@ impl MailCraftService {
 
 pub fn install(store: Arc<Store>, demo: bool, cx: &mut App) {
     let staging = if demo { None } else { staging() };
-    install_with(store, demo, staging, cx);
+    let sandboxed = !demo && mailcraft_link::in_flatpak_sandbox();
+    install_with(store, demo, staging, sandboxed, cx);
 }
 
-/// `install` with the staging folder given.
+/// `install` with the staging folder given, and whether Teams runs in a Flatpak sandbox.
 pub(crate) fn install_with(
     store: Arc<Store>,
     demo: bool,
     staging: Option<Staging>,
+    sandboxed: bool,
     cx: &mut App,
 ) -> Entity<MailCraft> {
-    let mailcraft = cx.new(|cx| MailCraft::new(store, demo, staging, cx));
+    let mailcraft = cx.new(|cx| MailCraft::new(store, demo, staging, sandboxed, cx));
     cx.set_global(MailCraftService(mailcraft.clone()));
     mailcraft
 }
@@ -59,7 +65,8 @@ fn staging() -> Option<Staging> {
 
 /// How far a start got.
 pub(crate) enum Started {
-    /// The program did not run: detection runs again and the setup card opens.
+    /// The program did not run: detection runs again, then the setup card opens if MailCraft is
+    /// gone, and a toast with the error if it is still there.
     Failed,
     /// No control channel: started without it (the setting is off), or a MailCraft that runs
     /// without the channel took the start over and no key file appeared.
@@ -69,15 +76,33 @@ pub(crate) enum Started {
 }
 
 /// What to do once a detection has answered.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum AfterDetect {
     Nothing,
     /// A click came while the first detection was still running.
     Start,
-    /// A start failed.
+    /// The setup card while MailCraft is missing or too old. Otherwise this toast, if any: a
+    /// start or a `mailto:` hand-off failed with MailCraft still installed, so installing it is
+    /// not the answer. "Check again" on the setup card has no toast.
+    SetupCardIfUnusable(Option<String>),
+}
+
+/// What a detection's answer leads to.
+#[derive(Debug, PartialEq, Eq)]
+enum Next {
+    Nothing,
+    Start,
     SetupCard,
-    /// "Check again" on the setup card: show it again while MailCraft is still unusable.
-    SetupCardIfUnusable,
+    Toast(String),
+}
+
+fn next_after(after: AfterDetect, installed: bool) -> Next {
+    match (after, installed) {
+        (AfterDetect::Nothing, _) | (AfterDetect::SetupCardIfUnusable(None), true) => Next::Nothing,
+        (AfterDetect::Start, true) => Next::Start,
+        (AfterDetect::Start | AfterDetect::SetupCardIfUnusable(_), false) => Next::SetupCard,
+        (AfterDetect::SetupCardIfUnusable(Some(text)), true) => Next::Toast(text),
+    }
 }
 
 pub struct MailCraft {
@@ -85,6 +110,8 @@ pub struct MailCraft {
     demo: bool,
     settings: MailCraftSettings,
     model: MailCraftModel,
+    /// Teams runs in a Flatpak sandbox: MailCraft is unavailable and never looked for.
+    sandboxed: bool,
     install: Option<Install>,
     /// Where "Email this file" stages downloads; `None` in the demo and without a data folder.
     staging: Option<Staging>,
@@ -103,6 +130,7 @@ impl MailCraft {
         store: Arc<Store>,
         demo: bool,
         staging: Option<Staging>,
+        sandboxed: bool,
         cx: &mut Context<Self>,
     ) -> Self {
         let settings = MailCraftSettings::load(&store);
@@ -115,6 +143,7 @@ impl MailCraft {
             } else {
                 MailCraftModel::default()
             },
+            sandboxed,
             install: None,
             staging: staging.clone(),
             started_without_control: false,
@@ -125,6 +154,8 @@ impl MailCraft {
         };
         if !demo {
             mailcraft.detect(AfterDetect::Nothing, cx);
+        }
+        if !demo && !sandboxed {
             mailcraft._poller = Some(cx.spawn(async move |this, cx| {
                 loop {
                     cx.background_executor().timer(POLL_INTERVAL).await;
@@ -188,7 +219,7 @@ impl MailCraft {
     /// "Check again" on the setup card, which closed: it opens again while MailCraft is still
     /// missing or too old.
     pub fn check_again_from_card(&mut self, cx: &mut Context<Self>) {
-        self.detect(AfterDetect::SetupCardIfUnusable, cx);
+        self.detect(AfterDetect::SetupCardIfUnusable(None), cx);
     }
 
     pub fn set_settings(&mut self, settings: MailCraftSettings, cx: &mut Context<Self>) {
@@ -256,6 +287,8 @@ impl MailCraft {
                 open_setup_card(cx);
                 return;
             }
+            // The launcher's tooltip says why.
+            Availability::Unavailable => return,
             Availability::Installed { .. } => {}
         }
         self.launch(cx).detach();
@@ -263,7 +296,8 @@ impl MailCraft {
 
     /// Starts MailCraft with its control channel (unless the setting is off) and, with the
     /// channel, waits for its key file and then for its mailbox; then reads the reach again. The
-    /// launcher's click and "Email this file" start it this way.
+    /// launcher's click and "Email this file" start it this way. A key file that outlived an
+    /// earlier MailCraft does not count: the start must write a new key.
     pub(crate) fn launch(&mut self, cx: &mut Context<Self>) -> Task<Started> {
         let Some(install) = self.install().cloned() else {
             return Task::ready(Started::Failed);
@@ -274,19 +308,28 @@ impl MailCraft {
             .then_some(self.settings.port);
         let client = control.and(self.client());
         self.started_without_control = false;
-        let started = cx.background_spawn(async move { mailcraft_link::launch(&install, control) });
+        let marked = client.clone();
+        let started = cx.background_spawn(async move {
+            let mark = marked.as_ref().map(ControlClient::key_mark);
+            mailcraft_link::launch(&install, control).map(|()| mark)
+        });
         cx.spawn(async move |this, cx| {
-            if let Err(error) = started.await {
-                log::warn!("MailCraft did not start: {error}");
-                this.update(cx, |this, cx| this.detect(AfterDetect::SetupCard, cx))
-                    .ok();
-                return Started::Failed;
-            }
-            let Some(client) = client else {
+            let mark = match started.await {
+                Ok(mark) => mark,
+                Err(error) => {
+                    log::warn!("MailCraft did not start: {error}");
+                    let detail = short_error(&error);
+                    let text = tr_with("mailcraft.start_failed", &[("detail", detail.as_str())]);
+                    let after = AfterDetect::SetupCardIfUnusable(Some(text));
+                    this.update(cx, |this, cx| this.detect(after, cx)).ok();
+                    return Started::Failed;
+                }
+            };
+            let (Some(client), Some(mark)) = (client, mark) else {
                 return Started::WithoutControl;
             };
             let opened = crate::runtime::spawn(async move {
-                if !client.wait_key(KEY_WAIT).await {
+                if !client.wait_key(&mark, KEY_WAIT).await {
                     return None;
                 }
                 // The control channel answers "still opening" until the mailbox is read.
@@ -310,14 +353,25 @@ impl MailCraft {
         })
     }
 
-    /// The `mailto:` hand-off did not start MailCraft: as after a failed start, detection runs
-    /// again and the setup card opens.
+    /// The `mailto:` hand-off did not start MailCraft, and its toast is up: detection runs again
+    /// and the setup card opens if MailCraft is gone.
     pub(crate) fn hand_off_failed(&mut self, cx: &mut Context<Self>) {
-        self.detect(AfterDetect::SetupCard, cx);
+        self.detect(AfterDetect::SetupCardIfUnusable(None), cx);
     }
 
     fn detect(&mut self, after: AfterDetect, cx: &mut Context<Self>) {
         if self.demo {
+            return;
+        }
+        if self.sandboxed {
+            self.install = None;
+            self.apply_model(
+                MailCraftModel {
+                    availability: Availability::Unavailable,
+                    ..MailCraftModel::default()
+                },
+                cx,
+            );
             return;
         }
         self.detection += 1;
@@ -367,11 +421,14 @@ impl MailCraft {
             },
             cx,
         );
-        match std::mem::replace(&mut self.after_detect, AfterDetect::Nothing) {
-            AfterDetect::Start if installed => self.start(cx),
-            AfterDetect::Start | AfterDetect::SetupCard => open_setup_card(cx),
-            AfterDetect::SetupCardIfUnusable if !installed => open_setup_card(cx),
-            AfterDetect::SetupCardIfUnusable | AfterDetect::Nothing => {}
+        match next_after(
+            std::mem::replace(&mut self.after_detect, AfterDetect::Nothing),
+            installed,
+        ) {
+            Next::Nothing => {}
+            Next::Start => self.start(cx),
+            Next::SetupCard => open_setup_card(cx),
+            Next::Toast(text) => notice(text, None, cx),
         }
         if installed {
             self.probe(cx);
@@ -502,8 +559,8 @@ pub(super) mod tests {
     use mailcraft_link::{ControlClient, key_path, settings_dir};
     use store::Store;
 
-    use super::{MailCraft, reach_now};
-    use crate::mailcraft::{Availability, MailCraftSettings, Reach};
+    use super::{AfterDetect, MailCraft, Next, next_after, reach_now};
+    use crate::mailcraft::{Availability, EmailLevel, MailCraftSettings, RailMode, Reach};
 
     /// The poller's promise: no key file, no connection, whatever the evidence says.
     #[tokio::test]
@@ -531,6 +588,75 @@ pub(super) mod tests {
             Err(io::ErrorKind::WouldBlock),
             "something connected"
         );
+    }
+
+    /// A failed start or `mailto:` hand-off detects again: the setup card only when MailCraft
+    /// is gone; with MailCraft still installed, the error's toast instead.
+    #[test]
+    fn after_a_detection_the_card_shows_only_while_mailcraft_is_unusable() {
+        let toast = || AfterDetect::SetupCardIfUnusable(Some("MailCraft did not start".into()));
+        let cases = [
+            (AfterDetect::Nothing, true, Next::Nothing),
+            (AfterDetect::Nothing, false, Next::Nothing),
+            (AfterDetect::Start, true, Next::Start),
+            (AfterDetect::Start, false, Next::SetupCard),
+            (AfterDetect::SetupCardIfUnusable(None), true, Next::Nothing),
+            (
+                AfterDetect::SetupCardIfUnusable(None),
+                false,
+                Next::SetupCard,
+            ),
+            (toast(), true, Next::Toast("MailCraft did not start".into())),
+            (toast(), false, Next::SetupCard),
+        ];
+        for (after, installed, next) in cases {
+            let label = format!("{after:?}, installed: {installed}");
+            assert_eq!(next_after(after, installed), next, "{label}");
+        }
+    }
+
+    /// The Flatpak build of Teams: its sandbox neither sees nor starts the host's MailCraft. It is
+    /// unavailable, not missing; nothing is looked for or started, the launcher stays out of the
+    /// rail in Auto, and "Email this file" is not offered.
+    #[cfg(unix)]
+    #[gpui_kit::test]
+    fn in_a_flatpak_sandbox_mailcraft_is_unavailable_and_never_looked_for(cx: &mut TestAppContext) {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let ran = dir.path().join("ran");
+        let script = dir.path().join("mailcraft");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\ntouch '{}'\necho 'mailcraft 0.18.0'\n",
+                ran.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        MailCraftSettings {
+            path: Some(script),
+            ..MailCraftSettings::default()
+        }
+        .save(&store);
+        let mailcraft = cx.new(|cx| MailCraft::new(store, false, None, true, cx));
+        cx.run_until_parked();
+        mailcraft.update(cx, |mailcraft, cx| {
+            mailcraft.check_again(cx);
+            mailcraft.start(cx);
+        });
+        std::thread::sleep(Duration::from_millis(300));
+        cx.run_until_parked();
+        mailcraft.read_with(cx, |mailcraft, _| {
+            let model = mailcraft.model();
+            assert_eq!(model.availability, Availability::Unavailable);
+            assert!(mailcraft.install().is_none());
+            assert!(!mailcraft.needs_setup());
+            assert!(!model.show_launcher(RailMode::Auto));
+            assert_eq!(model.email_level(), EmailLevel::None);
+        });
+        assert!(!ran.exists(), "MailCraft was looked for or started");
     }
 
     /// `HOME` and every XDG folder under the system's temporary folder, no Wayland, no session
@@ -705,7 +831,7 @@ pub(super) mod tests {
             ..MailCraftSettings::default()
         }
         .save(&store);
-        let mailcraft = cx.new(|cx| MailCraft::new(store, false, None, cx));
+        let mailcraft = cx.new(|cx| MailCraft::new(store, false, None, false, cx));
         assert!(
             wait_until(cx, &mailcraft, Duration::from_secs(15), |mailcraft| {
                 matches!(

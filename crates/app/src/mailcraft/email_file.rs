@@ -41,8 +41,9 @@ pub enum FileSource {
     Fetch(FileFetch),
 }
 
-/// Whether "Email this file" is offered: once detection has answered. A missing MailCraft
-/// offers it too; the click opens the setup card.
+/// Whether "Email this file" is offered: once detection has answered, unless this build of
+/// Teams cannot use MailCraft at all (the Flatpak build). A missing or too old MailCraft offers
+/// it too; the click opens the setup card.
 pub fn email_offered(cx: &App) -> bool {
     MailCraftService::get(cx)
         .is_some_and(|mailcraft| mailcraft.read(cx).model().email_level() != EmailLevel::None)
@@ -71,7 +72,10 @@ pub fn email_file(req: EmailFile, window: &mut Window, cx: &mut App) {
         Reach::Connected(capabilities) => Some(capabilities),
         _ => None,
     };
-    let launch_with_control = service.settings().launch_with_control;
+    let control_port = service
+        .settings()
+        .launch_with_control
+        .then_some(service.settings().port);
     let (install, staging) = (service.install().cloned(), service.staging().cloned());
     match step {
         EmailStep::Setup => setup_card::open(window, cx),
@@ -88,14 +92,17 @@ pub fn email_file(req: EmailFile, window: &mut Window, cx: &mut App) {
                         client,
                         staging,
                         known,
-                        launch_with_control,
+                        control_port,
                         mailcraft: mailcraft.downgrade(),
                     };
                     attach(req, launch_first, path, cx);
                 }
                 // Also without a settings folder to find the key file in, or a data folder to
                 // stage in.
-                _ => mailto(req, install, downloads::downloads_directory(), cx),
+                _ => {
+                    let folder = downloads::downloads_directory();
+                    mailto(req, install, folder, control_port, cx)
+                }
             }
         }
     }
@@ -108,8 +115,9 @@ struct AttachPath {
     staging: Staging,
     /// What MailCraft can do, when the service has asked already.
     known: Option<Capabilities>,
-    /// "Start MailCraft with its control channel".
-    launch_with_control: bool,
+    /// The port when "Start MailCraft with its control channel" is on: every start, the
+    /// `mailto:` hand-off's too, asks for the channel.
+    control_port: Option<u16>,
     mailcraft: WeakEntity<MailCraft>,
 }
 
@@ -125,7 +133,7 @@ fn attach(req: EmailFile, launch_first: bool, path: AttachPath, cx: &mut App) {
             Ready::Open(capabilities) if capabilities.compose && capabilities.attach_path => {}
             Ready::Open(_) | Ready::NoChannel => {
                 let folder = downloads::downloads_directory();
-                cx.update(|cx| mailto(req, path.install, folder, cx));
+                cx.update(|cx| mailto(req, path.install, folder, path.control_port, cx));
                 return;
             }
             Ready::StartFailed => return,
@@ -145,11 +153,13 @@ fn attach(req: EmailFile, launch_first: bool, path: AttachPath, cx: &mut App) {
 }
 
 /// How the attach path goes on once MailCraft was asked.
+#[derive(Debug, PartialEq)]
 enum Ready {
     Open(Capabilities),
     /// No usable control channel: the `mailto:` path.
     NoChannel,
-    /// The start failed; the service detects MailCraft again and shows the setup card.
+    /// The start failed; the service detects MailCraft again and shows the setup card, or the
+    /// error while MailCraft is still installed.
     StartFailed,
     /// Stop here, with this toast.
     Stop(String),
@@ -164,7 +174,7 @@ async fn ready(path: &AttachPath, launch_first: bool, cx: &mut AsyncApp) -> Read
         match on_runtime(async move { open_now(&client).await }).await {
             Ok(()) => {}
             // MailCraft ended without removing its key file: start it again.
-            Err(ControlError::NotRunning) if path.launch_with_control => launch = true,
+            Err(ControlError::NotRunning) if path.control_port.is_some() => launch = true,
             Err(error) => return stopped(error),
         }
     }
@@ -175,11 +185,8 @@ async fn ready(path: &AttachPath, launch_first: bool, cx: &mut AsyncApp) -> Read
         else {
             return Ready::StartFailed;
         };
-        match started.await {
-            Started::Failed => return Ready::StartFailed,
-            Started::WithoutControl => return Ready::NoChannel,
-            Started::WithControl(Err(error)) => return stopped(error),
-            Started::WithControl(Ok(())) => {}
+        if let Some(ready) = after_start(started.await) {
+            return ready;
         }
     }
     match path.known.filter(|_| !launch) {
@@ -202,6 +209,17 @@ async fn open_now(client: &ControlClient) -> Result<(), ControlError> {
             client.wait_open(OPEN_WAIT).await
         }
         Err(error) => Err(error),
+    }
+}
+
+/// Where a start leaves the attach path; `None` goes on to ask MailCraft what it can do.
+fn after_start(started: Started) -> Option<Ready> {
+    match started {
+        Started::Failed => Some(Ready::StartFailed),
+        // Started without the channel, or taken over by a MailCraft that runs without it.
+        Started::WithoutControl => Some(Ready::NoChannel),
+        Started::WithControl(Err(error)) => Some(stopped(error)),
+        Started::WithControl(Ok(())) => None,
     }
 }
 
@@ -396,8 +414,17 @@ fn make_private(_path: &Path) -> io::Result<()> {
 
 /// Without the control channel: the file is saved to `folder` (a local file stays where it is),
 /// the detected MailCraft opens a new message from a `mailto:` link, which never carries the
-/// file, and the toast says the file is not attached and where it is.
-fn mailto(req: EmailFile, install: Install, folder: PathBuf, cx: &mut App) {
+/// file, and the toast says the file is not attached and where it is. MailCraft gets
+/// `control_port` with the link, so a fresh start keeps its control channel. When MailCraft does
+/// not take the link, the toast says so and where the file is, and detection runs again (the
+/// setup card opens if MailCraft is gone).
+fn mailto(
+    req: EmailFile,
+    install: Install,
+    folder: PathBuf,
+    control_port: Option<u16>,
+    cx: &mut App,
+) {
     let link = mailto_link(&req.name);
     let EmailFile { name, source, .. } = req;
     cx.spawn(async move |cx| {
@@ -423,12 +450,23 @@ fn mailto(req: EmailFile, install: Install, folder: PathBuf, cx: &mut App) {
         };
         let handed = cx
             .background_executor()
-            .spawn(async move { mailcraft_link::open_mailto(&install, &link) })
+            .spawn(async move { mailcraft_link::open_mailto(&install, &link, control_port) })
             .await;
         cx.update(|cx| match handed {
             Ok(()) => notice(fallback_message(&path), Some(show_in_folder(path)), cx),
             Err(error) => {
                 log::warn!("MailCraft did not take the new message: {error}");
+                let detail = short_error(&error);
+                let file = path
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let folder = folder_name(&path);
+                let text = tr_with(
+                    "mailcraft.hand_off_failed",
+                    &[("detail", &detail), ("name", &file), ("folder", &folder)],
+                );
+                notice(text, Some(show_in_folder(path)), cx);
                 if let Some(mailcraft) = MailCraftService::get(cx) {
                     mailcraft.update(cx, |mailcraft, cx| mailcraft.hand_off_failed(cx));
                 }
@@ -505,17 +543,20 @@ fn publish(
 
 /// The toast after the `mailto:` hand-off: no attachment, and the folder the file is in.
 fn fallback_message(path: &Path) -> String {
-    let folder = path
-        .parent()
+    tr_with(
+        "mailcraft.fallback_no_attach",
+        &[("folder", folder_name(path).as_str())],
+    )
+}
+
+/// The name of the folder `path` is in, as a toast shows it.
+fn folder_name(path: &Path) -> String {
+    path.parent()
         .map(|folder| match folder.file_name() {
             Some(name) => name.to_string_lossy().into_owned(),
             None => folder.display().to_string(),
         })
-        .unwrap_or_default();
-    tr_with(
-        "mailcraft.fallback_no_attach",
-        &[("folder", folder.as_str())],
-    )
+        .unwrap_or_default()
 }
 
 /// [Show in folder]: the file manager at the file.
@@ -526,7 +567,7 @@ fn show_in_folder(path: PathBuf) -> NoticeAction {
 }
 
 /// A toast on the main window.
-fn notice(text: String, action: Option<NoticeAction>, cx: &mut App) {
+pub(super) fn notice(text: String, action: Option<NoticeAction>, cx: &mut App) {
     let Some(app) = cx.try_global::<AppHandle>().map(|handle| handle.0.clone()) else {
         return;
     };
@@ -549,10 +590,11 @@ mod tests {
     use store::Store;
 
     use super::{
-        Attached, ComposeRunner, EmailFile, FileSource, Prepared, attach_prepared, email_file,
-        fallback_message, mailto,
+        Attached, ComposeRunner, EmailFile, FileSource, Prepared, Ready, after_start,
+        attach_prepared, email_file, fallback_message, mailto, stopped,
     };
     use crate::app_state::{AppHandle, AppState, Mode};
+    use crate::mailcraft::service::Started;
 
     /// MailCraft refuses a larger attachment: 64 MiB.
     const LIMIT: u64 = 64 * 1024 * 1024;
@@ -670,6 +712,64 @@ mod tests {
             "MailCraft can't take files from Teams right now, so the message was opened without \
              the attachment. The file is in Downloads."
         );
+    }
+
+    /// Where a control-channel error leaves the attach path: no usable channel falls back to
+    /// `mailto:`, a MailCraft that is still opening says so, anything else stops with its reason.
+    #[test]
+    fn control_errors_route_to_mailto_still_opening_or_stop() {
+        let _guard = crate::i18n::locale_test_lock();
+        app_base::ui_locale::apply_locale("en");
+        let still_opening =
+            || Ready::Stop("MailCraft is still opening. Try again in a moment.".into());
+        let stop = |error: ControlError| Ready::Stop(crate::notice::short_error(&error));
+        let errors: [(fn() -> ControlError, Ready); 10] = [
+            (|| ControlError::NotRunning, Ready::NoChannel),
+            (|| ControlError::Impostor, Ready::NoChannel),
+            (|| ControlError::Unauthorized, Ready::NoChannel),
+            (|| ControlError::StillOpening, still_opening()),
+            (|| ControlError::Timeout, still_opening()),
+            (
+                || ControlError::Refused("13 messages are open for writing".into()),
+                Ready::Stop("13 messages are open for writing".into()),
+            ),
+            (
+                || ControlError::LineTooLong,
+                stop(ControlError::LineTooLong),
+            ),
+            (
+                || ControlError::Protocol("a reply was not JSON".into()),
+                stop(ControlError::Protocol("a reply was not JSON".into())),
+            ),
+            (
+                || ControlError::Io(std::io::ErrorKind::BrokenPipe.into()),
+                stop(ControlError::Io(std::io::ErrorKind::BrokenPipe.into())),
+            ),
+            (
+                || ControlError::AttachFailed {
+                    compose_id: 3,
+                    message: "unreadable".into(),
+                },
+                Ready::Stop("unreadable".into()),
+            ),
+        ];
+        for (error, ready) in errors {
+            let label = format!("{:?}", error());
+            assert_eq!(stopped(error()), ready, "stopped({label})");
+            assert_eq!(
+                after_start(Started::WithControl(Err(error()))),
+                Some(ready),
+                "after_start({label})"
+            );
+        }
+    }
+
+    /// How a start leaves the attach path.
+    #[test]
+    fn a_start_routes_to_the_start_failure_mailto_or_on() {
+        assert_eq!(after_start(Started::Failed), Some(Ready::StartFailed));
+        assert_eq!(after_start(Started::WithoutControl), Some(Ready::NoChannel));
+        assert_eq!(after_start(Started::WithControl(Ok(()))), None);
     }
 
     #[tokio::test]
@@ -985,7 +1085,7 @@ mod tests {
             size: Some(PDF.len() as u64),
             source: FileSource::Fetch(Rc::new(|target, _| downloaded(&target, PDF))),
         };
-        cx.update(|cx| mailto(request, install.clone(), downloads.clone(), cx));
+        cx.update(|cx| mailto(request, install.clone(), downloads.clone(), None, cx));
         assert_eq!(
             handed_over(&arguments, &app, cx),
             ["mailto:?subject=Plan%20%26%20notes.pdf"]
@@ -1014,7 +1114,7 @@ mod tests {
             size: None,
             source: FileSource::Local(local.clone()),
         };
-        cx.update(|cx| mailto(request, install, downloads.clone(), cx));
+        cx.update(|cx| mailto(request, install, downloads.clone(), None, cx));
         assert_eq!(
             handed_over(&arguments, &app, cx),
             ["mailto:?subject=Report.pdf"]
@@ -1025,6 +1125,43 @@ mod tests {
             toast(&app, cx).map(|(text, _)| text),
             Some(fallback_message(&local))
         );
+    }
+
+    /// MailCraft did not take the link after the file was saved: the toast says so, names the
+    /// saved file and its folder, and offers [Show in folder].
+    #[cfg(unix)]
+    #[gpui_kit::test]
+    fn a_failed_hand_off_names_the_saved_file(cx: &mut TestAppContext) {
+        let app = app_with_notices(cx);
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let downloads = dir.path().join("Downloads");
+        std::fs::create_dir(&downloads).unwrap();
+        let install = Install {
+            launch: Launch::Native(dir.path().join("gone").join("mailcraft")),
+            cli: None,
+            version: Version(0, 18, 0),
+        };
+        let request = EmailFile {
+            name: "Plan.pdf".to_owned(),
+            size: Some(PDF.len() as u64),
+            source: FileSource::Fetch(Rc::new(|target, _| downloaded(&target, PDF))),
+        };
+        cx.update(|cx| mailto(request, install, downloads.clone(), None, cx));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while toast(&app, cx).is_none_or(|(text, _)| text.starts_with("Preparing")) {
+            cx.run_until_parked();
+            assert!(Instant::now() < deadline, "no toast after the hand-off");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(std::fs::read(downloads.join("Plan.pdf")).unwrap(), PDF);
+        let (text, label) = toast(&app, cx).unwrap();
+        assert!(
+            text.starts_with("MailCraft did not open a new message ("),
+            "{text}"
+        );
+        assert!(text.ends_with("). Plan.pdf is in Downloads."), "{text}");
+        assert_eq!(label.as_deref(), Some("Show in folder"));
     }
 
     /// Names that appear in Downloads while the file is being fetched: a file, and a link
@@ -1051,7 +1188,7 @@ mod tests {
                 }
             })),
         };
-        cx.update(|cx| mailto(request, install, downloads.clone(), cx));
+        cx.update(|cx| mailto(request, install, downloads.clone(), None, cx));
         assert_eq!(
             handed_over(&arguments, &app, cx),
             ["mailto:?subject=Plan.pdf"]
@@ -1100,7 +1237,7 @@ mod tests {
                 move |_, _| Task::ready(Ok(foreign.clone()))
             })),
         };
-        cx.update(|cx| mailto(request, install, downloads.clone(), cx));
+        cx.update(|cx| mailto(request, install, downloads.clone(), None, cx));
         let deadline = Instant::now() + Duration::from_secs(10);
         while toast(&app, cx).is_none_or(|(text, _)| text.starts_with("Preparing")) {
             cx.run_until_parked();

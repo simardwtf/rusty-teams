@@ -26,7 +26,8 @@ impl FileCardMenuActions {
         actions.email.is_some().then_some(actions)
     }
 
-    /// "Email this file" appears once MailCraft's detection has answered.
+    /// "Email this file" appears once MailCraft's detection has answered, except in the Flatpak
+    /// build of Teams, which cannot use MailCraft.
     fn email_now(&self, cx: &App) -> Option<FileActivate> {
         self.email
             .clone()
@@ -95,8 +96,8 @@ mod mailcraft_email_item {
 
     use super::FileCardMenuActions;
     use crate::data::Directory;
-    use crate::mailcraft::MailCraftModel;
     use crate::mailcraft::service::MailCraftService;
+    use crate::mailcraft::{Availability, MailCraftModel};
     use crate::views::attachments::{FileActions, attachments_view};
 
     /// A message with one file card. It counts the right-clicks that reach it.
@@ -279,5 +280,44 @@ mod mailcraft_email_item {
             menu_labels(window),
             Some(vec!["Email this file".to_owned()])
         );
+    }
+
+    /// A missing MailCraft keeps the item (its click opens the setup card); the Flatpak build of
+    /// Teams, which cannot use MailCraft at all, never offers it.
+    #[gpui_kit::test]
+    fn only_the_flatpak_build_of_teams_leaves_out_email_this_file(cx: &mut TestAppContext) {
+        mailcraft(cx);
+        let service = cx.update(|cx| MailCraftService::get(cx).unwrap());
+        for (availability, offered) in [
+            (Availability::Unavailable, false),
+            (Availability::Missing, true),
+        ] {
+            service.update(cx, |mailcraft, cx| {
+                mailcraft.apply_model(
+                    MailCraftModel {
+                        availability: availability.clone(),
+                        ..MailCraftModel::default()
+                    },
+                    cx,
+                )
+            });
+            let right_clicks = Rc::new(Cell::new(0));
+            let (_, window) = cx.add_window_view({
+                let right_clicks = right_clicks.clone();
+                move |_, _| Message {
+                    card: card(FileKind::Pdf, "https://files.example/plan.pdf"),
+                    actions: actions(Rc::default()),
+                    right_clicks,
+                }
+            });
+            right_click(window);
+            let menu = offered.then(|| vec!["Email this file".to_owned()]);
+            assert_eq!(menu_labels(window), menu, "{availability:?}");
+            assert_eq!(
+                right_clicks.get(),
+                usize::from(!offered),
+                "{availability:?}"
+            );
+        }
     }
 }

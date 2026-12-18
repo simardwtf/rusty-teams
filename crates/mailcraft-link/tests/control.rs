@@ -218,14 +218,38 @@ async fn wait_key_waits_for_64_hex_digits() {
     let fake = Fake::start().await;
     std::fs::write(fake.key_file(), "").unwrap();
     let c = client(&fake);
-    assert!(!c.wait_key(Duration::from_millis(300)).await);
+    let before = c.key_mark();
+    assert!(!c.wait_key(&before, Duration::from_millis(300)).await);
     let path = fake.key_file();
     let key = fake.key();
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(400)).await;
         std::fs::write(path, key).unwrap();
     });
-    assert!(c.wait_key(Duration::from_secs(5)).await);
+    assert!(c.wait_key(&before, Duration::from_secs(5)).await);
+    assert_eq!(fake.connections(), 0, "wait_key never connects");
+}
+
+/// A key file left from before the start (MailCraft quit without removing it, or one that runs
+/// without the channel took the start over) is not a new key: only a rewritten one counts.
+#[tokio::test]
+async fn wait_key_wants_a_key_written_after_the_mark() {
+    let fake = Fake::start().await;
+    let c = client(&fake);
+    let before = c.key_mark();
+    assert!(c.key_present());
+    assert!(!c.wait_key(&before, Duration::from_millis(600)).await);
+    // Written again with the same key: still the old key.
+    std::fs::write(fake.key_file(), fake.key()).unwrap();
+    assert!(!c.wait_key(&before, Duration::from_millis(300)).await);
+    let path = fake.key_file();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        std::fs::write(path, key_text(42)).unwrap();
+    });
+    assert!(c.wait_key(&before, Duration::from_secs(5)).await);
+    // A mark taken now knows the new key.
+    assert!(!c.wait_key(&c.key_mark(), Duration::from_millis(300)).await);
     assert_eq!(fake.connections(), 0, "wait_key never connects");
 }
 

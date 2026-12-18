@@ -17,7 +17,7 @@ const RAIL_KEY: &str = "mailcraft.rail";
 /// When the rail shows the MailCraft launcher.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RailMode {
-    /// While MailCraft is installed.
+    /// While MailCraft is installed (never in the Flatpak build of Teams).
     #[default]
     Auto,
     Always,
@@ -127,6 +127,9 @@ pub enum Availability {
         /// A Flatpak MailCraft cannot read Teams' staging folder.
         flatpak: bool,
     },
+    /// Teams runs in a Flatpak sandbox, which neither sees nor starts the host's MailCraft: this
+    /// build of Teams cannot use MailCraft at all.
+    Unavailable,
 }
 
 impl Availability {
@@ -181,7 +184,8 @@ pub enum EmailLevel {
     Attach,
     /// A new message without the file, which is saved to Downloads.
     Mailto,
-    /// Not offered: detection has not answered yet.
+    /// Not offered: detection has not answered yet, or this build of Teams cannot use MailCraft
+    /// (the Flatpak build).
     None,
 }
 
@@ -201,7 +205,7 @@ pub enum EmailStep {
 
 /// The step for a file of `size` bytes (`None`: not known before the download). `key_present`:
 /// MailCraft's control key file exists for the port. Detection that has not answered yet offers
-/// no action at all (`EmailLevel::None`), so it never gets here.
+/// no action at all (`EmailLevel::None`), nor does an unavailable MailCraft, so neither gets here.
 pub fn email_step(
     model: &MailCraftModel,
     settings: &MailCraftSettings,
@@ -264,9 +268,9 @@ impl MailCraftModel {
 
     pub fn tooltip_key(&self) -> &'static str {
         match (&self.availability, self.reach, self.unread) {
-            (Availability::Missing | Availability::TooOld { .. }, _, _) => {
-                "mailcraft.tooltip_missing"
-            }
+            (Availability::Missing, _, _) => "mailcraft.tooltip_missing",
+            (Availability::TooOld { .. }, _, _) => "mailcraft.tooltip_too_old",
+            (Availability::Unavailable, _, _) => "mailcraft.unavailable_flatpak_teams",
             (Availability::Installed { .. }, Reach::Connected(_), Some(_)) => {
                 "mailcraft.tooltip_unread"
             }
@@ -278,7 +282,7 @@ impl MailCraftModel {
 
     pub fn email_level(&self) -> EmailLevel {
         match &self.availability {
-            Availability::Unknown => EmailLevel::None,
+            Availability::Unknown | Availability::Unavailable => EmailLevel::None,
             Availability::Missing | Availability::TooOld { .. } => EmailLevel::Setup,
             Availability::Installed { flatpak, .. } => match self.reach {
                 Reach::Connected(capabilities)

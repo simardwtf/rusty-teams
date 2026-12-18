@@ -135,6 +135,8 @@ async fn real_mailcraft_end_to_end() {
     std::fs::write(&scratch, "0123456789").unwrap();
 
     let port = free_port();
+    let settings = config.join("mailcraft");
+    let before = ControlClient::new(port, &settings).key_mark();
     let mailcraft = Command::new(&bin)
         .args(["--sample", "--control", &port.to_string()])
         .env_clear()
@@ -154,10 +156,9 @@ async fn real_mailcraft_end_to_end() {
         .expect("MAILCRAFT_BIN could not be started");
     started.0.push(mailcraft);
 
-    let settings = config.join("mailcraft");
     let client = ControlClient::new(port, &settings);
     assert!(
-        client.wait_key(Duration::from_secs(15)).await,
+        client.wait_key(&before, Duration::from_secs(15)).await,
         "no key file"
     );
     assert!(client.key_present());

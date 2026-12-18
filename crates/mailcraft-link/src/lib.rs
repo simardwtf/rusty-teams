@@ -9,10 +9,10 @@ mod launch;
 mod mailto;
 mod staging;
 
-pub use control::{AppStatus, Capabilities, ComposeOutcome, ControlClient, ControlError};
+pub use control::{AppStatus, Capabilities, ComposeOutcome, ControlClient, ControlError, KeyMark};
 pub use detect::{
-    DetectError, FLATPAK_APP_ID, Install, Launch, Version, detect, key_path, parse_version,
-    settings_dir,
+    DetectError, FLATPAK_APP_ID, Install, Launch, Version, detect, in_flatpak_sandbox, key_path,
+    parse_version, settings_dir,
 };
 pub use launch::{child_env, launch, open_mailto};
 pub use mailto::mailto_link;
