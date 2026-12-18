@@ -140,19 +140,19 @@ impl PhoneStore {
     }
 
     /// Sets the display name for `peer` (all accounts); an empty name removes it.
-    pub fn set_alias(&self, peer: &PhoneNumber, name: &str) -> Result<()> {
+    pub fn set_alias(&self, peer: &SmsPeer, name: &str) -> Result<()> {
         let conn = self.conn();
         let name = name.trim();
         if name.is_empty() {
             conn.execute(
                 "DELETE FROM phone_contacts WHERE peer_e164 = ?1",
-                [peer.as_e164()],
+                [peer.key()],
             )?;
         } else {
             conn.execute(
                 "INSERT INTO phone_contacts (peer_e164, display_name) VALUES (?1, ?2)
                  ON CONFLICT(peer_e164) DO UPDATE SET display_name = excluded.display_name",
-                params![peer.as_e164(), name],
+                params![peer.key(), name],
             )?;
         }
         Ok(())

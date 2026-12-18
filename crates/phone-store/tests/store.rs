@@ -402,13 +402,30 @@ fn conversations_sort_newest_first_with_alias() {
         ..sms("p2", Direction::Incoming, "new", 10)
     };
     store.upsert_provider(&other).unwrap();
-    store.set_alias(&peer(), "Ada").unwrap();
+    store.set_alias(&SmsPeer::Number(peer()), "Ada").unwrap();
     let list = store.list_conversations(DEFAULT_ACCOUNT).unwrap();
     assert_eq!(list[0].peer, SmsPeer::Number(num("+1 438 555 0103")));
     assert_eq!(list[1].alias.as_deref(), Some("Ada"));
-    store.set_alias(&peer(), " ").unwrap();
+    store.set_alias(&SmsPeer::Number(peer()), " ").unwrap();
     assert_eq!(
         store.list_conversations(DEFAULT_ACCOUNT).unwrap()[1].alias,
+        None
+    );
+}
+
+#[test]
+fn alias_works_for_short_code_peer() {
+    let store = PhoneStore::open_in_memory().unwrap();
+    let code = SmsPeer::other("BELLALERTS").unwrap();
+    let mut m = sms("p1", Direction::Incoming, "hi", 0);
+    m.peer = code.clone();
+    store.upsert_provider(&m).unwrap();
+    store.set_alias(&code, "Carrier").unwrap();
+    let list = store.list_conversations(DEFAULT_ACCOUNT).unwrap();
+    assert_eq!(list[0].alias.as_deref(), Some("Carrier"));
+    store.set_alias(&code, "").unwrap();
+    assert_eq!(
+        store.list_conversations(DEFAULT_ACCOUNT).unwrap()[0].alias,
         None
     );
 }
