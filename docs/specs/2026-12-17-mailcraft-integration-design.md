@@ -185,3 +185,85 @@ The same rule covers the omp and phone branches (`rail.rs`, `shell.rs`, `lib.rs`
 - How the app spawns tokio work from GPUI (follow `crates/app/src/agents`), which toast API to use (`app-state/src/notice.rs`), and the exact mail icon from `IconName`.
 - Windows detach flags and the macOS app-bundle path (`/Applications/MailCraft.app/Contents/MacOS/mailcraft`?): compile-only and best-effort respectively.
 - The next free ADR number at merge time.
+
+## 12. Spike findings
+
+Plan Task 1, run on 2026-12-17 against the installed MailCraft 0.18.0 (`b7136c82`, `.deb`). Source read at tag `v0.18.0` (commit `b7136c823`).
+
+Every MailCraft the spike ran was its own: `--sample` or a scratch `--mailbox` in a temporary folder, with temporary `HOME` and XDG folders, no session bus, a private Xvfb display and a private network namespace. The owner's running MailCraft, its settings folder and its key were not touched. Before the hand-off runs, `apps/mailcraft/src/single_instance.rs` was read: the lock and the `.instance` file (a port and a key) sit beside the mailbox file, and a second start connects only to the port that file names. D-Bus plays no part in it. With a scratch `--mailbox`, a second start could only reach the spike's own window.
+
+### 12.1 Section 5, row by row
+
+| Fact (section 5) | Result |
+|---|---|
+| 0.18.0 from a `.deb`, version strings | **Confirmed.** Package `mailcraft` 0.18.0-1 (amd64) owns both binaries; the version strings are as written. No Flatpak MailCraft is installed. |
+| Owner's mailbox with `.lock` and `.instance` | Not re-checked: the owner's folder stays closed. The names match the hand-over code (`<mailbox>.lock`, `<mailbox>.instance`). |
+| `mailcraft-cli` subcommands | **Confirmed** (usage text; it also has `import-pst` and `parity`). `commands --json` is an array of 436 commands with `id`, `label`, `location`, `shortcut`, `params`, `agent`, `mutates` and, for the owner's commands, `needs`. It has no `ui.*` commands and no window methods such as `app.status`. `import` of a 52 MB mbox (13,295 messages) took 1.0 s and wrote a 7.1 MB mailbox file and a 52 MB `.blobs` folder beside it. |
+| Command line; a second start hands over | **Confirmed.** A second start on the same mailbox file hands over and exits with 0 after 13–15 ms. Its `--control 7996` is dropped: no `control-key.local-7996` appears and the port stays free. The first window sets the X11 urgency hint, so it asks to come forward; whether it gets the focus is the window manager's call (Xvfb has none). Only runs on a mailbox file take part; a `--sample` run never hands over. |
+| `mailto:`; `attach=` ignored | **Confirmed.** `mailto:?subject=probe%20%C3%A9`, handed to a window started without control, opened a new message "probe é" in the reading pane. An `attach=` naming an existing scratch file was ignored: the saved draft has no attachment. |
+| `.eml` with `X-Unsent: 1` | Not re-checked (approach E stays rejected). |
+| Control channel, key file, 1 MiB, 30 s | **Confirmed.** It listens on `127.0.0.1:<port>` only, and `MAILCRAFT_CONTROL_PORT` works like `--control`. The key file `control-key.local-<port>` has mode 0600 in a 0700 folder and holds **exactly 64 lowercase hex digits, no newline**, as Task 3 expects. It appeared 0.11–0.47 s after the start and was removed on `app.quit`. A 1,153,435-byte line got `{"error":"line too long","ok":false}` (no `id`), and the connection closed. A silent connection was closed after 30.3 s. "Rewritten on every start": source only. |
+| `auth.challenge` proof | **Confirmed.** A 32-hex nonce got `{"proof": <64 hex>}`, equal to HMAC-SHA256(key text, `mailcraft-control-v1 ` + nonce). A nonce must be 16 to 128 hex digits; `xyz` got an error and the connection closed. |
+| No `agent` field: the owner's script | **Confirmed** for every method used, `compose.attach {path}` and `app.quit` included. `--control-agents-only` was not run (source only). |
+| Commands in 0.18.0 | **Corrected in part.** Over the channel, `engine.commands` lists 551 commands (the CLI's 436 and 115 `ui.*`) in one reply line of about 255 KB. `app.status`, `ui.focus` and `engine.commands` are window methods and are **not listed**. `enabled` of `compose.attach` and `compose.popOut` is `false` until a message is being written. The `params` text of `compose.attach` contains `"path"`. |
+| `compose.attach` semantics | **Confirmed.** The scratch file was deleted right after the reply, and the draft still held `probe.txt (10 bytes)` (the chip in its window; `mail.get` of the saved draft says `size` 10). Only the name is kept. A 65 MiB file got `{"error":"/tmp/mc-scratch/big.bin is larger than 64 MB","id":11,"ok":false}`: the text names the path as sent. By the source, the whole file is read before it is refused. The 200-file limit was not tried. |
+| `app.status`; "still opening" | **Confirmed.** Replies in 12.3. |
+| 13 messages; the reading pane | **Confirmed** for the reading pane. With an owner's draft there (started with Ctrl+N and typed into, sent as window input through `ui.key` and `ui.text`), a script's `mail.new` took the pane, and the owner's draft was put aside and saved to Drafts (Drafts 2 → 3). `compose.popOut` works for a script's draft: it opens the window "probe.txt - Message". The limit of 13 was not tried. |
+| Release formats | Not re-checked. The Flatpak id is in 12.2. |
+| Rusty Teams files | Outside the spike. |
+
+### 12.2 Flatpak
+
+- App id **`io.github.billsecond.mailcraft`** (`packaging/linux/flatpak/io.github.billsecond.mailcraft.yml` and `.bundle.yml` at `v0.18.0`). Started with `flatpak run io.github.billsecond.mailcraft --control <port>`.
+- Settings folder: `~/.var/app/io.github.billsecond.mailcraft/config/mailcraft`, because Flatpak gives each app its own `XDG_CONFIG_HOME` and `settings_dir()` follows it. The key file `control-key.local-<port>` is there. Source only: nothing was installed (Ruling R2).
+- The manifest grants `--share=network`, so the control port is on the host's loopback. (A comment in the manifest says network is not granted; the comment is out of date.)
+- Of the file system it grants only `xdg-documents` and `xdg-pictures`. **A Flatpak MailCraft can't read Teams' staging folder**, so Flatpak installs use level B for attachments. Its control channel (status, badge, `mail.new`) works as with the `.deb`.
+
+### 12.3 Recorded replies
+
+The fixtures are in `crates/mailcraft-link/tests/fixtures/`, recorded from `--sample` (the still-opening replies from the scratch mailbox). The key, nonce and proof are replaced by `KEY`, `NONCE` and `PROOF`. A `.json` file holds one reply, or an object of named replies. `challenge.jsonl` holds the wire lines in order: requests have `method`, replies have `ok`. MailCraft writes the keys of a reply in alphabetical order.
+
+| File | Content |
+|---|---|
+| `challenge.jsonl` | `auth.challenge` → `{"proof"}`, `auth` → `{}`, `app.status` → `{"mailbox":"open","opening":null}` |
+| `commands-subset.json` | `mailcraft-cli commands --json` (an array, so the jq path of the plan held) reduced to 6 ids; `app.status` is not a command |
+| `engine-commands.json` | `engine.commands` over the channel with nothing being written, reduced to the ids of Ruling R1 that exist (6) |
+| `folder-list.json` | `folder.list` of the sample |
+| `mail-new.json` | `{"compose":1,"composing":true}` |
+| `compose-attach.json` | `attached`: `{"attachments":1,"name":"probe.txt","size":10}`; `tooLarge`: the 64 MB error |
+| `still-opening.json` | `status`: `{"mailbox":"opening","read":7106332,"stage":"gettingReady","total":7106332}`; `other`: `{"error":"the mailbox is still opening","id":2,"ok":false}` |
+
+Recorded, not kept as files:
+- `compose.popOut {"compose":1}` → `{"compose":1,"popOut":true,"window":1}`. `ui.focus` → `{}`. `app.quit` → `{}`, and the process ended 0.11 s later.
+- `account.list` → `{"accounts":[…],"signatures":…}`, each account with `kind` and `sharedOf` (`null` for an own account). `sync.progress` → `{"accounts":[],"running":false}`.
+- Refusals, each followed by closing the connection: a wrong or missing key `{"error":"unauthorized","id":N,"ok":false}`; an HTTP request `{"error":"bad JSON: …; closing the connection","ok":false}`; a bad nonce ``{"error":"`nonce` is 16 to 128 hex digits","id":0,"ok":false}``. `line too long` and `bad JSON` carry no `id`.
+
+**`folder.list` shape.** `{"accounts":[{"id","name","email","kind","unread","favoritesFrom","folders":[…],"sharedOf"?}],"current":<folder id>,"favorites":[<folder ids>]}`. A folder row is `{"id","name","kind","favorite","messages","unread","folders":[…]}`, nested: the sample's Inbox has `Projects/Atlas` under it. A folder's `kind` is `inbox`, `drafts`, `sent`, `deleted`, `archive`, `junk`, `outbox` or `custom`. An account's `kind` is its type (`local`), not a folder kind. `sharedOf` is left out for an own account. The account's `unread` counts every folder (sample: 5 = Inbox 4 + Junk 1), so the badge sums `unread` of the folder rows with `kind == "inbox"`, as 7.3 says.
+
+### 12.4 Times
+
+On this machine, drawn in software, at `nice 10`:
+
+| Mailbox | Key file | `app.status` says `open` |
+|---|---|---|
+| `--sample` | 0.18–0.47 s | 0.52 s |
+| Scratch mailbox from a 52 MB mbox (13,295 messages: a 7.1 MB file and `.blobs`) | 0.11–0.18 s | 0.34–0.62 s (the store read it in 0.08–0.09 s) |
+| The same, exported as one 54.6 MB file | 0.11 s | 0.42 s |
+
+At these sizes "still opening" lasts a few hundred milliseconds; a `folder.list` sent right after `auth` got it.
+
+### 12.5 Impostor
+
+A `python3 -m http.server 7997` on loopback answered the challenge line with an HTML error page without a status line (first line `<!DOCTYPE HTML>`). There was no proof, so the probe closed without sending `auth` or the key.
+
+### 12.6 For the next tasks
+
+- Task 2: `FLATPAK_APP_ID = "io.github.billsecond.mailcraft"`, settings folder as in 12.2.
+- Task 3: the app creates the key file and then writes the key (source), so a reader can see an empty file for a moment. While waiting for a launched MailCraft (7.3 step 2), wait until the file holds 64 hex digits, not only until it exists.
+- Task 3: a reply is one line, and the app sets no size cap on it (source). `engine.commands` is about 255 KB on 0.18.0 and gets longer as MailCraft adds commands, so the client's reply limit has to sit well above that. MailCraft's 1 MiB cap is for requests.
+- Task 3: `capabilities()` reads the ids and the `params` text of `compose.attach`, never `enabled`. `ui.focus` is a method and is not listed.
+- Tasks 3 and 5: a start with `--control` while MailCraft runs without it hands over, exits with 0 within tens of milliseconds, and no key file appears. That is level B, as 7.3 says.
+
+### 12.7 Level
+
+**Level A.** The control channel answers the challenge. `mail.new`, `compose.attach {path}`, `compose.popOut` and `ui.focus` work from a script, and `folder.list` gives the Inbox unread counts. The `mailto:` hand-off (level B) works too: it is the fallback when MailCraft runs without control, and for attachments in a Flatpak MailCraft. Tasks 3, 4 and 5 go ahead as planned.

@@ -1,0 +1,17 @@
+{
+  "status": {
+    "id": 3,
+    "ok": true,
+    "result": {
+      "mailbox": "opening",
+      "read": 7106332,
+      "stage": "gettingReady",
+      "total": 7106332
+    }
+  },
+  "other": {
+    "error": "the mailbox is still opening",
+    "id": 2,
+    "ok": false
+  }
+}
