@@ -1,23 +1,33 @@
 //! One owner for all windows and Teams orgs. Only immutable views cross back to GPUI.
 use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use chrono::{TimeDelta, Utc};
 use phone_core::{
-    AccessReport, FetchQuery, OutgoingSms, PhoneNumber, ProviderError, ProviderFuture,
-    ProviderNumber, Secret, SendOutcome, SmsProvider, SmsRules,
+    AccessReport, CountryCode, FetchQuery, OutgoingSms, PhoneNumber, ProviderError, ProviderFuture,
+    ProviderNumber, Secret, SendOutcome, SipRegistration, SmsPeer, SmsProvider, SmsRules,
+    Transport,
 };
+use phone_sip::{BinaryError, CallId};
 use phone_store::{CallRow, ConversationId, DEFAULT_ACCOUNT, MessageId, MessageStatus, PhoneStore};
 use phone_voipms::{Timeouts, VoipMsClient};
 use state::phone::{
+    call_model::{CallNotice, CallRow as LiveRow, CallState},
     credentials::{CredError, load_api_password_async, store_api_password_async},
     demo,
     model::{Banner, PhoneModel},
     send::SendError,
-    setup::sms_ready,
+    setup::{BaresipStatus, RegState, sms_ready},
+    sip_service::{
+        CallsSnapshot, DialUiError, SipConfig, SipService, StartError, baresip_status, history_peer,
+    },
     sync::{SyncConfig, SyncEvent, SyncHandle, SyncService, SyncState},
 };
 use tokio::sync::{mpsc, oneshot, watch};
+
+/// Replies with `Err(locale key)` when the call command did not go through.
+pub(super) type CallReply = oneshot::Sender<Result<(), &'static str>>;
 
 pub(super) enum Command {
     Save(String, Secret, oneshot::Sender<()>),
@@ -35,6 +45,75 @@ pub(super) enum Command {
     ),
     RetrySend(MessageId),
     ConfirmedAgain(MessageId),
+    Calls(CallCommand),
+}
+
+pub(super) enum CallCommand {
+    Dial(String, CallReply),
+    Act(CallId, CallAction, CallReply),
+    Dtmf(CallId, char),
+    DismissNotice,
+    RetrySip,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CallAction {
+    Accept,
+    Decline,
+    Hangup,
+    Hold,
+    Resume,
+    Mute(bool),
+}
+
+/// Numbers typed without a country code: VoIP.ms numbers are North American.
+pub(super) const COUNTRY: CountryCode = CountryCode::NANP;
+/// Settings keys the phone settings page (Task 17) writes.
+const SIP_SERVER: &str = "sip_server";
+const BARESIP_PATH: &str = "baresip_path";
+const SIP_TLS_PORT: u16 = 5061;
+pub(super) const EMERGENCY: &str = "phone.calls.emergency";
+const CALL_NOT_READY: &str = "phone.calls.error.not_ready";
+
+/// A call that has not ended, with its peer as the history will store it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct LiveCall {
+    pub row: LiveRow,
+    pub peer: SmsPeer,
+}
+
+/// What the setup card says about calls.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct SipView {
+    /// `None` until baresip was looked for.
+    pub baresip: Option<BaresipStatus>,
+    pub registration: RegState,
+    /// Locale key of the missing piece (SIP user, server, password) that keeps calls off.
+    pub missing: Option<&'static str>,
+    pub running: bool,
+}
+
+impl SipView {
+    fn initial() -> Self {
+        Self {
+            baresip: None,
+            registration: RegState::NotConfigured,
+            missing: None,
+            running: false,
+        }
+    }
+}
+
+fn live_calls(snapshot: &CallsSnapshot) -> Vec<LiveCall> {
+    snapshot
+        .calls
+        .iter()
+        .filter(|row| !matches!(row.state, CallState::Closed { .. }))
+        .map(|row| LiveCall {
+            peer: history_peer(&row.peer, COUNTRY),
+            row: row.clone(),
+        })
+        .collect()
 }
 
 #[derive(Clone)]
@@ -49,6 +128,10 @@ pub(super) struct Snapshot {
     pub sync: SyncState,
     pub error: Option<&'static str>,
     pub loading: bool,
+    pub live: Arc<[LiveCall]>,
+    pub current: Option<CallId>,
+    pub notice: Option<CallNotice>,
+    pub sip: SipView,
 }
 
 impl Snapshot {
@@ -64,6 +147,10 @@ impl Snapshot {
             sync: SyncState::Idle,
             error: None,
             loading: true,
+            live: Arc::default(),
+            current: None,
+            notice: None,
+            sip: SipView::initial(),
         }
     }
 
@@ -77,6 +164,11 @@ impl Snapshot {
 
     pub fn ready(&self) -> bool {
         sms_ready(self.connected, self.access_error().as_ref())
+    }
+
+    /// Calls can be placed: the call engine runs and is registered.
+    pub fn can_call(&self) -> bool {
+        self.sip.running && self.sip.registration == RegState::Registered
     }
 }
 
@@ -151,7 +243,32 @@ struct Worker {
     viewing: bool,
     sends: SendTracker,
     service: Option<Service>,
+    calls: Option<Calls>,
+    /// Ended calls already in the history list.
+    ended: HashSet<CallId>,
     view: Snapshot,
+}
+
+/// The app-wide call service. Commands run on their own tasks: a slow engine answer never
+/// holds up SMS.
+struct Calls {
+    service: Arc<SipService>,
+    snapshots: watch::Receiver<CallsSnapshot>,
+}
+
+/// The next call snapshot; `None` when there is no call service (the branch stays off).
+async fn calls_changed(calls: &mut Option<Calls>) -> Option<CallsSnapshot> {
+    let calls = calls.as_mut()?;
+    calls.snapshots.changed().await.ok()?;
+    Some(calls.snapshots.borrow_and_update().clone())
+}
+
+fn dial_error(error: DialUiError) -> &'static str {
+    match error {
+        DialUiError::Emergency => EMERGENCY,
+        DialUiError::Number(_) => "phone.calls.error.number",
+        DialUiError::Refused(_) | DialUiError::Engine(_) => "phone.calls.error.dial",
+    }
 }
 
 /// The sends this panel started, and which of them came back unsent (the request never
@@ -272,6 +389,19 @@ pub(super) fn demo_snapshot() -> Snapshot {
         )
         .expect("demo model"),
     );
+    // The scripted call service of `--demo`, as it shows right after start: one ringing call.
+    let ring = demo::ringing_row();
+    view.live = vec![LiveCall {
+        peer: history_peer(&ring.peer, COUNTRY),
+        row: ring,
+    }]
+    .into();
+    view.sip = SipView {
+        baresip: Some(BaresipStatus::Found),
+        registration: RegState::Registered,
+        missing: None,
+        running: true,
+    };
     view
 }
 
@@ -286,6 +416,8 @@ impl Worker {
             viewing: false,
             sends: SendTracker::default(),
             service: None,
+            calls: None,
+            ended: HashSet::new(),
             view,
         };
         if !worker.view.email.is_empty()
@@ -293,8 +425,202 @@ impl Worker {
         {
             worker.view.error = Some(error);
         }
+        worker.start_calls().await;
         worker.reload().await?;
         Ok(worker)
+    }
+
+    /// Starts the call engine once everything it needs is there; otherwise records the
+    /// missing piece for the setup card. SMS never waits for this.
+    async fn start_calls(&mut self) {
+        if self.calls.is_some() {
+            return;
+        }
+        let store = Arc::new(Mutex::new(self.store.clone()));
+        if self.demo {
+            let (service, snapshots) = demo::start_calls(store);
+            self.view.sip = SipView {
+                baresip: Some(BaresipStatus::Found),
+                registration: RegState::Registering,
+                missing: None,
+                running: true,
+            };
+            self.calls = Some(Calls {
+                service: Arc::new(service),
+                snapshots,
+            });
+            return;
+        }
+        let settings = self.store.clone();
+        let (server, path) = match blocking(move || {
+            Ok((
+                settings.get_setting(SIP_SERVER)?,
+                settings.get_setting(BARESIP_PATH)?,
+            ))
+        })
+        .await
+        {
+            Ok(settings) => settings,
+            Err(error) => {
+                self.view.error = Some(error);
+                return;
+            }
+        };
+        let path = path
+            .filter(|path| !path.trim().is_empty())
+            .map(PathBuf::from);
+        let configured = path.clone();
+        let found = tokio::task::spawn_blocking(move || phone_sip::locate(configured.as_deref()))
+            .await
+            .unwrap_or(Err(BinaryError::NotFound));
+        let mut sip = SipView {
+            baresip: Some(baresip_status(&found)),
+            ..SipView::initial()
+        };
+        let number = self
+            .view
+            .numbers
+            .iter()
+            .find_map(|n| Some((n.e164.clone(), n.sip_username.clone()?)));
+        let server = server.filter(|server| !server.trim().is_empty());
+        sip.missing = if found.is_err() {
+            None
+        } else if self.view.email.is_empty() {
+            Some("phone.calls.setup.no_account")
+        } else if number.is_none() {
+            Some("phone.calls.setup.no_sip_user")
+        } else if server.is_none() {
+            Some("phone.calls.setup.no_server")
+        } else {
+            None
+        };
+        let (Ok(_), None, Some((own, username)), Some(host)) =
+            (&found, sip.missing, number, server)
+        else {
+            self.view.sip = sip;
+            return;
+        };
+        let registration = SipRegistration {
+            host: host.trim().to_owned(),
+            port: SIP_TLS_PORT,
+            transport: Transport::Tls,
+            srtp_mandatory: true,
+            username,
+        };
+        let config = SipConfig {
+            account: DEFAULT_ACCOUNT.into(),
+            own,
+            default_country: COUNTRY,
+            data_dir: crate::data_path("phone")
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_default(),
+            baresip_path: path,
+        };
+        match SipService::start(config, &registration, store).await {
+            Ok((service, snapshots)) => {
+                sip.registration = RegState::Registering;
+                sip.running = true;
+                self.calls = Some(Calls {
+                    service: Arc::new(service),
+                    snapshots,
+                });
+            }
+            Err(StartError::Baresip(error)) => sip.baresip = Some(baresip_status(&Err(error))),
+            Err(StartError::Password(CredError::Missing)) => {
+                sip.missing = Some("phone.calls.setup.no_password");
+            }
+            Err(StartError::Password(CredError::Keyring(_))) => sip.missing = Some(KEYRING_ERROR),
+            Err(StartError::InsecureServer | StartError::Account(_)) => {
+                sip.missing = Some("phone.calls.setup.bad_account");
+            }
+            Err(StartError::Profile(_)) => sip.missing = Some("phone.calls.setup.profile"),
+        }
+        self.view.sip = sip;
+    }
+
+    async fn stop_calls(&mut self) {
+        if let Some(calls) = self.calls.take() {
+            calls.service.shutdown().await;
+        }
+    }
+
+    async fn on_calls(&mut self, snapshot: CallsSnapshot) {
+        self.view.live = live_calls(&snapshot).into();
+        self.view.current = snapshot.current.clone();
+        self.view.notice = snapshot.notice;
+        self.view.sip.registration = snapshot.registration.clone();
+        // The service writes a call's history row before it publishes the call as closed.
+        let ended: HashSet<CallId> = snapshot
+            .calls
+            .iter()
+            .filter(|row| matches!(row.state, CallState::Closed { .. }))
+            .map(|row| row.id.clone())
+            .collect();
+        if ended.iter().any(|id| !self.ended.contains(id)) {
+            let store = self.store.clone();
+            match blocking(move || store.recent_calls(100)).await {
+                Ok(rows) => self.view.calls = rows.into(),
+                Err(error) => self.view.error = Some(error),
+            }
+        }
+        self.ended = ended;
+    }
+
+    /// Call commands never touch the SMS model.
+    async fn call_command(&mut self, command: CallCommand) {
+        let service = self.calls.as_ref().map(|calls| calls.service.clone());
+        let can_call = self.view.can_call();
+        match command {
+            CallCommand::Dial(text, reply) => match service {
+                Some(service) if can_call => {
+                    tokio::spawn(async move {
+                        let _ = reply.send(service.dial(&text).await.map_err(dial_error));
+                    });
+                }
+                _ => {
+                    let refused = if phone_core::is_emergency(&text) {
+                        EMERGENCY
+                    } else {
+                        CALL_NOT_READY
+                    };
+                    let _ = reply.send(Err(refused));
+                }
+            },
+            CallCommand::Act(call, action, reply) => match service {
+                Some(service) => {
+                    tokio::spawn(async move {
+                        let result = match action {
+                            CallAction::Accept => service.accept(&call).await,
+                            CallAction::Decline => service.decline(&call).await,
+                            CallAction::Hangup => service.hangup(&call).await,
+                            CallAction::Hold => service.hold(&call).await,
+                            CallAction::Resume => service.resume(&call).await,
+                            CallAction::Mute(muted) => service.mute(&call, muted).await,
+                        };
+                        let _ = reply.send(result.map_err(|_| "phone.calls.error.action"));
+                    });
+                }
+                None => {
+                    let _ = reply.send(Err(CALL_NOT_READY));
+                }
+            },
+            CallCommand::Dtmf(call, digit) => {
+                if let Some(service) = service {
+                    tokio::spawn(async move {
+                        if let Err(error) = service.dtmf(&call, &digit.to_string()).await {
+                            log::warn!("phone: DTMF not sent: {error}");
+                        }
+                    });
+                }
+            }
+            CallCommand::DismissNotice => {
+                if let Some(service) = service {
+                    service.dismiss_notice();
+                }
+            }
+            CallCommand::RetrySip => self.start_calls().await,
+        }
     }
 
     async fn stop(&mut self) {
@@ -387,11 +713,18 @@ impl Worker {
         } else {
             self.start().await
         };
+        if started.is_ok() {
+            self.start_calls().await;
+        }
         keyring.and(started)
     }
 
     async fn command(&mut self, command: Command) -> ResultUi<()> {
         match command {
+            Command::Calls(command) => {
+                self.call_command(command).await;
+                return Ok(());
+            }
             Command::Focus(focused) => {
                 self.focused = focused;
                 if let Some(service) = &self.service {
@@ -515,6 +848,10 @@ pub(super) async fn run(
                     if let Err(error) = worker.reload().await { worker.view.error = Some(error); }
                     continue;
                 }
+                Some(snapshot) = calls_changed(&mut worker.calls) => {
+                    worker.on_calls(snapshot).await;
+                    continue;
+                }
                 result = async { service.discovery.as_mut().unwrap().await }, if service.discovery.is_some() => {
                     service.discovery = None;
                     if let Ok(Ok(numbers)) = result {
@@ -529,17 +866,26 @@ pub(super) async fn run(
                     } else {
                         worker.view.error = Some("phone.error.numbers");
                     }
+                    // A SIP user may have come with the numbers.
+                    worker.start_calls().await;
                     continue;
                 }
             }
         } else {
-            commands.recv().await
+            tokio::select! {
+                command = commands.recv() => command,
+                Some(snapshot) = calls_changed(&mut worker.calls) => {
+                    worker.on_calls(snapshot).await;
+                    continue;
+                }
+            }
         };
         let Some(command) = command else { break };
         if let Err(error) = worker.command(command).await {
             worker.view.error = Some(error);
         }
     }
+    worker.stop_calls().await;
     worker.stop().await;
 }
 

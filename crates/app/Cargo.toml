@@ -52,6 +52,7 @@ regex.workspace = true
 reqwest_client.workspace = true
 log = "0.4"
 phone-core = { path = "../phone-core" }
+phone-sip = { path = "../phone-sip" }
 phone-store = { path = "../phone-store" }
 phone-voipms = { path = "../phone-voipms" }
 serde_json.workspace = true

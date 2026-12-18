@@ -696,3 +696,75 @@ fn current_call_follows_answer_and_resume_not_age() {
     m.apply(&closed("b", "Connection reset by peer"), at(30));
     assert_eq!(m.current().unwrap().id, cid("a"));
 }
+
+// ---------- snapshot current call, demo engine ----------
+
+#[tokio::test]
+async fn snapshot_names_the_current_call_for_the_keypad() {
+    let mut r = rig();
+    r.event(SipEvent::Incoming {
+        call: cid("a"),
+        peer: PEER.into(),
+    })
+    .await;
+    r.until("ringing", |s| state_of(s, "a") == Some(CallState::Incoming))
+        .await;
+    assert_eq!(
+        r.svc.snapshot().current,
+        None,
+        "a ringing call is not current"
+    );
+    r.event(SipEvent::Established { call: cid("a") }).await;
+    r.until("current", |s| s.current == Some(cid("a"))).await;
+    r.event(SipEvent::Held { call: cid("a") }).await;
+    r.until("held", |s| state_of(s, "a") == Some(CallState::Held))
+        .await;
+    assert_eq!(r.svc.snapshot().current, None, "a held call is not current");
+}
+
+#[tokio::test]
+async fn demo_calls_ring_answer_and_hang_up_into_history() {
+    use state::phone::demo;
+    let store = Arc::new(Mutex::new(PhoneStore::open_in_memory().unwrap()));
+    let (svc, mut snap) = demo::start_calls(store.clone());
+    let ring = demo::ringing_row();
+    let mut until = async |what: &str, f: &dyn Fn(&CallsSnapshot) -> bool| {
+        let r = tokio::time::timeout(Duration::from_secs(5), snap.wait_for(|s| f(s))).await;
+        assert!(r.is_ok(), "timed out waiting for {what}");
+    };
+    until("demo ring", &|s| {
+        s.registration == RegState::Registered
+            && s.calls.len() == 1
+            && s.calls[0].id == ring.id
+            && s.calls[0].state == CallState::Incoming
+            && s.calls[0].peer == "+14385550101"
+    })
+    .await;
+    svc.accept(&ring.id).await.unwrap();
+    until("answered", &|s| s.current == Some(ring.id.clone())).await;
+    svc.hold(&ring.id).await.unwrap();
+    until("held", &|s| s.calls[0].state == CallState::Held).await;
+    svc.resume(&ring.id).await.unwrap();
+    until("resumed", &|s| s.current == Some(ring.id.clone())).await;
+    svc.dtmf(&ring.id, "1").await.unwrap();
+    svc.mute(&ring.id, true).await.unwrap();
+    assert!(svc.snapshot().calls[0].muted);
+    svc.hangup(&ring.id).await.unwrap();
+    until("ended", &|s| {
+        matches!(s.calls[0].state, CallState::Closed { .. })
+    })
+    .await;
+    let history = store.lock().unwrap().recent_calls(10).unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].peer, SmsPeer::Number(num("+1 438 555 0101")));
+    assert_eq!(history[0].result, Some(CallResult::Answered));
+    // A demo dial rings and comes up; the emergency block still applies.
+    assert_eq!(svc.dial("911").await, Err(DialUiError::Emergency));
+    svc.dial("+1 438 555 0102").await.unwrap();
+    until("demo dial up", &|s| {
+        s.calls
+            .iter()
+            .any(|c| c.peer == "+14385550102" && matches!(c.state, CallState::Established { .. }))
+    })
+    .await;
+}

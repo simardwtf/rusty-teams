@@ -2868,3 +2868,43 @@ phone:
   calls:
     engine_restarted: The phone engine restarted, calls were ended
     engine_stopped: The phone engine stopped, calls were ended
+    call: Call
+    call_back: Call back
+    dial_placeholder: Number to call
+    emergency: Emergency numbers cannot be called from this app. Use a regular phone.
+    anonymous: Anonymous
+    incoming_call: Incoming call
+    answer: Answer
+    decline: Decline
+    hang_up: Hang up
+    hold: Hold
+    resume: Resume
+    mute: Mute
+    unmute: Unmute
+    keypad: Keypad
+    keypad_hint: Each key sends a tone
+    calling: Calling…
+    ringing: Ringing…
+    on_hold: On hold
+    dismiss: Dismiss
+    error:
+      not_ready: Calls are not available until the phone is registered
+      number: Enter a phone number with its area code
+      dial: The call could not be placed
+      action: The call did not respond
+    setup:
+      title: Calls
+      checking: Looking for baresip…
+      too_old: "baresip %{found} is installed, version %{need} or newer is needed"
+      no_account: Calls need the VoIP.ms account above
+      no_sip_user: None of this account's numbers has a SIP sub account
+      no_server: Choose the SIP server for this device in the phone settings
+      no_password: Add the SIP password of the sub account in the phone settings
+      bad_account: The SIP user or server is not valid
+      profile: The private phone profile could not be created
+      registering: Registering…
+      registered: Registered
+      not_registered: Not registered
+      failed: "Registration failed: %{reason}"
+      certificate_help: The server certificate changed or is not trusted. Calls stay off until the server presents a valid certificate.
+      check: Check again

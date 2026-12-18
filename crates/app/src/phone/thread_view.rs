@@ -3,10 +3,10 @@ use std::ops::Range;
 use chrono::Local;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::{Dialog, DialogFooter};
-use gpui_kit::component::{WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{Disableable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use phone_core::Direction;
+use phone_core::{Direction, SmsPeer};
 use phone_store::MessageId;
 use state::phone::model::{MessageRow, RowStatus};
 
@@ -258,6 +258,12 @@ impl PhonePanel {
             .or_insert_with(|| cx.new(|cx| Composer::new(hub, id, window, cx)))
             .clone();
         let today = Local::now().date_naive();
+        // Calls go to phone numbers only, not to short codes or alphanumeric senders.
+        let callable = match &conversation.peer {
+            SmsPeer::Number(number) => Some(number.as_e164().to_owned()),
+            SmsPeer::Other(_) => None,
+        };
+        let can_dial = self.dial_pad.read(cx).can_dial(view);
         let rows: Vec<Div> = messages
             .iter()
             .map(|row| self.message(row, today, cx))
@@ -268,28 +274,47 @@ impl PhonePanel {
             .min_w_0()
             .h_full()
             .child(
-                v_flex()
+                h_flex()
                     .flex_none()
                     .px_4()
                     .py_2()
-                    .gap_1()
+                    .gap_2()
                     .child(
-                        div()
-                            .truncate()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(title(conversation)),
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .truncate()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(title(conversation)),
+                            )
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(12.))
+                                    .text_color(theme::text_muted())
+                                    .child(format!(
+                                        "{} → {}",
+                                        number_label(&conversation.own),
+                                        super::peer_label(&conversation.peer)
+                                    )),
+                            ),
                     )
-                    .child(
+                    .children(callable.map(|number| {
                         div()
-                            .truncate()
-                            .text_size(px(12.))
-                            .text_color(theme::text_muted())
-                            .child(format!(
-                                "{} → {}",
-                                number_label(&conversation.own),
-                                super::peer_label(&conversation.peer)
-                            )),
-                    ),
+                            .debug_selector(|| "shell/islands/main/phone-thread/call".into())
+                            .flex_none()
+                            .child(
+                                Button::new("phone-thread-call")
+                                    .label(tr("phone.calls.call"))
+                                    .disabled(!can_dial)
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.dial(number.clone(), window, cx)
+                                    })),
+                            )
+                    })),
             )
             .child(div().w_full().h(px(1.)).flex_none().bg(theme::border()))
             .child(

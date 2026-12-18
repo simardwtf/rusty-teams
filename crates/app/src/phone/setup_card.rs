@@ -5,10 +5,13 @@ use gpui_kit::component::{Disableable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use phone_core::{ProviderError, Secret};
-use state::phone::setup::{BaresipStatus, RegState, SetupStep, setup_step};
+use state::phone::setup::{
+    BaresipStatus, CERTIFICATE_REJECTED_REASON, RegState, SetupStep, setup_step,
+};
 use state::phone::sync::SyncState;
 use tokio::sync::oneshot;
 
+use super::worker::CallCommand;
 use super::{Command, PhonePanel, PhonePanelEvent, Snapshot, number_label};
 use crate::{
     i18n::{tr, tr_with},
@@ -51,6 +54,80 @@ impl PhonePanel {
         })
         .detach();
         cx.notify();
+    }
+
+    /// What keeps calls off, one piece at a time: baresip, then the SIP settings, then the
+    /// registration. A rejected server certificate stays an error; it is never bypassed.
+    fn calls_setup(&self, view: &Snapshot, cx: &mut Context<Self>) -> Div {
+        let sip = &view.sip;
+        let mut lines: Vec<(String, bool)> = Vec::new();
+        match &sip.baresip {
+            None => lines.push((tr("phone.calls.setup.checking"), false)),
+            Some(baresip) => {
+                match setup_step(true, None, baresip.clone(), sip.registration.clone()) {
+                    SetupStep::InstallBaresip(hint) => {
+                        if let Some(found) = &hint.found {
+                            lines.push((
+                                tr_with(
+                                    "phone.calls.setup.too_old",
+                                    &[("found", found), ("need", hint.min_version)],
+                                ),
+                                true,
+                            ));
+                        }
+                        lines.push((
+                            tr_with(
+                                hint.key,
+                                &[("package", hint.package), ("min_version", hint.min_version)],
+                            ),
+                            false,
+                        ));
+                    }
+                    _ if sip.missing.is_some() => {
+                        lines.extend(sip.missing.map(|key| (tr(key), true)));
+                    }
+                    SetupStep::Ready => lines.push((tr("phone.calls.setup.registered"), false)),
+                    SetupStep::NotRegistered(reason) if reason == CERTIFICATE_REJECTED_REASON => {
+                        lines.push((tr(CERTIFICATE_REJECTED_REASON), true));
+                        lines.push((tr("phone.calls.setup.certificate_help"), false));
+                    }
+                    SetupStep::NotRegistered(reason) if !reason.is_empty() => lines.push((
+                        tr_with("phone.calls.setup.failed", &[("reason", &reason)]),
+                        true,
+                    )),
+                    _ if sip.registration == RegState::Registering => {
+                        lines.push((tr("phone.calls.setup.registering"), false))
+                    }
+                    _ => lines.push((tr("phone.calls.setup.not_registered"), false)),
+                }
+            }
+        }
+        v_flex()
+            .debug_selector(|| "shell/islands/main/phone-setup/calls".into())
+            .gap_1()
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(tr("phone.calls.setup.title")),
+            )
+            .children(lines.into_iter().map(|(line, error)| {
+                div()
+                    .when(error, |line| line.text_color(theme::red_soft()))
+                    .child(line)
+            }))
+            .when(!sip.running && sip.baresip.is_some(), |section| {
+                section.child(
+                    h_flex().child(
+                        Button::new("phone-sip-check")
+                            .label(tr("phone.calls.setup.check"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.hub
+                                    .read(cx)
+                                    .request(Command::Calls(CallCommand::RetrySip))
+                            })),
+                    ),
+                )
+            })
     }
 
     pub(super) fn setup(&self, view: &Snapshot, cx: &mut Context<Self>) -> AnyElement {
@@ -194,6 +271,7 @@ impl PhonePanel {
                         }))
                 }));
         }
+        card = card.child(self.calls_setup(view, cx));
         card = card.child(
             Button::new("phone-settings")
                 .label(tr("phone.general"))

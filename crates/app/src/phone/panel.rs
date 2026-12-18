@@ -1,17 +1,24 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::time::Duration;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::InputState;
-use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use phone_store::{CallDirection, CallResult, ConversationId, MessageId};
+use phone_sip::CallId;
+use phone_store::{ConversationId, MessageId};
+use state::phone::call_model::CallState;
 use state::phone::model::{Banner, RowStatus};
 use state::phone::sync::SyncState;
+use tokio::sync::oneshot;
 
-use super::{Command, PhoneHub, Snapshot, composer::Composer, install, number_label, peer_label};
+use super::dial_pad::{DialPad, PadMode};
+use super::worker::{CallAction, CallCommand};
+use super::{Command, PhoneHub, Snapshot, composer::Composer, install, number_label};
 use crate::{app_state::AppState, i18n::tr, theme};
+
+const CALL_CLOCK_TICK: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Section {
@@ -38,6 +45,15 @@ pub struct PhonePanel {
     pub(super) last_message: Option<(ConversationId, Option<MessageId>)>,
     pub(super) retrying: Option<MessageId>,
     pub(super) follow: u8,
+    pub(super) dial_pad: Entity<DialPad>,
+    pub(super) keypad: Entity<DialPad>,
+    pub(super) keypad_open: bool,
+    /// Calls with a command in flight: their buttons wait for the answer, so a double click
+    /// sends one command.
+    pub(super) busy: HashSet<CallId>,
+    call_error: Option<&'static str>,
+    /// A repaint is scheduled for the call clock.
+    ticking: bool,
     shown: bool,
     viewing: bool,
     _subscriptions: Vec<Subscription>,
@@ -50,6 +66,8 @@ impl PhonePanel {
             .request(Command::Focus(window.is_window_active()));
         let email = cx.new(|cx| InputState::new(window, cx));
         let password = cx.new(|cx| InputState::new(window, cx).masked(true));
+        let dial_pad = cx.new(|cx| DialPad::new(hub.clone(), PadMode::Dial, window, cx));
+        let keypad = cx.new(|cx| DialPad::new(hub.clone(), PadMode::Dtmf, window, cx));
         let subscriptions = vec![
             cx.observe_in(&hub, window, |this, hub, window, cx| {
                 let view = hub.read(cx).view.clone();
@@ -75,6 +93,10 @@ impl PhonePanel {
                         this.retrying = None;
                     }
                 }
+                if view.live.is_empty() {
+                    this.keypad_open = false;
+                    this.call_error = None;
+                }
                 this.sync_viewing(cx);
                 cx.notify();
             }),
@@ -86,6 +108,7 @@ impl PhonePanel {
             }),
             cx.observe(&password, |_, _, cx| cx.notify()),
             cx.observe(&email, |_, _, cx| cx.notify()),
+            cx.observe(&dial_pad, |_, _, cx| cx.notify()),
         ];
         Self {
             app,
@@ -99,6 +122,12 @@ impl PhonePanel {
             last_message: None,
             retrying: None,
             follow: 0,
+            dial_pad,
+            keypad,
+            keypad_open: false,
+            busy: HashSet::new(),
+            call_error: None,
+            ticking: false,
             shown: false,
             viewing: false,
             _subscriptions: subscriptions,
@@ -120,6 +149,56 @@ impl PhonePanel {
             self.viewing = viewing;
             hub.request(Command::Viewing(viewing));
         }
+    }
+
+    /// Places a call from a thread or the history through the dial pad's one-at-a-time gate.
+    pub(super) fn dial(&mut self, number: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.dial_pad
+            .update(cx, |pad, cx| pad.dial(number, window, cx));
+    }
+
+    /// Sends one command for a call; the call's buttons stay disabled until it is answered.
+    pub(super) fn act(&mut self, call: CallId, action: CallAction, cx: &mut Context<Self>) {
+        if !self.busy.insert(call.clone()) {
+            return;
+        }
+        let (reply, answer) = oneshot::channel();
+        self.hub.read(cx).request(Command::Calls(CallCommand::Act(
+            call.clone(),
+            action,
+            reply,
+        )));
+        self.call_error = None;
+        cx.spawn(async move |this, cx| {
+            let result = answer.await.unwrap_or(Err("phone.calls.error.action"));
+            let _ = this.update(cx, |this, cx| {
+                this.busy.remove(&call);
+                this.call_error = result.err();
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    // Repaints once a second while a call is up, for its duration.
+    fn tick(&mut self, view: &Snapshot, cx: &mut Context<Self>) {
+        let up = view
+            .live
+            .iter()
+            .any(|call| matches!(call.row.state, CallState::Established { .. }));
+        if !up || self.ticking {
+            return;
+        }
+        self.ticking = true;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(CALL_CLOCK_TICK).await;
+            let _ = this.update(cx, |this, cx| {
+                this.ticking = false;
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn header(&self, view: &Snapshot, cx: &mut Context<Self>) -> Div {
@@ -168,6 +247,9 @@ impl PhonePanel {
                     .when(section == Section::Status, |div| {
                         div.debug_selector(|| "phone/status".into())
                     })
+                    .when(section == Section::Calls, |div| {
+                        div.debug_selector(|| "phone/calls".into())
+                    })
                     .child(
                         Button::new(key)
                             .label(tr(key))
@@ -180,57 +262,19 @@ impl PhonePanel {
                     )
             }))
     }
-
-    fn calls(&self, view: &Snapshot) -> impl IntoElement + use<> {
-        let today = chrono::Local::now().date_naive();
-        v_flex()
-            .id("phone-history")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scrollbar()
-            .p_4()
-            .gap_2()
-            .when(view.calls.is_empty(), |list| {
-                list.child(tr("phone.no_calls"))
-            })
-            .children(view.calls.iter().map(|call| {
-                let direction = match call.direction {
-                    CallDirection::Incoming => "phone.incoming",
-                    CallDirection::Outgoing => "phone.outgoing",
-                };
-                let result = match call.result {
-                    Some(CallResult::Answered) => "phone.answered",
-                    Some(CallResult::Declined) => "phone.declined",
-                    Some(CallResult::Missed) => "phone.missed",
-                    Some(CallResult::Failed) => "phone.failed",
-                    None => "phone.unfinished",
-                };
-                h_flex()
-                    .flex_none()
-                    .gap_3()
-                    .p_2()
-                    .child(div().flex_1().child(peer_label(&call.peer)))
-                    .child(tr(direction))
-                    .child(tr(result))
-                    .child(app_base::format::post_time_label(
-                        call.started_at,
-                        today,
-                        app_base::format::Zone::Local,
-                    ))
-            }))
-    }
 }
 
 impl Render for PhonePanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view = self.hub.read(cx).view.clone();
+        self.tick(&view, cx);
         let narrow = f32::from(window.viewport_size().width) < 850.;
         let body = if view.loading {
             div().p_4().child(tr("phone.loading")).into_any_element()
         } else if self.section == Section::Status || !view.ready() {
             self.setup(&view, cx).into_any_element()
         } else if self.section == Section::Calls {
-            self.calls(&view).into_any_element()
+            self.calls(&view, cx).into_any_element()
         } else {
             h_flex()
                 .flex_1()
@@ -247,6 +291,41 @@ impl Render for PhonePanel {
             _ if view.paused => Some("phone.paused"),
             _ => None,
         };
+        // The dial pad shows its own errors; a call placed from a thread or the history shows
+        // them here.
+        let dial_error = self
+            .dial_pad
+            .read(cx)
+            .error()
+            .filter(|_| self.section != Section::Calls || !view.ready());
+        let error = view.error.or(dial_error).or(self.call_error).or(banner);
+        let notice = view.notice.map(|notice| {
+            h_flex()
+                .debug_selector(|| "shell/islands/main/phone-notice".into())
+                .flex_none()
+                .w_full()
+                .px_3()
+                .py_1()
+                .gap_2()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_color(theme::red_soft())
+                        .child(tr(notice.key())),
+                )
+                .child(
+                    Button::new("phone-notice-dismiss")
+                        .label(tr("phone.calls.dismiss"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.hub
+                                .read(cx)
+                                .request(Command::Calls(CallCommand::DismissNotice))
+                        })),
+                )
+        });
+        let incoming = self.incoming(&view, cx);
+        let bars = self.call_bars(&view, cx);
         v_flex()
             .debug_selector(|| "shell/islands/main".into())
             .flex_1()
@@ -257,13 +336,16 @@ impl Render for PhonePanel {
             .overflow_hidden()
             .child(self.header(&view, cx))
             .child(div().w_full().h(px(1.)).flex_none().bg(theme::border()))
-            .children(view.error.or(banner).map(|key| {
+            .children(error.map(|key| {
                 div()
                     .px_3()
                     .py_1()
                     .text_color(theme::red_soft())
                     .child(tr(key))
             }))
+            .children(notice)
+            .children(incoming)
+            .children(bars)
             .child(body)
     }
 }

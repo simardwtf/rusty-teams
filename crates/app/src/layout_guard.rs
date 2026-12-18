@@ -1101,6 +1101,78 @@ pub(crate) mod frames {
         );
     }
 
+    /// The demo rings: the ringing row and the dial pad, then the in-call bar with its keypad.
+    #[gpui_kit::test]
+    fn phone_dial_pad_ringing_row_and_call_bar_fit_the_window(cx: &mut TestAppContext) {
+        let (handle, _) = mount(cx);
+        let mut visual = VisualTestContext::from_window(handle, cx);
+        visual.simulate_resize(size(px(1280.), px(800.)));
+        collect(&mut visual, None);
+        let phone = visual
+            .debug_bounds("rail/phone")
+            .expect("Phone on the app rail");
+        visual.simulate_click(phone.center(), Default::default());
+        collect(&mut visual, Some("phone/calls"));
+        let calls = visual.debug_bounds("phone/calls").unwrap();
+        visual.simulate_click(calls.center(), Default::default());
+        let check =
+            |visual: &mut VisualTestContext, paths: &[&'static str]| {
+                for (width, height) in SIZES {
+                    visual.simulate_resize(size(px(width), px(height)));
+                    let mut tags = collect(visual, paths.last().copied());
+                    tags.extend(paths.iter().filter_map(|path| {
+                        visual.debug_bounds(path).map(|bounds| (*path, bounds))
+                    }));
+                    let mut expected = vec![MAIN, RAIL_TAG];
+                    expected.extend_from_slice(paths);
+                    let errors = violations(&tags, rectangle(0., 0., width, height), &expected);
+                    assert!(errors.is_empty(), "{width}x{height}: {errors:?}");
+                }
+            };
+        let calls_section = [
+            "shell/islands/main/phone-calls",
+            "shell/islands/main/phone-calls/dial-pad",
+            "shell/islands/main/phone-calls/dial-pad/number",
+            "shell/islands/main/phone-calls/dial-pad/call",
+            "shell/islands/main/phone-calls/history",
+        ];
+        let mut ringing = vec![
+            "shell/islands/main/phone-header",
+            "shell/islands/main/phone-ringing",
+            "shell/islands/main/phone-ringing/answer",
+            "shell/islands/main/phone-ringing/decline",
+        ];
+        ringing.extend(calls_section);
+        check(&mut visual, &ringing);
+        visual.update(|_, cx| crate::phone::answer_demo_call(cx));
+        let mut in_call = vec![
+            "shell/islands/main/phone-header",
+            "shell/islands/main/phone-call-bar",
+            "shell/islands/main/phone-call-bar/mute",
+            "shell/islands/main/phone-call-bar/hold",
+            "shell/islands/main/phone-call-bar/keypad-toggle",
+            "shell/islands/main/phone-call-bar/hangup",
+        ];
+        in_call.extend(calls_section);
+        check(&mut visual, &in_call);
+        assert!(
+            visual
+                .debug_bounds("shell/islands/main/phone-ringing")
+                .is_none(),
+            "an answered call no longer rings"
+        );
+        let keypad = visual
+            .debug_bounds("shell/islands/main/phone-call-bar/keypad-toggle")
+            .unwrap();
+        visual.simulate_click(keypad.center(), Default::default());
+        in_call.extend([
+            "shell/islands/main/phone-call-bar/keypad",
+            "shell/islands/main/phone-call-bar/keypad/key-1",
+            "shell/islands/main/phone-call-bar/keypad/key-#",
+        ]);
+        check(&mut visual, &in_call);
+    }
+
     #[gpui_kit::test]
     fn no_element_overlaps_or_leaves_its_container(cx: &mut TestAppContext) {
         check_layout(cx, &SIZES, 1., KNOWN_VIOLATIONS);

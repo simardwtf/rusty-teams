@@ -1,5 +1,9 @@
+mod call_bar;
+mod call_history;
 mod composer;
 mod conversation_list;
+mod dial_pad;
+mod incoming_call;
 mod new_message_dialog;
 mod panel;
 mod setup_card;
@@ -103,5 +107,60 @@ fn peer_label(peer: &phone_core::SmsPeer) -> String {
     match peer {
         phone_core::SmsPeer::Number(number) => number_label(number),
         phone_core::SmsPeer::Other(sender) => sender.clone(),
+    }
+}
+
+/// A caller without a usable number or name; the call service stores it as `anonymous`.
+fn is_anonymous(peer: &phone_core::SmsPeer) -> bool {
+    matches!(peer, phone_core::SmsPeer::Other(name) if name.eq_ignore_ascii_case("anonymous"))
+}
+
+/// The name to show for a call: the contact alias when there is one, else the number.
+fn call_title(view: &Snapshot, peer: &phone_core::SmsPeer) -> String {
+    if is_anonymous(peer) {
+        return crate::i18n::tr("phone.calls.anonymous");
+    }
+    view.model
+        .conversations()
+        .iter()
+        .find(|row| &row.peer == peer)
+        .and_then(|row| row.alias.clone())
+        .unwrap_or_else(|| peer_label(peer))
+}
+
+/// `m:ss`, or `h:mm:ss` from an hour on.
+fn clock(seconds: i64) -> String {
+    let seconds = seconds.max(0);
+    let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    if hours > 0 {
+        format!("{hours}:{minutes:02}:{seconds:02}")
+    } else {
+        format!("{minutes}:{seconds:02}")
+    }
+}
+
+/// Layout tests: the demo's ringing call as if answered, so the in-call bar shows.
+#[cfg(test)]
+pub(crate) fn answer_demo_call(cx: &mut App) {
+    hub(cx).update(cx, |hub, cx| {
+        let mut live = hub.view.live.to_vec();
+        for call in &mut live {
+            call.row.state = state::phone::call_model::CallState::Established {
+                since: chrono::Utc::now(),
+            };
+        }
+        hub.view.current = live.first().map(|call| call.row.id.clone());
+        hub.view.live = live.into();
+        cx.notify();
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn call_clock_counts_minutes_then_hours() {
+        assert_eq!(super::clock(-3), "0:00");
+        assert_eq!(super::clock(65), "1:05");
+        assert_eq!(super::clock(3_725), "1:02:05");
     }
 }

@@ -2866,3 +2866,43 @@ phone:
   calls:
     engine_restarted: Die Telefon-Engine wurde neu gestartet, Anrufe wurden beendet
     engine_stopped: Die Telefon-Engine wurde gestoppt, Anrufe wurden beendet
+    call: Anrufen
+    call_back: Zurückrufen
+    dial_placeholder: Rufnummer
+    emergency: Notrufnummern können mit dieser App nicht angerufen werden. Verwenden Sie ein normales Telefon.
+    anonymous: Anonym
+    incoming_call: Eingehender Anruf
+    answer: Annehmen
+    decline: Ablehnen
+    hang_up: Auflegen
+    hold: Halten
+    resume: Fortsetzen
+    mute: Stummschalten
+    unmute: Stummschaltung aufheben
+    keypad: Tastenfeld
+    keypad_hint: Jede Taste sendet einen Ton
+    calling: Wird angerufen…
+    ringing: Klingelt…
+    on_hold: Gehalten
+    dismiss: Ausblenden
+    error:
+      not_ready: Anrufe sind erst möglich, wenn das Telefon registriert ist
+      number: Geben Sie eine Telefonnummer mit Vorwahl ein
+      dial: Der Anruf konnte nicht aufgebaut werden
+      action: Der Anruf hat nicht reagiert
+    setup:
+      title: Anrufe
+      checking: baresip wird gesucht…
+      too_old: "baresip %{found} ist installiert, Version %{need} oder neuer wird benötigt"
+      no_account: Für Anrufe wird das VoIP.ms-Konto oben benötigt
+      no_sip_user: Keine Nummer dieses Kontos hat ein SIP-Unterkonto
+      no_server: Wählen Sie den SIP-Server für dieses Gerät in den Telefoneinstellungen
+      no_password: Hinterlegen Sie das SIP-Passwort des Unterkontos in den Telefoneinstellungen
+      bad_account: Der SIP-Benutzer oder -Server ist ungültig
+      profile: Das private Telefonprofil konnte nicht angelegt werden
+      registering: Wird registriert…
+      registered: Registriert
+      not_registered: Nicht registriert
+      failed: "Registrierung fehlgeschlagen: %{reason}"
+      certificate_help: Das Serverzertifikat hat sich geändert oder ist nicht vertrauenswürdig. Anrufe bleiben aus, bis der Server ein gültiges Zertifikat vorlegt.
+      check: Erneut prüfen

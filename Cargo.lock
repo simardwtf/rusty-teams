@@ -305,6 +305,7 @@ dependencies = [
  "log",
  "objc2 0.6.5",
  "phone-core",
+ "phone-sip",
  "phone-store",
  "phone-voipms",
  "regex",

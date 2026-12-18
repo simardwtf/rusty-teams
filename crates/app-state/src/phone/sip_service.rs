@@ -188,10 +188,12 @@ impl RegTracker {
     }
 }
 
-/// What the view shows: calls, the latest notice and the registration.
+/// What the view shows: calls, the current call, the latest notice and the registration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CallsSnapshot {
     pub calls: Vec<CallRow>,
+    /// The call `mute` and DTMF act on: established and last answered or resumed.
+    pub current: Option<CallId>,
     pub notice: Option<CallNotice>,
     pub registration: RegState,
 }
@@ -252,13 +254,18 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl Inner {
     fn publish(&self) {
-        let (calls, notice) = {
+        let (calls, current, notice) = {
             let m = lock(&self.model);
-            (m.calls().to_vec(), m.notice())
+            (
+                m.calls().to_vec(),
+                m.current().map(|row| row.id.clone()),
+                m.notice(),
+            )
         };
         let registration = lock(&self.reg).state();
         self.snapshot.send_replace(CallsSnapshot {
             calls,
+            current,
             notice,
             registration,
         });
@@ -466,6 +473,7 @@ impl SipService {
     ) -> (Self, watch::Receiver<CallsSnapshot>) {
         let (snapshot, rx) = watch::channel(CallsSnapshot {
             calls: Vec::new(),
+            current: None,
             notice: None,
             registration: RegState::Registering,
         });
