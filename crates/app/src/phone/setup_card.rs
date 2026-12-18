@@ -1,0 +1,84 @@
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputContentType};
+use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::{Disableable as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use phone_core::{ProviderError, Secret};
+use state::phone::setup::{BaresipStatus, RegState, SetupStep, setup_step};
+use state::phone::sync::SyncState;
+use tokio::sync::oneshot;
+
+use super::{Command, PhonePanel, PhonePanelEvent, Snapshot, number_label};
+use crate::{i18n::{tr, tr_with}, theme};
+
+impl PhonePanel {
+    fn valid_credentials(&self, cx: &App) -> bool {
+        let email = self.email.read(cx).value();
+        !self.saving && email.trim().split_once('@').is_some_and(|(name, host)| !name.is_empty() && !host.is_empty())
+            && !self.password.read(cx).value().is_empty()
+    }
+
+    fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.valid_credentials(cx) || self.app.read(cx).mode.demo { return; }
+        let email = self.email.read(cx).value().trim().to_owned();
+        let password = self.password.update(cx, |field, cx| {
+            let secret = Secret::new(field.value().to_string());
+            // set_value also clears undo history; do not wait for the keyring to reply.
+            field.set_value("", window, cx);
+            secret
+        });
+        self.saving = true;
+        let (done, saved) = oneshot::channel();
+        self.hub.read(cx).request(Command::Save(email, password, done));
+        cx.spawn(async move |this, cx| {
+            let _ = saved.await;
+            let _ = this.update(cx, |this, cx| { this.saving = false; cx.notify(); });
+        }).detach();
+        cx.notify();
+    }
+
+    pub(super) fn setup(&self, view: &Snapshot, cx: &mut Context<Self>) -> AnyElement {
+        let access = view.access_error();
+        // The SMS section only handles the first two steps, independent of the SIP stack.
+        let step = setup_step(view.connected, access.as_ref(), BaresipStatus::Missing, RegState::NotConfigured);
+        let demo = self.app.read(cx).mode.demo;
+        let locked = demo || self.saving || view.error == Some("phone.error.database");
+        let mut card = v_flex().debug_selector(|| "shell/islands/main/phone-setup".into())
+            .w_full().max_w(px(540.)).flex_none().p_4().gap_2().text_size(px(13.));
+        if let SetupStep::AllowlistIp(ip) = step {
+            // VoipMsClient resolves ip_not_enabled with getIP before publishing the error.
+            let message = if ip.is_empty() { tr("phone.setup.no_ip") } else { tr_with("phone.setup.allowlist", &[("ip", &ip)]) };
+            card = card.child(div().text_color(theme::red_soft()).child(message))
+                .child(Button::new("phone-retry").label(tr("phone.retry")).on_click(cx.listener(|this, _, _, cx| this.hub.read(cx).request(Command::Retry))));
+        } else if matches!(access, Some(ProviderError::BadCredentials)) {
+            card = card.child(div().text_color(theme::red_soft()).child(tr("phone.setup.invalid")));
+        }
+        card = card.child(div().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).child(tr("phone.setup.title")))
+            .child(tr("phone.setup.email"))
+            .child(div().debug_selector(|| "shell/islands/main/phone-setup/email".into()).child(Input::new(&self.email).disabled(locked)))
+            .child(tr("phone.setup.password"))
+            .child(div().debug_selector(|| "shell/islands/main/phone-setup/password".into()).child(Input::new(&self.password).content_type(InputContentType::Password).disabled(locked)))
+            .child(h_flex().gap_2().child(div().debug_selector(|| "shell/islands/main/phone-setup/save".into())
+                .child(Button::new("phone-save").label(tr("common.save")).primary().disabled(locked || !self.valid_credentials(cx))
+                    .on_click(cx.listener(|this, _, window, cx| this.save(window, cx)))))
+                .when(demo, |line| line.child(tr("phone.setup.demo"))))
+            .child(tr("phone.setup.ddns")).child(tr("phone.setup.device"));
+        if view.connected {
+            let backoff = matches!(view.sync, SyncState::Backoff { .. });
+            let state = match view.sync {
+                SyncState::Idle => "phone.synced", SyncState::Polling => "phone.loading",
+                SyncState::Backoff { .. } => "phone.offline", SyncState::NeedsAttention(_) => "phone.attention",
+            };
+            card = card.child(h_flex().gap_2().child(tr(state))
+                .when(view.ready(), |line| line.child(Button::new("phone-refresh").label(tr(if backoff { "phone.retry" } else { "phone.refresh" }))
+                    .on_click(cx.listener(move |this, _, _, cx| this.hub.read(cx).request(if backoff { Command::Retry } else { Command::Refresh })))))
+                .child(Button::new("phone-pause").label(tr(if view.paused { "phone.resume" } else { "phone.pause" }))
+                    .on_click(cx.listener(|this, _, _, cx| { let hub = this.hub.read(cx); hub.request(Command::Pause(!hub.view.paused)); }))))
+                .when(view.numbers.is_empty() && view.ready(), |card| card.child(tr("phone.no_numbers")))
+                .children(view.numbers.iter().map(|n| h_flex().gap_3().child(number_label(&n.e164)).child(tr(if n.sms_enabled { "phone.enabled" } else { "phone.disabled" }))));
+        }
+        card = card.child(Button::new("phone-settings").label(tr("phone.general")).on_click(cx.listener(|_, _, _, cx| cx.emit(PhonePanelEvent::OpenSettings))));
+        v_flex().id("phone-setup-scroll").flex_1().min_h_0().w_full().items_center().overflow_y_scrollbar().child(card).into_any_element()
+    }
+}

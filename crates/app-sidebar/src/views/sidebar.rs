@@ -117,6 +117,7 @@ pub enum SidebarTab {
     Calendar,
     Calls,
     Agents,
+    Phone,
 }
 
 impl SidebarTab {
@@ -128,6 +129,7 @@ impl SidebarTab {
             SidebarTab::Calendar => tr("rail.calendar"),
             SidebarTab::Calls => tr("rail.calls"),
             SidebarTab::Agents => tr("rail.agents"),
+            SidebarTab::Phone => tr("rail.phone"),
         }
     }
 
@@ -140,6 +142,7 @@ impl SidebarTab {
             SidebarTab::Calendar => "calendar",
             SidebarTab::Calls => "calls",
             SidebarTab::Agents => "agents",
+            SidebarTab::Phone => "phone",
         }
     }
 
@@ -151,6 +154,7 @@ impl SidebarTab {
             SidebarTab::Calendar,
             SidebarTab::Calls,
             SidebarTab::Agents,
+            SidebarTab::Phone,
         ]
         .into_iter()
         .find(|tab| tab.key() == key)
@@ -612,6 +616,7 @@ impl SidebarView {
         let state = self.state.read(cx);
         match tab {
             SidebarTab::Agents => crate::agents::agents_enabled(cx),
+            SidebarTab::Phone => true,
             SidebarTab::Calendar => state.calendar_available(),
             SidebarTab::Channels => state.mode.capabilities().teams_and_channels,
             SidebarTab::Calls => state.mode.capabilities().calls(),
@@ -709,6 +714,7 @@ impl SidebarView {
             | SidebarTab::Calendar
             | SidebarTab::Calls
             | SidebarTab::Agents => None,
+            SidebarTab::Phone => None,
         };
         if let Some(selection) = selection {
             self.state
@@ -2662,6 +2668,7 @@ impl Render for SidebarView {
             SidebarTab::Activity => self.activity_panel.clone().into_any_element(),
             SidebarTab::Chats => self.chats_body(window_height, cx),
             SidebarTab::Channels => self.channels_body(window_height, cx),
+            SidebarTab::Phone => div().into_any_element(),
             SidebarTab::Agents => match &self.agents_panel {
                 Some(panel) => panel.clone().into_any_element(),
                 None => div().into_any_element(),
@@ -2692,6 +2699,7 @@ impl Render for SidebarView {
                     .child(self.channel_filter_bar(cx)),
             ),
             SidebarTab::Agents => Some(page_header(&self.tab.title())),
+            SidebarTab::Phone => None,
             SidebarTab::Activity | SidebarTab::Calls | SidebarTab::Calendar => None,
         };
         v_flex()

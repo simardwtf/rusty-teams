@@ -1,7 +1,7 @@
 //! View model of the SMS rail: plain data rebuilt from store reads and sync events.
 //! No GPUI, no I/O besides the store reads passed in.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use phone_core::{DailyUsage, Direction, SmsPeer, SmsRules};
 use phone_store::{
@@ -27,7 +27,7 @@ pub enum RowStatus {
     Received,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct MessageRow {
     pub id: MessageId,
     pub direction: Direction,
@@ -36,6 +36,17 @@ pub struct MessageRow {
     pub status: RowStatus,
     /// The stored status is `queued`; the display status follows the sync state.
     pub queued: bool,
+}
+
+impl std::fmt::Debug for MessageRow {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MessageRow")
+            .field("id", &self.id)
+            .field("direction", &self.direction)
+            .field("at", &self.at)
+            .field("queued", &self.queued)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,7 +87,7 @@ pub struct PhoneModel {
     sync: SyncState,
     usage: DailyUsage,
     /// Queued rows handed back by a failed send.
-    returned: Vec<MessageId>,
+    returned: HashSet<MessageId>,
 }
 
 impl PhoneModel {
@@ -88,7 +99,7 @@ impl PhoneModel {
             threads: HashMap::new(),
             sync: SyncState::Idle,
             usage: DailyUsage::Ok,
-            returned: Vec::new(),
+            returned: HashSet::new(),
         }
     }
 
@@ -104,6 +115,11 @@ impl PhoneModel {
 
     pub fn load_thread(&mut self, store: &PhoneStore, conv: ConversationId) -> Result<()> {
         let rows = store.list_messages(conv)?;
+        for row in &rows {
+            if row.status != MessageStatus::Queued {
+                self.returned.remove(&row.id);
+            }
+        }
         let mut view: Vec<MessageRow> = rows.iter().map(|m| self.view_row(m)).collect();
         view.sort_by_key(|m| (m.at, m.id.0));
         self.threads.insert(conv, view);
@@ -129,15 +145,18 @@ impl PhoneModel {
     }
 
     pub fn set_sync_state(&mut self, state: SyncState) {
+        if state == SyncState::Idle {
+            self.returned.clear();
+        }
         self.sync = state;
         self.refresh_queued();
     }
 
     /// A send handed this row back (the request never left): show it as waiting for the network.
     pub fn send_returned(&mut self, id: MessageId) {
-        if !self.returned.contains(&id) {
-            self.returned.push(id);
-        }
+        self.returned.insert(id);
+        self.returned.insert(id);
+        self.returned.insert(id);
         self.refresh_queued();
     }
 
