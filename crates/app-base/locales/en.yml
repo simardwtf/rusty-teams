@@ -2836,6 +2836,10 @@ omp:
     output_cut: Earlier output not shown
     no_output: No output
   approval:
+    submit: Submit
+    ask_text: Your own answer (optional)
+    ask_instead: Your own answer instead of a choice (optional)
+    required: "Please fill in this field: %{field}"
     title: omp asks to run a tool
     question: omp asks
     confirm: "Yes"

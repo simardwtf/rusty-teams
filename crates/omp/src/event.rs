@@ -107,6 +107,17 @@ pub enum UiAnswer {
     Cancelled,
     /// Submitted values of a `form` request, by control name.
     Data(Map<String, Value>),
+    /// The ordered answers to an extension `ask` dialog.
+    Ask(Vec<AskAnswer>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AskAnswer {
+    pub id: String,
+    pub selected_options: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub custom_input: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

@@ -7,6 +7,7 @@ mod approval_card;
 mod bridge_settings;
 pub mod composer;
 mod demo;
+mod dialog_fields;
 mod model_picker;
 mod new_session_dialog;
 mod panel;

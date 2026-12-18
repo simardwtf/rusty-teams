@@ -12,7 +12,9 @@ use gpui_kit::component::{Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use super::approval_card::DialogKey;
 use super::composer::{self, SendMode};
+use super::dialog_fields::DialogFields;
 use super::new_session_dialog::{DialogPurpose, NewSessionDialog, NewSessionDialogEvent};
 use super::providers_page::{OmpProvidersEvent, OmpProvidersPage};
 use super::settings_page::{OmpSettingsEvent, OmpSettingsPage};
@@ -40,6 +42,7 @@ pub(super) type MarkdownCache = HashMap<usize, (u64, Rc<Vec<Block>>)>;
 
 pub struct OmpPanel {
     pub(super) workspace: Entity<OmpWorkspace>,
+    pub(super) dialog_fields: HashMap<DialogKey, Entity<DialogFields>>,
     pub(super) search_input: Entity<InputState>,
     pub(super) composer_input: Entity<TextareaState>,
     pub(super) composer_error: Option<String>,
@@ -97,6 +100,7 @@ impl OmpPanel {
         let subscriptions = vec![
             cx.observe_in(&workspace, window, |this, _, window, cx| {
                 this.restore_unsent(window, cx);
+                this.prune_dialog_fields(cx);
                 cx.notify();
             }),
             cx.subscribe_in(
@@ -152,6 +156,7 @@ impl OmpPanel {
         ];
         OmpPanel {
             workspace,
+            dialog_fields: HashMap::new(),
             search_input,
             composer_input,
             composer_error: None,
@@ -707,6 +712,7 @@ impl Render for OmpPanel {
                 .into_any_element();
         }
         let panel = cx.entity();
+        self.prepare_dialog_fields(window, cx);
         let workspace_entity = self.workspace.clone();
         let workspace = workspace_entity.read(cx);
         let width = list_width(f32::from(window.viewport_size().width));

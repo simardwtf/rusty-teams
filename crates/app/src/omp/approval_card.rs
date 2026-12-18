@@ -1,6 +1,6 @@
 //! Cards for the dialogs omp waits on, above the composer: tool approvals
 //! with the choices omp offers (Allow once / Always for session / Deny, by
-//! their labels in the request), other choices and confirms. A click answers
+//! their labels in the request), choices, confirms and editable dialogs. A click answers
 //! once; the card goes when it is answered, when omp cancels it (timeout) or
 //! when the child ends. In a session the Teams bridge pins, and on any
 //! approval that names a Teams tool, omp's "for this session" answer is not
@@ -14,6 +14,7 @@ use gpui_kit::component::{Sizable as _, h_flex, v_flex};
 use gpui_kit::*;
 
 use super::APPROVALS_TAG;
+use super::dialog_fields::{Dialog, DialogFields};
 use super::panel::OmpPanel;
 use super::workspace::OmpWorkspace;
 use crate::i18n::tr;
@@ -58,13 +59,81 @@ pub fn choices(request: &UiRequest, pinned: bool) -> Vec<(String, UiAnswer)> {
     }
 }
 
+#[derive(Hash, PartialEq, Eq, Clone)]
+pub(super) struct DialogKey {
+    session: String,
+    generation: u64,
+    request: String,
+}
+
+impl DialogKey {
+    fn answer(&self, panel: &Entity<OmpPanel>, answer: UiAnswer, cx: &mut App) {
+        let workspace = panel.read(cx).workspace.clone();
+        workspace.update(cx, |workspace, cx| {
+            if workspace
+                .session(&self.session)
+                .is_some_and(|session| session.generation == self.generation)
+            {
+                workspace.answer(&self.session, &self.request, answer, cx);
+            }
+        });
+    }
+}
+
 impl OmpPanel {
+    pub(super) fn prune_dialog_fields(&mut self, cx: &App) {
+        let workspace = self.workspace.read(cx);
+        self.dialog_fields.retain(|key, _| {
+            workspace.session(&key.session).is_some_and(|session| {
+                session.generation == key.generation
+                    && session
+                        .approvals
+                        .pending()
+                        .iter()
+                        .any(|request| request.id == key.request)
+            })
+        });
+    }
+    pub(super) fn prepare_dialog_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let workspace = self.workspace.read(cx);
+        let Some(session) = workspace
+            .selected
+            .as_deref()
+            .and_then(|id| workspace.session(id))
+        else {
+            return;
+        };
+        let pending: Vec<_> = session
+            .approvals
+            .pending()
+            .iter()
+            .filter_map(|request| {
+                if !matches!(request.method.as_str(), "input" | "editor" | "form" | "ask") {
+                    return None;
+                }
+                let key = DialogKey {
+                    session: session.id.clone(),
+                    generation: session.generation,
+                    request: request.id.clone(),
+                };
+                if self.dialog_fields.contains_key(&key) {
+                    return None;
+                }
+                Some((key, Dialog::parse(request)?))
+            })
+            .collect();
+        for (key, dialog) in pending {
+            let fields = cx.new(|cx| DialogFields::new(dialog, window, cx));
+            self.dialog_fields.insert(key, fields);
+        }
+    }
+
     pub(super) fn approvals(
         &self,
         workspace: &OmpWorkspace,
         id: &str,
         panel: &Entity<OmpPanel>,
-    ) -> Option<Div> {
+    ) -> Option<Stateful<Div>> {
         let session = workspace.session(id)?;
         let pinned = session.pinned();
         let pending = session.approvals.pending();
@@ -74,21 +143,34 @@ impl OmpPanel {
         Some(
             v_flex()
                 .debug_selector(|| APPROVALS_TAG.into())
+                .id("omp-approvals")
+                .max_h(relative(0.55))
+                .overflow_y_scroll()
                 .w_full()
                 .flex_none()
                 .px(px(16.))
                 .pt(px(8.))
                 .gap(px(8.))
-                .children(
-                    pending
-                        .iter()
-                        .map(|request| card(request, id, panel, pinned)),
-                ),
+                .children(pending.iter().map(|request| {
+                    let key = DialogKey {
+                        session: id.into(),
+                        generation: session.generation,
+                        request: request.id.clone(),
+                    };
+                    let fields = self.dialog_fields.get(&key).cloned();
+                    card(request, key, panel, pinned, fields)
+                })),
         )
     }
 }
 
-fn card(request: &UiRequest, session_id: &str, panel: &Entity<OmpPanel>, pinned: bool) -> Div {
+fn card(
+    request: &UiRequest,
+    key: DialogKey,
+    panel: &Entity<OmpPanel>,
+    pinned: bool,
+    fields: Option<Entity<DialogFields>>,
+) -> Stateful<Div> {
     let heading = if request.approval {
         tr("omp.approval.title")
     } else {
@@ -104,31 +186,41 @@ fn card(request: &UiRequest, session_id: &str, panel: &Entity<OmpPanel>, pinned:
     if let Some(message) = request.raw["message"].as_str() {
         lines.extend(message.lines().map(str::to_owned));
     }
-    let buttons =
+    let buttons = if let Some(fields) = &fields {
+        let (submit_fields, submit_key, submit_panel) =
+            (fields.clone(), key.clone(), panel.clone());
+        let (cancel_key, cancel_panel) = (key, panel.clone());
+        vec![
+            Button::new("omp-dialog-submit")
+                .small()
+                .label(tr("omp.approval.submit"))
+                .on_click(move |_, _, cx| {
+                    if let Some(answer) = submit_fields.update(cx, |fields, cx| fields.submit(cx)) {
+                        submit_key.answer(&submit_panel, answer, cx);
+                    }
+                }),
+            Button::new("omp-dialog-cancel")
+                .small()
+                .label(tr("common.cancel"))
+                .on_click(move |_, _, cx| {
+                    cancel_key.answer(&cancel_panel, UiAnswer::Cancelled, cx)
+                }),
+        ]
+    } else {
         choices(request, pinned)
             .into_iter()
             .enumerate()
             .map(|(index, (label, answer))| {
-                let answerer = panel.clone();
-                let session_id = session_id.to_owned();
-                let request_id = request.id.clone();
-                Button::new(SharedString::from(format!(
-                    "omp-answer-{}-{index}",
-                    request.id
-                )))
-                .small()
-                .label(label)
-                .on_click(move |_, _, cx| {
-                    let (session_id, request_id, answer) =
-                        (session_id.clone(), request_id.clone(), answer.clone());
-                    answerer.update(cx, |this, cx| {
-                        this.workspace.update(cx, |workspace, cx| {
-                            workspace.answer(&session_id, &request_id, answer, cx)
-                        })
-                    })
-                })
-            });
+                let (answerer, key) = (panel.clone(), key.clone());
+                Button::new(("omp-answer", index))
+                    .small()
+                    .label(label)
+                    .on_click(move |_, _, cx| key.answer(&answerer, answer.clone(), cx))
+            })
+            .collect()
+    };
     v_flex()
+        .id(SharedString::from(format!("omp-dialog-{}", request.id)))
         .w_full()
         .px(px(12.))
         .py(px(10.))
@@ -159,6 +251,7 @@ fn card(request: &UiRequest, session_id: &str, panel: &Entity<OmpPanel>, pinned:
                 .text_color(theme::text_soft())
                 .child(line)
         }))
+        .children(fields)
         .child(h_flex().w_full().flex_wrap().gap(px(8.)).children(buttons))
 }
 

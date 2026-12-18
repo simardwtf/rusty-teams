@@ -21,7 +21,7 @@ pub use bridge::{
 pub use client::{MAX_PROMPT_BYTES, RpcClient, RpcError, SpawnConfig, StreamingBehavior};
 pub use config::{ConfigError, ConfigStore, SetOutcome, SettingEntry, SettingType, parse_list};
 pub use daemon::{DaemonError, stop_daemon};
-pub use event::{Event, ExitInfo, NoModelCause, PromptStatus, UiAnswer, UiRequest};
+pub use event::{AskAnswer, Event, ExitInfo, NoModelCause, PromptStatus, UiAnswer, UiRequest};
 pub use history::{SessionSummary, scan_sessions};
 pub use host::{
     EndReason, HostError, HostEvent, HostLimits, LiveSession, ModelRef, OmpHost, SHUTDOWN_LIMIT,

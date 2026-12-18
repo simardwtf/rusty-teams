@@ -436,6 +436,7 @@ impl RpcClient {
             UiAnswer::Confirmed(confirmed) => ("confirmed", Value::Bool(confirmed)),
             UiAnswer::Cancelled => ("cancelled", Value::Bool(true)),
             UiAnswer::Data(data) => ("data", Value::Object(data)),
+            UiAnswer::Ask(answers) => ("answers", json!(answers)),
         };
         let line =
             encode(&json!({ "type": "extension_ui_response", "id": request_id, key: value }))?;

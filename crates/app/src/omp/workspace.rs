@@ -323,13 +323,14 @@ impl OmpSession {
     }
 }
 
-/// Requests the panel shows as a card: selects (tool approvals and other
-/// choices) and confirms. A tool approval always gets a card, it is never
-/// answered for the user. Every other request omp waits on is cancelled.
+/// Tool approvals always get a card. Unsupported request payloads are
+/// cancelled rather than blocking omp.
 fn shows(request: &UiRequest) -> bool {
     match request.method.as_str() {
         "select" => request.approval || !request.options.is_empty(),
         "confirm" => true,
+        "input" | "editor" => true,
+        "form" | "ask" => super::dialog_fields::Dialog::parse(request).is_some(),
         _ => false,
     }
 }
@@ -789,6 +790,7 @@ impl OmpWorkspace {
         let pin = bridge.pinned_approval_mode().map(str::to_owned);
         self.host = Some(Arc::new(
             OmpHost::new(binary.clone(), profile.clone(), HostLimits::default())
+                .with_ask_dialog()
                 .with_approval_pin(pin),
         ));
         self.config = Some(Arc::new(ConfigStore::new(binary.clone(), profile.clone())));
@@ -1926,9 +1928,61 @@ mod tests {
     }
 
     #[test]
+    fn input_and_editor_are_shown_and_answered_once() {
+        let mut session = session();
+        for (method, text) in [("input", "hello"), ("editor", "first\nsecond")] {
+            let request = request(method, method, false, &[]);
+            assert!(apply(&mut session, Event::UiRequest(request)).is_empty());
+            let value = UiAnswer::Value(text.into());
+            assert_eq!(session.answer(method, value.clone()).unwrap().answer, value);
+            assert!(session.answer(method, UiAnswer::Cancelled).is_none());
+        }
+    }
+
+    #[test]
+    fn recorded_form_and_ask_are_shown_and_unknown_form_does_not_remove_them() {
+        let mut session = session();
+        let raw: serde_json::Value =
+            serde_json::from_str(include_str!("../../../omp/tests/fixtures/form.jsonl")).unwrap();
+        for method in ["form", "ask"] {
+            let mut supported = request(method, method, false, &[]);
+            supported.raw = if method == "form" {
+                raw.clone()
+            } else {
+                json!({"questions": [{"id": "color", "question": "Color?", "options": [{"label": "Green"}], "multi": false}]})
+            };
+            assert!(apply(&mut session, Event::UiRequest(supported)).is_empty());
+        }
+        let mut unsupported = request("unknown", "form", false, &[]);
+        unsupported.raw = json!({"html": "<form><input type=file name=upload></form>"});
+        assert_eq!(
+            apply(&mut session, Event::UiRequest(unsupported)),
+            [Effect::Cancel("unknown".into())]
+        );
+        for method in ["form", "ask"] {
+            let answer =
+                if method == "ask" {
+                    UiAnswer::Ask(vec![::omp::AskAnswer {
+                        id: "color".into(),
+                        selected_options: vec!["Green".into()],
+                        custom_input: None,
+                    }])
+                } else {
+                    UiAnswer::Data(json!({
+                "project": "demo", "region": "eu", "checks": ["lint"], "environment": "prod"
+            }).as_object().unwrap().clone())
+                };
+            assert_eq!(
+                session.answer(method, answer.clone()).unwrap().answer,
+                answer
+            );
+        }
+    }
+
+    #[test]
     fn requests_the_panel_cannot_show_are_cancelled_and_presentation_ignored() {
         let mut session = session();
-        for method in ["form", "ask", "input", "editor", "from_the_future"] {
+        for method in ["form", "ask", "from_the_future"] {
             let effects = apply(
                 &mut session,
                 Event::UiRequest(request(method, method, false, &[])),

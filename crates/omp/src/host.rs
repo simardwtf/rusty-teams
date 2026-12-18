@@ -313,6 +313,7 @@ struct Inner {
     /// [`ProfileDir::child_env`] filters it. `None`: this process's own,
     /// read at each start.
     parent_env: Option<Vec<(OsString, OsString)>>,
+    ask_dialog: bool,
     limits: HostLimits,
     /// See [`OmpHost::repin`].
     approval_pin: tokio::sync::RwLock<Option<String>>,
@@ -503,12 +504,21 @@ impl OmpHost {
                 binary,
                 profile,
                 parent_env: None,
+                ask_dialog: false,
                 limits,
                 approval_pin: tokio::sync::RwLock::new(None),
                 state: Mutex::default(),
                 daemon_stop_error: Mutex::default(),
             }),
         }
+    }
+
+    /// Lets an RPC UI host that can render structured Ask dialogs opt in.
+    pub fn with_ask_dialog(mut self) -> Self {
+        Arc::get_mut(&mut self.inner)
+            .expect("the host is configured before it starts children")
+            .ask_dialog = true;
+        self
     }
 
     /// Starts every child and CLI call from `parent_env` (as
@@ -744,6 +754,14 @@ impl OmpHost {
         let (client, events) = RpcClient::spawn(cfg).await?;
         let client = Arc::new(client);
         let starting = Starting::register(inner, &id, &client, opening)?;
+        if inner.ask_dialog {
+            // Older compatible omp versions may not have this opt-in.
+            let _ = timeout(
+                inner.limits.open_timeout,
+                client.request("set_ask_dialog", serde_json::json!({"enabled": true})),
+            )
+            .await;
+        }
         if let Some(params) = resume {
             let opened = timeout(inner.limits.open_timeout, open_session(&client, params)).await;
             match opened {
