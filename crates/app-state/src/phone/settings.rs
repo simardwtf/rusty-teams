@@ -3,7 +3,9 @@
 
 use std::path::PathBuf;
 
-use phone_sip::ProfileConfig;
+use std::path::Path;
+
+use phone_sip::{PrivateProfile, ProfileConfig, valid_audio_module};
 use phone_store::PhoneStore;
 
 pub use super::sync::{BACKFILL_DAYS, MAX_BACKFILL_DAYS};
@@ -172,11 +174,24 @@ impl PhoneSettings {
             || a.ringtone != b.ringtone
     }
 
-    /// The baresip profile `config` for these settings, listening on `ctrl_port`.
+    /// Blank (the system default) or a module name baresip can load; never a path.
+    pub fn audio_module_valid(&self) -> bool {
+        let module = self.audio_module.trim();
+        module.is_empty() || valid_audio_module(module)
+    }
+
+    /// Writes the private baresip profile in `root` for these settings, the control channel on
+    /// `ctrl_port`. The call engine starts from exactly this.
+    pub fn write_profile(&self, root: &Path, ctrl_port: u16) -> std::io::Result<PrivateProfile> {
+        PrivateProfile::create(root, &self.profile_config(ctrl_port))
+    }
+
+    /// The baresip profile `config` for these settings, listening on `ctrl_port`. An audio
+    /// module that is not a module name keeps the default.
     pub fn profile_config(&self, ctrl_port: u16) -> ProfileConfig {
         let mut config = ProfileConfig::new(ctrl_port);
         let module = self.audio_module.trim();
-        if !module.is_empty() {
+        if !module.is_empty() && valid_audio_module(module) {
             config.audio_module = if module.ends_with(".so") {
                 module.to_owned()
             } else {
@@ -198,8 +213,6 @@ fn clamp_backfill(days: u16) -> u16 {
 
 #[cfg(test)]
 mod tests {
-    use phone_sip::PrivateProfile;
-
     use super::*;
 
     #[test]
@@ -284,8 +297,9 @@ mod tests {
     #[test]
     fn audio_settings_render_into_the_profile_config() {
         let dir = tempfile::tempdir().unwrap();
+        // `write_profile` is what the call engine start runs.
         let read = |s: &PhoneSettings| {
-            let profile = PrivateProfile::create(dir.path(), &s.profile_config(41_234)).unwrap();
+            let profile = s.write_profile(dir.path(), 41_234).unwrap();
             std::fs::read_to_string(profile.config_path()).unwrap()
         };
         let mut s = PhoneSettings::default();
@@ -300,5 +314,35 @@ mod tests {
         assert!(after.contains("audio_player \"alsa,hw:1,0\""), "{after}");
         assert!(after.contains("audio_source \"alsa,hw:2,0\""), "{after}");
         assert!(after.contains("audio_path"), "{after}");
+    }
+
+    #[test]
+    fn an_audio_module_path_never_reaches_the_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let default = PhoneSettings::default().profile_config(1).audio_module;
+        for bad in ["../../tmp/x", "/abs/x.so", "alsa x"] {
+            let s = PhoneSettings {
+                audio_module: bad.into(),
+                ..PhoneSettings::default()
+            };
+            assert!(!s.audio_module_valid(), "{bad}");
+            assert_eq!(s.profile_config(1).audio_module, default, "{bad}");
+            let text =
+                std::fs::read_to_string(s.write_profile(dir.path(), 1).unwrap().config_path())
+                    .unwrap();
+            assert!(!text.contains("tmp/x") && !text.contains("/abs"), "{text}");
+        }
+        for (good, module) in [("pulse", "pulse.so"), ("alsa.so", "alsa.so")] {
+            let s = PhoneSettings {
+                audio_module: good.into(),
+                ..PhoneSettings::default()
+            };
+            assert!(s.audio_module_valid());
+            assert_eq!(s.profile_config(1).audio_module, module);
+        }
+        assert!(
+            PhoneSettings::default().audio_module_valid(),
+            "blank is the default"
+        );
     }
 }

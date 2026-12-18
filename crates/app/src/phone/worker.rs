@@ -1326,6 +1326,7 @@ mod tests {
         use tokio::sync::{mpsc, oneshot, watch};
 
         use state::phone::credentials::{SecretFuture, SecretStore};
+        use state::phone::send::SendError;
         use state::phone::settings::{PhoneSettings, Ringtone};
 
         use super::super::{
@@ -1651,6 +1652,12 @@ mod tests {
             rig.settings(settings.clone()).await;
             let view = rig.until("paused", |v| v.paused).await;
             assert_eq!(view.settings.backfill_days, 60);
+            // Pausing reached the running sync: it refuses the send itself.
+            let (reply, answer) = oneshot::channel();
+            rig.commands
+                .send(Command::Send(view.selected.unwrap(), "hello".into(), reply))
+                .unwrap();
+            assert_eq!(answer.await.unwrap(), Err(SendError::Paused));
             assert_eq!(engines.lock().unwrap().len(), started + 1);
         }
 

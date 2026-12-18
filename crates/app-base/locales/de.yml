@@ -2944,10 +2944,11 @@ phone:
     device_detail: Der Gerätename, wie baresip ihn erwartet. Leer ist der Systemstandard.
     ringtone: Klingelton für eingehende Anrufe
     ringtone_baresip: baresip-Klingelton
-    ringtone_silent: Lautlos
+    ringtone_silent: Lautlos (schaltet auch die anderen baresip-Töne wie den Freiton stumm)
     contacts_title: Kontaktnamen
     contacts_hint: Ein Name ersetzt die Nummer in Unterhaltungen und Anrufen. Mit der Eingabetaste speichern; ein leerer Name entfernt ihn.
     contacts_empty: Namen lassen sich festlegen, sobald es eine Unterhaltung gibt.
     error:
       no_sip_user: Keine Nummer dieses Kontos hat ein SIP-Unterkonto
       servers: Die Serverliste konnte nicht geladen werden
+      audio_module: "Das Audiomodul ist ein Modulname aus Buchstaben, Ziffern, - und _, etwa pulse oder alsa. Gespeichert wird erst, wenn er gültig ist."

@@ -18,6 +18,7 @@ use crate::theme;
 
 /// Names are listed for this many conversations; the rest stay reachable from the thread.
 const CONTACTS_SHOWN: usize = 50;
+const DISABLED_OPACITY: f32 = 0.4;
 
 struct Status {
     text: String,
@@ -38,6 +39,9 @@ pub struct PhoneView {
     servers: Vec<SipServer>,
     /// A server chosen from the list, to be shown in the text field on the next paint.
     picked: Option<String>,
+    /// Saved text settings, written back into the fields on the next paint so a clamped or
+    /// unreadable value shows what was stored.
+    refresh: Option<PhoneSettings>,
     confirm_remove: bool,
     status: Option<Status>,
     _subscriptions: Vec<Subscription>,
@@ -75,6 +79,7 @@ impl PhoneView {
             aliases: Vec::new(),
             servers: Vec::new(),
             picked: None,
+            refresh: None,
             confirm_remove: false,
             status: None,
             _subscriptions: Vec::new(),
@@ -119,6 +124,46 @@ impl PhoneView {
         self.wait(answer, cx);
     }
 
+    /// Like `save`, then shows the stored values in the text fields.
+    fn save_and_refresh(&mut self, settings: PhoneSettings, cx: &mut Context<Self>) {
+        let stored = settings.normalized();
+        let answer = self.hub.read(cx).save_settings(settings);
+        cx.spawn(async move |this, cx| {
+            if let Ok(result) = answer.await {
+                let _ = this.update(cx, |this, cx| {
+                    if result.is_ok() {
+                        this.refresh = Some(stored);
+                    }
+                    this.report(result, cx)
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn refresh_fields(&mut self, settings: &PhoneSettings, window: &mut Window, cx: &mut App) {
+        let path = settings
+            .baresip_path
+            .as_ref()
+            .map(|path| path.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        for (input, value) in [
+            (
+                &self.sip_server,
+                settings.sip_server.clone().unwrap_or_default(),
+            ),
+            (&self.backfill, settings.backfill_days.to_string()),
+            (&self.baresip_path, path),
+            (&self.audio_module, settings.audio_module.clone()),
+            (&self.audio_in, settings.audio_device_in.clone()),
+            (&self.audio_out, settings.audio_device_out.clone()),
+        ] {
+            if input.read(cx).value() != value.as_str() {
+                input.update(cx, |input, cx| input.set_value(value, window, cx));
+            }
+        }
+    }
+
     fn wait(&mut self, answer: Done, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             if let Ok(result) = answer.await {
@@ -138,6 +183,12 @@ impl PhoneView {
     fn save_text(&mut self, cx: &mut Context<Self>) {
         let value = |input: &Entity<InputState>| input.read(cx).value().trim().to_owned();
         let mut settings = self.settings(cx);
+        settings.audio_module = value(&self.audio_module);
+        if !settings.audio_module_valid() {
+            // Nothing is saved until the name is fixed; the stored module stays in use.
+            self.report(Err("phone.settings.error.audio_module"), cx);
+            return;
+        }
         if let Ok(days) = value(&self.backfill).parse::<u16>() {
             settings.backfill_days = days.clamp(1, MAX_BACKFILL_DAYS);
         }
@@ -145,11 +196,14 @@ impl PhoneView {
         settings.baresip_path = Some(value(&self.baresip_path))
             .filter(|path| !path.is_empty())
             .map(PathBuf::from);
-        settings.audio_module = value(&self.audio_module);
         settings.audio_device_in = value(&self.audio_in);
         settings.audio_device_out = value(&self.audio_out);
         if settings != self.settings(cx) {
-            self.save(settings, cx);
+            self.save_and_refresh(settings, cx);
+        } else {
+            // An unreadable number of days was not saved: show the stored one again.
+            self.refresh = Some(settings);
+            cx.notify();
         }
     }
 
@@ -172,6 +226,9 @@ impl PhoneView {
 
     /// New passwords go to the keyring; the fields are emptied as soon as they are read.
     fn replace_credentials(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.hub.read(cx).email().is_empty() {
+            return;
+        }
         let mut take = |input: &Entity<InputState>, cx: &mut Context<Self>| {
             input.update(cx, |field, cx| {
                 let text = field.value().to_string();
@@ -289,7 +346,17 @@ impl PhoneView {
                     "phone-settings-save-credentials",
                     tr("phone.settings.save_credentials"),
                 )
-                .on_click(cx.listener(|this, _, window, cx| this.replace_credentials(window, cx))),
+                .when(connected, |button| {
+                    button.on_click(
+                        cx.listener(|this, _, window, cx| this.replace_credentials(window, cx)),
+                    )
+                })
+                .when(!connected, |button| {
+                    button
+                        .opacity(DISABLED_OPACITY)
+                        .cursor_default()
+                        .hover(|button| button)
+                }),
             ))
             .when(connected, |section| {
                 let confirming = self.confirm_remove;
@@ -494,6 +561,9 @@ impl Render for PhoneView {
         if let Some(host) = self.picked.take() {
             self.sip_server
                 .update(cx, |input, cx| input.set_value(host, window, cx));
+        }
+        if let Some(stored) = self.refresh.take() {
+            self.refresh_fields(&stored, window, cx);
         }
         let settings = self.settings(cx);
         let contacts = self.hub.read(cx).contacts();

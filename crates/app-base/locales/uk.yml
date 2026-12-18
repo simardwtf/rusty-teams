@@ -2946,10 +2946,11 @@ phone:
     device_detail: The device name as baresip expects it. Blank is the system default.
     ringtone: Incoming call ringtone
     ringtone_baresip: baresip ring sound
-    ringtone_silent: Silent
+    ringtone_silent: Silent (also mutes baresip's other sounds, such as the ringback tone)
     contacts_title: Contact names
     contacts_hint: A name replaces the number in conversations and calls. Press Enter to save; an empty name removes it.
     contacts_empty: Names can be set once a conversation exists.
     error:
       no_sip_user: None of this account's numbers has a SIP sub account
       servers: The server list could not be loaded
+      audio_module: "The audio module is a module name of letters, digits, - and _, such as pulse or alsa. Nothing is saved until it is valid."

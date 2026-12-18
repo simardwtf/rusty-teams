@@ -4,7 +4,7 @@ use std::path::Path;
 use phone_core::Secret;
 use phone_sip::{
     AccountError, AccountLine, PrivateProfile, ProfileConfig, VOIPMS_CA_PEM, default_audio_module,
-    pick_loopback_port,
+    pick_loopback_port, valid_audio_module,
 };
 
 fn cfg() -> ProfileConfig {
@@ -258,4 +258,28 @@ fn silent_ring_points_audio_path_at_the_private_profile() {
     let p = PrivateProfile::create(d.path(), &c).unwrap();
     let text = std::fs::read_to_string(p.config_path()).unwrap();
     assert!(!text.contains("audio_path"), "{text}");
+}
+
+#[test]
+fn audio_module_must_be_a_module_name() {
+    for good in ["pulse", "alsa.so", "pipe_wire-2"] {
+        assert!(valid_audio_module(good), "{good}");
+    }
+    for bad in [
+        "../../tmp/x",
+        "/abs/x.so",
+        "alsa x",
+        "",
+        ".so",
+        "x.so.so",
+        "a/b",
+    ] {
+        assert!(!valid_audio_module(bad), "{bad}");
+        let d = tempfile::tempdir().unwrap();
+        let mut c = cfg();
+        c.audio_module = bad.into();
+        let e = PrivateProfile::create(d.path(), &c).err().expect(bad);
+        assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput, "{bad}");
+        assert!(!d.path().join("config").exists(), "{bad}");
+    }
 }

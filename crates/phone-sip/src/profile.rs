@@ -56,7 +56,8 @@ pub struct ProfileConfig {
     /// `Some` points `sip_cafile` at the given file (tests, advanced users).
     pub ca_file: Option<PathBuf>,
     /// Incoming calls ring silently: `audio_path` points at the private profile directory,
-    /// which holds no sound files, so baresip finds no `ring.wav`.
+    /// which holds no sound files, so baresip finds no `ring.wav`. Its other sounds (ringback,
+    /// busy) go silent with it.
     pub silent_ring: bool,
 }
 
@@ -262,12 +263,27 @@ fn value_ok(label: &'static str, v: &str) -> io::Result<()> {
     Ok(())
 }
 
+/// Whether `name` is an audio module baresip may load from `module_path`: letters, digits,
+/// `_` and `-`, with an optional `.so`. Never a path, so no other shared object can be named.
+pub fn valid_audio_module(name: &str) -> bool {
+    let stem = name.strip_suffix(".so").unwrap_or(name);
+    !stem.is_empty()
+        && stem
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
 fn render_config(cfg: &ProfileConfig, ca: &Path, root: &Path) -> io::Result<String> {
     let module_path = cfg.module_path.to_string_lossy();
     let ca = ca.to_string_lossy();
     value_ok("module_path", &module_path)?;
     value_ok("sip_cafile", &ca)?;
-    value_ok("audio_module", &cfg.audio_module)?;
+    if !valid_audio_module(&cfg.audio_module) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "profile value `audio_module` is not a module name",
+        ));
+    }
     let mut s = String::new();
     // Values are quoted: baresip splits unquoted values at whitespace (measured, 1.1.0).
     s.push_str(&format!("module_path \"{module_path}\"\n"));

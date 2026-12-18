@@ -430,7 +430,7 @@ impl SipService {
         let root = profile_dir(&cfg.data_dir, &cfg.account);
         let settings = cfg.settings.clone();
         let profile = tokio::task::spawn_blocking(move || -> io::Result<PrivateProfile> {
-            PrivateProfile::create(&root, &settings.profile_config(pick_loopback_port()?))
+            settings.write_profile(&root, pick_loopback_port()?)
         })
         .await
         .map_err(|e| StartError::Profile(io::Error::other(e)))?
