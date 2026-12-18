@@ -303,6 +303,12 @@ pub(crate) mod frames {
         crate::omp::APPROVALS_TAG,
         crate::omp::COMPOSER_TAG,
     ];
+    /// omp's settings, opened from the session column's Settings button.
+    const OMP_SETTINGS_TAGS: &[&str] = &[
+        crate::omp::SETTINGS_TAG,
+        crate::omp::SETTINGS_NAV_TAG,
+        crate::omp::SETTINGS_CONTENT_TAG,
+    ];
     const CALENDAR: &str = "shell/islands/calendar";
     use crate::views::calendar_picker::{CALENDAR_PANE_TAG, MINI_MONTH_TAG};
     use crate::views::calendar_view::{
@@ -722,6 +728,7 @@ pub(crate) mod frames {
             .chain(&AGENT_TAGS)
             .chain(SETTINGS_TAGS)
             .chain(OMP_TAGS)
+            .chain(OMP_SETTINGS_TAGS)
             .chain(MEMBERS_TAGS)
             .chain(EDGE_DIVIDERS)
             .filter_map(|path| visual.debug_bounds(path).map(|bounds| (*path, bounds)))
@@ -1129,7 +1136,27 @@ pub(crate) mod frames {
                 Screen::Tab("calls", Some(|visual| visual.dispatch_action(OpenCallsTab))),
                 Screen::Tab(
                     "omp",
-                    Some(|visual| visual.dispatch_action(crate::omp::OpenOmp)),
+                    Some(|visual| {
+                        visual.dispatch_action(crate::omp::OpenOmp);
+                        // The settings of an earlier pass are still open.
+                        collect(visual, None);
+                        if let Some(back) = visual.debug_bounds(crate::omp::SETTINGS_BACK_TAG) {
+                            visual.simulate_click(back.center(), Default::default());
+                            visual.run_until_parked();
+                        }
+                    }),
+                ),
+                Screen::Tab(
+                    "omp-settings",
+                    Some(|visual| {
+                        visual.dispatch_action(crate::omp::OpenOmp);
+                        collect(visual, Some(crate::omp::SETTINGS_BUTTON_TAG));
+                        let button = visual
+                            .debug_bounds(crate::omp::SETTINGS_BUTTON_TAG)
+                            .expect("the session column's Settings button");
+                        visual.simulate_click(button.center(), Default::default());
+                        visual.run_until_parked();
+                    }),
                 ),
                 Screen::Tab("agents", Some(|visual| visual.dispatch_action(OpenAgents))),
                 Screen::Prejoin,
@@ -1290,6 +1317,10 @@ pub(crate) mod frames {
                     "omp" => {
                         expected.retain(|path| *path != "shell/islands/sidebar");
                         expected.extend(OMP_TAGS);
+                    }
+                    "omp-settings" => {
+                        expected.retain(|path| *path != "shell/islands/sidebar");
+                        expected.extend(OMP_SETTINGS_TAGS);
                     }
                     "calendar" => {
                         expected.retain(|path| {

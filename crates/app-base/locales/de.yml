@@ -2895,3 +2895,46 @@ omp:
     body: "Laufende Durchgänge: %{count}. Beim Beenden werden sie gestoppt; omp speichert jede Sitzung vorher."
     stop_and_quit: Stoppen und beenden
     closing: omp wird beendet...
+  settings:
+    title: omp-Einstellungen
+    back: Zurück zu den Sitzungen
+    loading: Einstellungen werden gelesen...
+    failed: "Die Einstellungen konnten nicht gelesen werden: %{error}"
+    search: Einstellungen suchen
+    search_results: Suchergebnisse
+    search_none: Keine Einstellung passt.
+    more: "Die ersten %{count} Einstellungen werden gezeigt. Mit der Suche eingrenzen."
+    nav:
+      all: Alle Einstellungen
+      terminal: Terminal-Oberfläche (hier ohne Wirkung)
+    terminal_note: omp liest diese für seine Terminal-Ansicht. In dieser App ändern sie nichts.
+    page:
+      models: Modelle
+      providers: Anbieter
+      approval: Freigabe und Werkzeuge
+      context: Kontext
+      retry: Wiederholung
+      memory: Gedächtnis
+      mcp: MCP
+    reset: Zurücksetzen
+    apply: Übernehmen
+    set: Setzen
+    saving: Wird gespeichert...
+    saved: Gespeichert
+    unset: (nicht gesetzt)
+    locked: Eine andere Funktion hält diese Einstellung, solange sie an ist. Sie lässt sich hier nicht ändern.
+    overridden: "Gespeichert, aber %{layer} liefert weiterhin den geltenden Wert."
+    restart_hint: Braucht eventuell einen Neustart der Sitzung
+    restart_bar: Offene Sitzungen brauchen eventuell einen Neustart, um diese Änderungen zu nutzen.
+    restart_none: Keine offene Sitzung läuft, die nächste startet mit diesen Änderungen.
+    restart_button: Laufende Sitzungen neu starten
+    restart_confirm: "%{count} Durchläufe laufen noch. Ein Neustart beendet sie."
+    restart_anyway: Beenden und neu starten
+    restart_done: "%{count} Sitzungen neu gestartet."
+    secret_set: Gesetzt. Neuen Wert eingeben, um ihn zu ersetzen.
+    secret_unset: Nicht gesetzt. Wert eingeben, um ihn zu setzen.
+    json_invalid: Das ist kein gültiges JSON.
+    banner:
+      unsafe: "Werkzeuge laufen ohne Rückfrage: tools.approvalMode ist %{mode}."
+      fix: Vor dem Ausführen von Werkzeugen fragen
+      invalid: "omp meldet ein Problem mit config.yml und nutzt seine Standardwerte: %{error}"

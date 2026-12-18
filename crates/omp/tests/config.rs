@@ -659,3 +659,32 @@ async fn real_omp_round_trip() {
     omp::stop_daemon(&binary, &profile).await.unwrap();
     assert_eq!(pgrep_daemons(), daemons_before, "omp daemon count changed");
 }
+
+#[tokio::test]
+async fn an_unreadable_config_yml_is_named_by_its_message_not_the_stack_trace() {
+    let stub = Stub::new(&fail_with("list_invalid_config.err"));
+    let error = stub.store().list().await.unwrap_err();
+    assert!(error.is_invalid_config(), "{error:?}");
+    let ConfigError::Rejected { message, .. } = &error else {
+        panic!("{error:?}");
+    };
+    assert!(
+        message.starts_with("Settings config is invalid: /profile/agent/config.yml"),
+        "{message}"
+    );
+    let other = Stub::new(&fail_with("get_unknown.err"));
+    assert!(!other.store().list().await.unwrap_err().is_invalid_config());
+}
+
+#[tokio::test]
+async fn list_with_notes_returns_what_omp_warned_on_stderr() {
+    let stub = Stub::new(&format!(
+        "echo 'warning: ignored retry.maxRetries' >&2; echo >&2; {}",
+        cat("list.json")
+    ));
+    let (entries, notes) = stub.store().list_with_notes().await.unwrap();
+    assert_eq!(entries.len(), 708);
+    assert_eq!(notes, ["warning: ignored retry.maxRetries"]);
+    let quiet = Stub::new(&cat("list.json"));
+    assert!(quiet.store().list_with_notes().await.unwrap().1.is_empty());
+}

@@ -208,3 +208,32 @@ pub fn models() -> Vec<ModelRow> {
     })
     .collect()
 }
+
+/// The settings the demo page shows: a few of omp's real keys across the
+/// curated pages, a configured credential and two terminal-UI keys.
+pub fn settings() -> Vec<::omp::SettingEntry> {
+    let json = json!({
+        "modelRoles": {"value": {"default": "anthropic/claude-sonnet-4-5"}, "type": "record", "description": "Which model each role uses"},
+        "modelRoleStorage": {"value": "global", "type": "enum", "description": "Where model selector role assignments are saved"},
+        "defaultThinkingLevel": {"value": "medium", "type": "enum", "description": "How much the model thinks by default"},
+        "temperature": {"value": 0.7, "type": "number", "description": "Sampling temperature"},
+        "disabledProviders": {"value": ["ollama"], "type": "array", "description": "Providers omp does not use"},
+        "usage.refreshInterval": {"value": "5m", "type": "enum", "description": "How often omp polls provider usage endpoints"},
+        "tools.approvalMode": {"value": "always-ask", "type": "enum", "description": "Default approval behavior for tool calls. 'Always ask' auto-approves read-only tools only."},
+        "tools.approval": {"value": {"bash": "prompt"}, "type": "record", "description": "Per-tool approval policies"},
+        "tools.maxTimeout": {"value": 0, "type": "number", "description": "Maximum timeout in seconds the agent can set for any tool (0 = no limit)"},
+        "bash.direnv": {"value": "auto", "type": "enum", "description": "Load direnv for bash commands"},
+        "compaction.enabled": {"value": true, "type": "boolean", "description": "Compact the context when it grows too large"},
+        "compaction.thresholdTokens": {"value": 150000, "type": "number", "description": "Context size that triggers compaction"},
+        "retry.enabled": {"value": true, "type": "boolean", "description": "Retry a request that failed"},
+        "retry.maxRetries": {"value": 3, "type": "number", "description": "How many times a failed request is retried"},
+        "retry.baseDelayMs": {"value": 2000, "type": "number", "description": "First wait before a retry"},
+        "memories.fallbackTokenLimit": {"value": 2000, "type": "number", "description": "Memory tokens injected when no budget is known"},
+        "hindsight.apiToken": {"redacted": true, "type": "string", "description": "Token for the hindsight memory service"},
+        "mcp.startupTimeoutMs": {"value": 30000, "type": "number", "description": "How long an MCP server may take to start"},
+        "mcp.notifications": {"value": true, "type": "boolean", "description": "Show MCP server notifications"},
+        "tui.mouse": {"value": true, "type": "boolean", "description": "Mouse support in the terminal screen"},
+        "theme.dark": {"value": "dark", "type": "string", "description": "Terminal color theme"}
+    });
+    ::omp::parse_list(&json.to_string()).expect("the demo settings parse")
+}

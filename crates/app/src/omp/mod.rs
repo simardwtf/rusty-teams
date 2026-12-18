@@ -10,13 +10,15 @@ mod new_session_dialog;
 mod panel;
 mod quit_guard;
 mod session_list;
+mod setting_widgets;
+mod settings_page;
 mod setup_card;
 mod transcript_view;
 mod workspace;
 
 use gpui_kit::App;
 
-pub use panel::{OmpPanel, OmpPanelEvent};
+pub use panel::OmpPanel;
 pub use quit_guard::{ask_before_quit, would_ask as quit_would_ask};
 pub use workspace::{OmpWorkspace, workspace};
 
@@ -28,6 +30,12 @@ pub const SESSION_TAG: &str = "shell/islands/main/omp-session";
 pub const HEADER_TAG: &str = "shell/islands/main/omp-session/header";
 pub const TRANSCRIPT_TAG: &str = "shell/islands/main/omp-session/transcript";
 pub const APPROVALS_TAG: &str = "shell/islands/main/omp-session/approvals";
+pub const SETTINGS_TAG: &str = "shell/islands/main/omp-settings";
+pub const SETTINGS_NAV_TAG: &str = "shell/islands/main/omp-settings/nav";
+pub const SETTINGS_CONTENT_TAG: &str = "shell/islands/main/omp-settings/content";
+pub const SETTINGS_BACK_TAG: &str = "shell/islands/main/omp-settings/back";
+/// The Settings button of the session column (the layout guard clicks it).
+pub const SETTINGS_BUTTON_TAG: &str = "shell/islands/main/omp-sessions/settings";
 pub use composer::COMPOSER_TAG;
 
 gpui_kit::actions!(omp, [OpenOmp]);

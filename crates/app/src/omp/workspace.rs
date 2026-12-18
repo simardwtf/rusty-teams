@@ -15,9 +15,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use ::omp::{
-    BinaryError, EndReason, Event, ExitInfo, HostError, HostEvent, HostLimits, LiveSession,
-    ModelRef, OmpBinary, OmpHost, ProfileDir, RpcClient, RpcError, SessionHandle, SessionSummary,
-    SpawnConfig, UiAnswer, UiRequest,
+    BinaryError, ConfigStore, EndReason, Event, ExitInfo, HostError, HostEvent, HostLimits,
+    LiveSession, ModelRef, OmpBinary, OmpHost, ProfileDir, RpcClient, RpcError, SessionHandle,
+    SessionSummary, SpawnConfig, UiAnswer, UiRequest,
 };
 use gpui_kit::*;
 use serde_json::{Value, json};
@@ -147,6 +147,8 @@ pub enum Effect {
     Closed,
     /// Session files may have changed (a new title, a new file).
     Rescan,
+    /// The child ended for a restart (new settings): open the session again.
+    Resume,
 }
 
 /// A session opened in this run: live, parked, crashed or opening.
@@ -174,6 +176,8 @@ pub struct OmpSession {
     agent_running: bool,
     /// The user closed it; its end is not a crash.
     closing: bool,
+    /// Its child was closed to start a new one on the current settings.
+    restarting: bool,
     last_activity: Instant,
     /// Which child the events belong to: a resume makes a new one.
     generation: u64,
@@ -196,6 +200,7 @@ impl OmpSession {
             prompt_pending: false,
             agent_running: false,
             closing: false,
+            restarting: false,
             last_activity: Instant::now(),
             generation: 0,
             _pump: None,
@@ -283,6 +288,11 @@ impl OmpSession {
         self.transcript.apply(&Event::Exited(info.clone()));
         if self.closing {
             effects.push(Effect::Closed);
+            return;
+        }
+        if self.restarting {
+            self.restarting = false;
+            effects.push(Effect::Resume);
             return;
         }
         match reason {
@@ -504,10 +514,15 @@ pub struct OmpWorkspace {
     host: Option<Arc<OmpHost>>,
     binary: Option<OmpBinary>,
     profile: Option<ProfileDir>,
+    /// `omp config` over the app's profile, for the settings page.
+    config: Option<Arc<ConfigStore>>,
     history: Vec<SessionSummary>,
     pub sessions: Vec<OmpSession>,
     pub list: SessionListModel,
     pub selected: Option<String>,
+    /// Settings another feature holds (the Teams bridge pins the approval
+    /// mode): the settings page shows them and refuses to write them.
+    locked_settings: Vec<String>,
     /// omp's effective approval mode approves every tool call.
     pub unsafe_mode: Option<String>,
     /// A failure that belongs to no session.
@@ -541,10 +556,12 @@ impl OmpWorkspace {
             host: None,
             binary: None,
             profile: None,
+            config: None,
             history: Vec::new(),
             sessions: Vec::new(),
             list: SessionListModel::default(),
             selected: None,
+            locked_settings: Vec::new(),
             unsafe_mode: None,
             notice: None,
             models: Models::Unknown,
@@ -702,6 +719,7 @@ impl OmpWorkspace {
             profile.clone(),
             HostLimits::default(),
         )));
+        self.config = Some(Arc::new(ConfigStore::new(binary.clone(), profile.clone())));
         self.binary = Some(binary);
         self.profile = Some(profile);
         self.rescan(cx);
@@ -1033,6 +1051,7 @@ impl OmpWorkspace {
                     rescan = true;
                 }
                 Effect::Rescan => rescan = true,
+                Effect::Resume => self.resume(id, None, true, None, cx),
             }
         }
         if rescan {
@@ -1190,6 +1209,69 @@ impl OmpWorkspace {
             }));
         }
         self.changed(cx);
+    }
+
+    /// `omp config` over the app's profile, once omp is found.
+    pub fn config_store(&self) -> Option<Arc<ConfigStore>> {
+        self.config.clone()
+    }
+
+    pub fn locked_settings(&self) -> &[String] {
+        &self.locked_settings
+    }
+
+    /// Holds `keys` (omp setting paths) against writes from the settings page.
+    pub fn set_locked_settings(&mut self, keys: Vec<String>, cx: &mut Context<Self>) {
+        if self.locked_settings != keys {
+            self.locked_settings = keys;
+            cx.notify();
+        }
+    }
+
+    /// Sessions with a child running, not on their way out.
+    pub fn live_sessions(&self) -> usize {
+        self.sessions
+            .iter()
+            .filter(|session| session.live() && !session.closing && !session.restarting)
+            .count()
+    }
+
+    /// Raises or clears the red "tools run without asking" banner from the
+    /// settings page's reading of the effective approval mode.
+    pub fn set_unsafe_mode(&mut self, mode: Option<String>, cx: &mut Context<Self>) {
+        if self.unsafe_mode != mode {
+            self.unsafe_mode = mode;
+            cx.notify();
+        }
+    }
+
+    /// Closes the child of each live session and opens it again, so it runs
+    /// on the current settings (omp reads most of them at start). A session
+    /// with a running turn is left alone unless `include_busy`: that turn
+    /// would be aborted. Returns how many were restarted.
+    pub fn restart_live_sessions(&mut self, include_busy: bool, cx: &mut Context<Self>) -> usize {
+        let mut restarted = 0;
+        for session in &mut self.sessions {
+            if session.closing || session.restarting || (session.busy() && !include_busy) {
+                continue;
+            }
+            let Some(handle) = session.handle.clone() else {
+                continue;
+            };
+            session.restarting = true;
+            restarted += 1;
+            let busy = session.busy();
+            drop(runtime::spawn(async move {
+                if busy {
+                    let _ = tokio::time::timeout(ABORT_WAIT, handle.client.abort()).await;
+                }
+                handle.client.close_shared(CLOSE_GRACE).await;
+            }));
+        }
+        if restarted > 0 {
+            self.changed(cx);
+        }
+        restarted
     }
 
     /// Ends the session's child (aborting a running turn first); the session
@@ -1684,6 +1766,18 @@ mod tests {
         session.closing = true;
         assert_eq!(end(&mut session, EndReason::Crashed), [Effect::Closed]);
         assert_eq!(session.phase, Phase::Ready);
+    }
+
+    #[test]
+    fn a_child_closed_for_a_restart_comes_back_and_is_no_crash() {
+        let mut session = session();
+        session.restarting = true;
+        assert_eq!(end(&mut session, EndReason::Crashed), [Effect::Resume]);
+        assert_eq!(session.phase, Phase::Ready);
+        assert!(!session.restarting);
+        // The next end is an ordinary one again.
+        assert_eq!(end(&mut session, EndReason::Crashed), [Effect::Rescan]);
+        assert!(matches!(session.phase, Phase::Crashed { .. }));
     }
 
     #[test]

@@ -2895,3 +2895,46 @@ omp:
     body: "Running turns: %{count}. Quitting stops them; omp saves each session first."
     stop_and_quit: Stop and quit
     closing: Closing omp...
+  settings:
+    title: omp settings
+    back: Back to sessions
+    loading: Reading the settings...
+    failed: "Could not read the settings: %{error}"
+    search: Search settings
+    search_results: Search results
+    search_none: No setting matches.
+    more: "Showing the first %{count} settings. Search to narrow them down."
+    nav:
+      all: All settings
+      terminal: Terminal UI (no effect here)
+    terminal_note: omp reads these for its terminal screen. They change nothing in this app.
+    page:
+      models: Models
+      providers: Providers
+      approval: Approval and tools
+      context: Context
+      retry: Retry
+      memory: Memory
+      mcp: MCP
+    reset: Reset
+    apply: Apply
+    set: Set
+    saving: Saving...
+    saved: Saved
+    unset: (not set)
+    locked: Another feature holds this setting while it is on. It cannot be changed here.
+    overridden: "Saved, but %{layer} still supplies the value that applies."
+    restart_hint: May need a session restart
+    restart_bar: Open sessions may need a restart to use these changes.
+    restart_none: No open session is running, so the next one starts with these changes.
+    restart_button: Restart live sessions
+    restart_confirm: "%{count} turns are still running. Restarting stops them."
+    restart_anyway: Stop and restart
+    restart_done: "Restarted %{count} sessions."
+    secret_set: Set. Type a new value to replace it.
+    secret_unset: Not set. Type a value to set it.
+    json_invalid: That is not valid JSON.
+    banner:
+      unsafe: "Tools run without asking: tools.approvalMode is %{mode}."
+      fix: Ask before running tools
+      invalid: "omp reports a problem with config.yml and uses its defaults: %{error}"

@@ -24,6 +24,8 @@ use crate::profile::ProfileDir;
 const TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_STDOUT: usize = 4 << 20;
 const MAX_STDERR: usize = 64 << 10;
+const MAX_NOTES: usize = 5;
+const MAX_NOTE_CHARS: usize = 300;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -84,6 +86,9 @@ impl fmt::Debug for SetOutcome {
     }
 }
 
+/// omp's words for a `config.yml` that does not parse.
+const INVALID_CONFIG: &str = "Settings config is invalid";
+
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
     /// omp refused (unknown key, invalid value); `valid_values` is filled for
@@ -102,6 +107,14 @@ pub enum ConfigError {
     /// only, never the text.
     #[error("unexpected omp config output: {0}")]
     Parse(String),
+}
+
+impl ConfigError {
+    /// omp refused because `config.yml` is not valid (it moves the file
+    /// aside, so the next call runs on defaults).
+    pub fn is_invalid_config(&self) -> bool {
+        matches!(self, ConfigError::Rejected { message, .. } if message.contains(INVALID_CONFIG))
+    }
 }
 
 fn parse_error(e: &serde_json::Error) -> ConfigError {
@@ -229,8 +242,23 @@ impl ConfigStore {
     }
 
     pub async fn list(&self) -> Result<Vec<SettingEntry>, ConfigError> {
-        let out = self.run(&["config", "list", "--json"]).await?;
-        parse_list(&String::from_utf8_lossy(&out))
+        Ok(self.list_with_notes().await?.0)
+    }
+
+    /// As [`ConfigStore::list`], plus what omp printed on stderr while it
+    /// succeeded (a warning about a `config.yml` it could not use, for one):
+    /// at most [`MAX_NOTES`] lines of [`MAX_NOTE_CHARS`] characters each.
+    pub async fn list_with_notes(&self) -> Result<(Vec<SettingEntry>, Vec<String>), ConfigError> {
+        let (out, err) = self.run_full(&["config", "list", "--json"]).await?;
+        let entries = parse_list(&String::from_utf8_lossy(&out))?;
+        let notes = String::from_utf8_lossy(&err)
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .take(MAX_NOTES)
+            .map(|line| line.chars().take(MAX_NOTE_CHARS).collect())
+            .collect();
+        Ok((entries, notes))
     }
 
     /// One setting. omp's `get` returns credentials unmasked (of any type,
@@ -330,6 +358,11 @@ impl ConfigStore {
     /// Runs `omp <args>` (argv vector, 10 s limit, cwd = profile root so no
     /// project `.omp/` applies) and returns stdout.
     async fn run(&self, args: &[&str]) -> Result<Vec<u8>, ConfigError> {
+        Ok(self.run_full(args).await?.0)
+    }
+
+    /// As [`ConfigStore::run`], with stderr of a successful run as well.
+    async fn run_full(&self, args: &[&str]) -> Result<(Vec<u8>, Vec<u8>), ConfigError> {
         let mut child = Command::new(&self.binary.path)
             .args(args)
             .env_clear()
@@ -356,7 +389,7 @@ impl ConfigStore {
             .await
             .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "omp config timed out"))??;
         if status.success() {
-            Ok(out)
+            Ok((out, err))
         } else {
             Err(rejection(&String::from_utf8_lossy(&err), &status))
         }
@@ -376,10 +409,15 @@ async fn read_capped(r: &mut (impl AsyncRead + Unpin), max: usize) -> Result<Vec
 /// Builds `Rejected` from omp's stderr: the first non-empty line without its
 /// `Error:` prefix, plus the list after `Valid values:` when present.
 fn rejection(stderr: &str, status: &std::process::ExitStatus) -> ConfigError {
+    // A `config.yml` omp cannot read comes with a stack trace ahead of the
+    // message: the message is the line that names the file.
     let line = stderr
         .lines()
         .map(str::trim)
-        .find(|l| !l.is_empty())
+        .find(|l| {
+            (l.starts_with("error: ") || l.starts_with("Error: ")) && l.contains(INVALID_CONFIG)
+        })
+        .or_else(|| stderr.lines().map(str::trim).find(|l| !l.is_empty()))
         .unwrap_or_default();
     let message = line
         .strip_prefix("Error: ")

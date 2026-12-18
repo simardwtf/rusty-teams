@@ -14,6 +14,7 @@ use gpui_kit::*;
 
 use super::composer::{self, SendMode};
 use super::new_session_dialog::{DialogPurpose, NewSessionDialog, NewSessionDialogEvent};
+use super::settings_page::{OmpSettingsEvent, OmpSettingsPage};
 use super::workspace::{
     OmpWorkspace, Phase, QuitPhase, Status, WorkspaceEvent, unsafe_banner, workspace_or_install,
 };
@@ -33,11 +34,6 @@ const COMPOSER_MAX_ROWS: usize = 8;
 /// The transcript follows new output while it is scrolled this close to its end.
 const FOLLOW_SLACK: f32 = 24.;
 
-pub enum OmpPanelEvent {
-    /// The Settings button: omp's own settings (built in a later task).
-    OpenSettings,
-}
-
 /// Markdown of a transcript row, kept while its text stays the same.
 pub(super) type MarkdownCache = HashMap<usize, (u64, Rc<Vec<Block>>)>;
 
@@ -48,6 +44,8 @@ pub struct OmpPanel {
     pub(super) composer_error: Option<String>,
     pub(super) path_input: Entity<InputState>,
     dialog: Option<Entity<NewSessionDialog>>,
+    /// omp's settings, shown in place of the sessions while open.
+    settings: Option<Entity<OmpSettingsPage>>,
     pub(super) transcript_scroll: ScrollHandle,
     pub(super) list_scroll: ScrollHandle,
     /// Open tool and thinking blocks: `tool:<call id>`, `thinking:<row>`.
@@ -57,8 +55,6 @@ pub struct OmpPanel {
     shown: Option<(String, usize, usize)>,
     _subscriptions: Vec<Subscription>,
 }
-
-impl EventEmitter<OmpPanelEvent> for OmpPanel {}
 
 impl OmpPanel {
     pub fn new(app: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -124,6 +120,7 @@ impl OmpPanel {
             composer_error: None,
             path_input,
             dialog: None,
+            settings: None,
             transcript_scroll: ScrollHandle::new(),
             list_scroll: ScrollHandle::new(),
             expanded: HashSet::new(),
@@ -236,8 +233,23 @@ impl OmpPanel {
         self.open_dialog(DialogPurpose::New, window, cx);
     }
 
-    pub(super) fn open_settings(&mut self, cx: &mut Context<Self>) {
-        cx.emit(OmpPanelEvent::OpenSettings);
+    /// Opens omp's settings in place of the sessions: from the Settings
+    /// button and from the red unsafe-approval-mode banner.
+    pub(super) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.is_some() {
+            return;
+        }
+        let workspace = self.workspace.clone();
+        let page = cx.new(|cx| OmpSettingsPage::new(workspace, window, cx));
+        let subscription = cx.subscribe(&page, |this, _, event: &OmpSettingsEvent, cx| {
+            match event {
+                OmpSettingsEvent::Close => this.settings = None,
+            }
+            cx.notify();
+        });
+        self._subscriptions.push(subscription);
+        self.settings = Some(page);
+        cx.notify();
     }
 
     pub(super) fn toggle(&mut self, key: String, cx: &mut Context<Self>) {
@@ -434,8 +446,8 @@ impl OmpPanel {
                         Button::new("omp-unsafe-settings")
                             .small()
                             .label(tr("common.settings"))
-                            .on_click(move |_, _, cx| {
-                                settings.update(cx, |this, cx| this.open_settings(cx))
+                            .on_click(move |_, window, cx| {
+                                settings.update(cx, |this, cx| this.open_settings(window, cx))
                             }),
                     )
                     .into_any_element(),
@@ -527,6 +539,17 @@ impl Render for OmpPanel {
             let workspace = self.workspace.clone();
             cx.defer(move |cx| workspace.update(cx, |workspace, cx| workspace.ensure_started(cx)));
         }
+        if let Some(settings) = self.settings.clone() {
+            return h_flex()
+                .debug_selector(|| PANEL_TAG.into())
+                .relative()
+                .flex_1()
+                .w_full()
+                .min_w_0()
+                .h_full()
+                .child(settings)
+                .into_any_element();
+        }
         let panel = cx.entity();
         let workspace_entity = self.workspace.clone();
         let workspace = workspace_entity.read(cx);
@@ -582,5 +605,6 @@ impl Render for OmpPanel {
             .child(div().w(px(1.)).h_full().flex_none().bg(theme::border()))
             .child(column)
             .children(self.dialog.clone())
+            .into_any_element()
     }
 }

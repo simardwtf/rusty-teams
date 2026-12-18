@@ -11,9 +11,9 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use state::omp::{GroupKind, SessionEntry};
 
-use super::SESSIONS_TAG;
 use super::panel::OmpPanel;
 use super::workspace::{OmpWorkspace, Status};
+use super::{SESSIONS_TAG, SETTINGS_BUTTON_TAG};
 use crate::i18n::tr;
 use crate::theme;
 
@@ -83,14 +83,16 @@ impl OmpPanel {
                     }),
             )
             .child(
-                Button::new("omp-settings")
-                    .ghost()
-                    .small()
-                    .icon(IconName::Settings)
-                    .tooltip(tr("common.settings"))
-                    .on_click(move |_, _, cx| {
-                        settings_panel.update(cx, |this, cx| this.open_settings(cx))
-                    }),
+                div().debug_selector(|| SETTINGS_BUTTON_TAG.into()).child(
+                    Button::new("omp-settings")
+                        .ghost()
+                        .small()
+                        .icon(IconName::Settings)
+                        .tooltip(tr("common.settings"))
+                        .on_click(move |_, window, cx| {
+                            settings_panel.update(cx, |this, cx| this.open_settings(window, cx))
+                        }),
+                ),
             );
         let search = div()
             .flex_none()

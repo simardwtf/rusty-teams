@@ -2,6 +2,7 @@ pub mod binary;
 pub mod client;
 pub mod config;
 pub mod daemon;
+pub mod enum_table;
 pub mod event;
 pub mod frame;
 pub mod history;
