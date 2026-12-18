@@ -415,7 +415,37 @@ async fn run_bash_prompt(bin: &Path, allow: bool) -> bool {
     exists
 }
 
+/// omp 19.8.2 and 19.7.1 label the session-wide bash answer
+/// "Approve bash for this session". The card withholds that answer by the
+/// word "session". A rename or a translation fails this.
 #[tokio::test]
+async fn a_tool_approval_labels_the_session_grant_in_english() {
+    let bin = require_omp!();
+    let sb = Sandbox::new(&bin);
+    let stub = StubProvider::start("true");
+    sb.write_stub_models(&stub.base_url());
+    let (client, mut events) = RpcClient::spawn(sb.config(&bin, &["--model", "stub/stub-model"]))
+        .await
+        .unwrap();
+    client.prompt("run it", None).await.unwrap();
+    let req = approval_request(&mut events).await;
+    let labels = req.options.join(" | ").to_ascii_lowercase();
+    assert!(
+        labels.contains("session"),
+        "the card matches the English word session; omp's labels are {:?}",
+        req.options
+    );
+    assert!(
+        req.options
+            .iter()
+            .any(|o| o.to_ascii_lowercase().starts_with("deny")
+                || o.to_ascii_lowercase().starts_with("reject")),
+        "{:?}",
+        req.options
+    );
+    client.close(Duration::from_secs(2)).await;
+}
+
 async fn approval_blocks_bash_until_answered() {
     let bin = require_omp!();
     assert!(
