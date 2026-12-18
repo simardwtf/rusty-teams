@@ -1056,38 +1056,49 @@ pub(crate) mod frames {
         let mut visual = VisualTestContext::from_window(handle, cx);
         visual.simulate_resize(size(px(1280.), px(800.)));
         collect(&mut visual, None);
-        let phone = visual.debug_bounds("rail/phone").expect("Phone on the app rail");
+        let phone = visual
+            .debug_bounds("rail/phone")
+            .expect("Phone on the app rail");
         visual.simulate_click(phone.center(), Default::default());
-        let check = |visual: &mut VisualTestContext, paths: &[&'static str]| {
-            for (width, height) in SIZES {
-                visual.simulate_resize(size(px(width), px(height)));
-                let mut tags = collect(visual, paths.last().copied());
-                tags.extend(paths.iter().filter_map(|path| visual.debug_bounds(path).map(|bounds| (*path, bounds))));
-                let mut expected = vec![MAIN, RAIL_TAG];
-                expected.extend_from_slice(paths);
-                let errors = violations(&tags, rectangle(0., 0., width, height), &expected);
-                assert!(errors.is_empty(), "{width}x{height}: {errors:?}");
-                assert!(visual.debug_bounds(SIDEBAR).is_none());
-            }
-        };
-        check(&mut visual, &[
-            "shell/islands/main/phone-header",
-            "shell/islands/main/phone-list",
-            "shell/islands/main/phone-thread",
-            "shell/islands/main/phone-thread/messages",
-            "shell/islands/main/phone-thread/composer",
-            "shell/islands/main/phone-thread/composer/input",
-            "shell/islands/main/phone-thread/composer/send",
-        ]);
+        let check =
+            |visual: &mut VisualTestContext, paths: &[&'static str]| {
+                for (width, height) in SIZES {
+                    visual.simulate_resize(size(px(width), px(height)));
+                    let mut tags = collect(visual, paths.last().copied());
+                    tags.extend(paths.iter().filter_map(|path| {
+                        visual.debug_bounds(path).map(|bounds| (*path, bounds))
+                    }));
+                    let mut expected = vec![MAIN, RAIL_TAG];
+                    expected.extend_from_slice(paths);
+                    let errors = violations(&tags, rectangle(0., 0., width, height), &expected);
+                    assert!(errors.is_empty(), "{width}x{height}: {errors:?}");
+                    assert!(visual.debug_bounds(SIDEBAR).is_none());
+                }
+            };
+        check(
+            &mut visual,
+            &[
+                "shell/islands/main/phone-header",
+                "shell/islands/main/phone-list",
+                "shell/islands/main/phone-thread",
+                "shell/islands/main/phone-thread/messages",
+                "shell/islands/main/phone-thread/composer",
+                "shell/islands/main/phone-thread/composer/input",
+                "shell/islands/main/phone-thread/composer/send",
+            ],
+        );
         let settings = visual.debug_bounds("phone/status").unwrap();
         visual.simulate_click(settings.center(), Default::default());
-        check(&mut visual, &[
-            "shell/islands/main/phone-header",
-            "shell/islands/main/phone-setup",
-            "shell/islands/main/phone-setup/email",
-            "shell/islands/main/phone-setup/password",
-            "shell/islands/main/phone-setup/save",
-        ]);
+        check(
+            &mut visual,
+            &[
+                "shell/islands/main/phone-header",
+                "shell/islands/main/phone-setup",
+                "shell/islands/main/phone-setup/email",
+                "shell/islands/main/phone-setup/password",
+                "shell/islands/main/phone-setup/save",
+            ],
+        );
     }
 
     #[gpui_kit::test]

@@ -1674,6 +1674,8 @@ impl Render for AppShell {
             calendar_open || calls_open || phone_open || quick_view_open || manage_team_open,
             cx,
         );
+        self.phone_panel
+            .update(cx, |panel, cx| panel.set_shown(phone_open, cx));
         let show_apps = rail_folded.then(|| self.show_apps_button(cx));
         let downloads = downloads_button(&self.state, window, cx);
         let settings_more = settings_more_button(&self.state, window, cx);

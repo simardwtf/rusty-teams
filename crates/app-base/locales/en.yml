@@ -455,6 +455,7 @@ rail:
   shortcut_calendar: Open Calendar
   shortcut_calls: Show Calls
   shortcut_agents: Open Agents
+  phone: Phone
 app_menu:
   about: "About %{app}"
   settings: Settings…
@@ -2797,3 +2798,71 @@ errors:
     devtools: "devtools: %{error}"
     parse: "unexpected response: %{error}"
     launch: "launch failed: %{error}"
+phone:
+  tab_messages: Messages
+  tab_calls: Calls
+  tab_status: Setup
+  conversations: Conversations
+  new: New message
+  from: From
+  to: To
+  number: Phone number
+  invalid: "Enter a phone number with its country code, for example +1 438 555 0100"
+  open: Open
+  select: Select a conversation or start a new message
+  message_placeholder: Write a message
+  send: Send
+  send_again: Send again
+  send_again_warning: "The first attempt may already have been delivered. Sending again can deliver the message twice."
+  retry: Retry
+  refresh: Refresh
+  pause: Pause sending
+  resume: Resume sending
+  paused: Sending is paused. Messages wait in the queue.
+  daily_warn: You are close to today's SMS limit.
+  daily_limit: The daily SMS limit is reached. Sending resumes as earlier messages leave the 24-hour window.
+  loading: Loading…
+  synced: Up to date
+  offline: Offline, retrying
+  attention: Needs attention
+  enabled: SMS enabled
+  disabled: SMS not enabled
+  no_numbers: No phone numbers found on this VoIP.ms account
+  no_calls: No calls yet
+  incoming: Incoming
+  outgoing: Outgoing
+  answered: Answered
+  declined: Declined
+  missed: Missed
+  failed: Failed
+  unfinished: Unfinished
+  general: Phone settings
+  state_sending: Sending…
+  state_sent: Sent
+  state_not_confirmed: Not confirmed
+  state_failed: Failed
+  state_will_send: Will send when online
+  error:
+    database: The phone database could not be read or written
+    keyring: The password could not be saved in or read from the system keyring
+    numbers: The phone numbers of this account could not be loaded
+    send: The message could not be sent
+    not_a_number: Messages can only be sent to phone numbers
+  setup:
+    title: VoIP.ms account
+    email: API email
+    password: API password
+    demo: Demo data only, nothing is sent
+    invalid: VoIP.ms rejected the API email or password
+    no_ip: VoIP.ms did not accept this connection and the public IP address could not be determined
+    allowlist: "Allow %{ip} in your VoIP.ms account under Main Menu, SOAP and REST/JSON API, Enable IP Address, then retry."
+    ddns: If your IP address changes often, use a dynamic DNS name for the API allowlist.
+    device: Use one VoIP.ms sub account per device, so that each device registers on its own.
+    certificate_rejected: The server certificate was rejected
+    install:
+      linux: "Install %{package} (version %{min_version} or newer) with your package manager, for example: sudo apt install %{package}"
+      macos: "Install %{package} (version %{min_version} or newer) with Homebrew: brew install %{package}"
+      other: "Install %{package} (version %{min_version} or newer) and restart the app"
+  calls:
+    engine_restarted: The phone engine restarted, calls were ended
+    engine_stopped: The phone engine stopped, calls were ended

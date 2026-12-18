@@ -497,9 +497,20 @@ fn phone_api_user_survives_restart_only_for_its_account() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("phone.db");
     let store = PhoneStore::open(&path).unwrap();
-    store.upsert_account(DEFAULT_ACCOUNT, "voipms", "VoIP.ms", "owner@example.com", Utc::now()).unwrap();
+    store
+        .upsert_account(
+            DEFAULT_ACCOUNT,
+            "voipms",
+            "VoIP.ms",
+            "owner@example.com",
+            Utc::now(),
+        )
+        .unwrap();
     drop(store);
     let reopened = PhoneStore::open(&path).unwrap();
-    assert_eq!(reopened.api_user(DEFAULT_ACCOUNT).unwrap().as_deref(), Some("owner@example.com"));
+    assert_eq!(
+        reopened.api_user(DEFAULT_ACCOUNT).unwrap().as_deref(),
+        Some("owner@example.com")
+    );
     assert_eq!(reopened.api_user("other").unwrap(), None);
 }

@@ -93,11 +93,14 @@ pub(crate) fn ensure_tx(
 
 impl PhoneStore {
     pub fn api_user(&self, account: &str) -> Result<Option<String>> {
-        Ok(self.conn().query_row(
-            "SELECT api_user FROM phone_accounts WHERE id = ?1",
-            [account],
-            |row| row.get(0),
-        ).optional()?)
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT api_user FROM phone_accounts WHERE id = ?1",
+                [account],
+                |row| row.get(0),
+            )
+            .optional()?)
     }
 
     pub fn ensure_conversation(

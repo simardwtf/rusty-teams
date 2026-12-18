@@ -455,6 +455,7 @@ rail:
   shortcut_calendar: Kalender öffnen
   shortcut_calls: Anrufe anzeigen
   shortcut_agents: Agents öffnen
+  phone: Telefon
 app_menu:
   about: "Über %{app}"
   settings: Einstellungen…
@@ -2797,3 +2798,71 @@ errors:
     devtools: "DevTools: %{error}"
     parse: "unerwartete Antwort: %{error}"
     launch: "Start fehlgeschlagen: %{error}"
+phone:
+  tab_messages: Nachrichten
+  tab_calls: Anrufe
+  tab_status: Einrichtung
+  conversations: Unterhaltungen
+  new: Neue Nachricht
+  from: Von
+  to: An
+  number: Telefonnummer
+  invalid: "Geben Sie eine Telefonnummer mit Landesvorwahl ein, zum Beispiel +1 438 555 0100"
+  open: Öffnen
+  select: Wählen Sie eine Unterhaltung oder beginnen Sie eine neue Nachricht
+  message_placeholder: Nachricht schreiben
+  send: Senden
+  send_again: Erneut senden
+  send_again_warning: "Der erste Versuch wurde möglicherweise bereits zugestellt. Beim erneuten Senden kann die Nachricht doppelt ankommen."
+  retry: Erneut versuchen
+  refresh: Aktualisieren
+  pause: Senden pausieren
+  resume: Senden fortsetzen
+  paused: Das Senden ist pausiert. Nachrichten warten in der Warteschlange.
+  daily_warn: Sie nähern sich dem heutigen SMS-Limit.
+  daily_limit: Das tägliche SMS-Limit ist erreicht. Das Senden geht weiter, sobald ältere Nachrichten das 24-Stunden-Fenster verlassen.
+  loading: Wird geladen…
+  synced: Aktuell
+  offline: Offline, neuer Versuch folgt
+  attention: Erfordert Aufmerksamkeit
+  enabled: SMS aktiviert
+  disabled: SMS nicht aktiviert
+  no_numbers: Für dieses VoIP.ms-Konto wurden keine Telefonnummern gefunden
+  no_calls: Noch keine Anrufe
+  incoming: Eingehend
+  outgoing: Ausgehend
+  answered: Angenommen
+  declined: Abgelehnt
+  missed: Verpasst
+  failed: Fehlgeschlagen
+  unfinished: Unvollständig
+  general: Telefoneinstellungen
+  state_sending: Wird gesendet…
+  state_sent: Gesendet
+  state_not_confirmed: Nicht bestätigt
+  state_failed: Fehlgeschlagen
+  state_will_send: Wird gesendet, sobald eine Verbindung besteht
+  error:
+    database: Die Telefondatenbank konnte nicht gelesen oder geschrieben werden
+    keyring: Das Passwort konnte nicht im System-Schlüsselbund gespeichert oder daraus gelesen werden
+    numbers: Die Telefonnummern dieses Kontos konnten nicht geladen werden
+    send: Die Nachricht konnte nicht gesendet werden
+    not_a_number: Nachrichten können nur an Telefonnummern gesendet werden
+  setup:
+    title: VoIP.ms-Konto
+    email: API-E-Mail
+    password: API-Passwort
+    demo: Nur Demodaten, es wird nichts gesendet
+    invalid: VoIP.ms hat die API-E-Mail oder das Passwort abgelehnt
+    no_ip: VoIP.ms hat diese Verbindung nicht akzeptiert, und die öffentliche IP-Adresse konnte nicht ermittelt werden
+    allowlist: "Erlauben Sie %{ip} in Ihrem VoIP.ms-Konto unter Hauptmenü, SOAP und REST/JSON API, IP-Adresse aktivieren, und versuchen Sie es dann erneut."
+    ddns: Ändert sich Ihre IP-Adresse häufig, verwenden Sie für die API-Freigabe einen dynamischen DNS-Namen.
+    device: Verwenden Sie pro Gerät ein eigenes VoIP.ms-Unterkonto, damit sich jedes Gerät selbst registriert.
+    certificate_rejected: Das Serverzertifikat wurde abgelehnt
+    install:
+      linux: "Installieren Sie %{package} (Version %{min_version} oder neuer) mit Ihrer Paketverwaltung, zum Beispiel: sudo apt install %{package}"
+      macos: "Installieren Sie %{package} (Version %{min_version} oder neuer) mit Homebrew: brew install %{package}"
+      other: "Installieren Sie %{package} (Version %{min_version} oder neuer) und starten Sie die App neu"
+  calls:
+    engine_restarted: Die Telefon-Engine wurde neu gestartet, Anrufe wurden beendet
+    engine_stopped: Die Telefon-Engine wurde gestoppt, Anrufe wurden beendet

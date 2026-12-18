@@ -307,14 +307,21 @@ fn demo_seed_has_mixed_states() {
 #[test]
 fn returned_send_is_not_pinned_offline_after_a_claim_or_successful_poll() {
     let store = PhoneStore::open_in_memory().unwrap();
-    let conv = store.ensure_conversation(DEFAULT_ACCOUNT, &num("+1 438 555 0100"), &num("+1 438 555 0101")).unwrap();
+    let conv = store
+        .ensure_conversation(
+            DEFAULT_ACCOUNT,
+            &num("+1 438 555 0100"),
+            &num("+1 438 555 0101"),
+        )
+        .unwrap();
     let id = store.insert_outgoing(conv, "test").unwrap();
     let mut m = model(&store);
     m.load_thread(&store, conv).unwrap();
     m.send_returned(id);
     assert_eq!(m.thread(conv)[0].status, RowStatus::WillSendOnline);
     store.claim_for_send(id).unwrap();
-    m.apply_event(&store, &SyncEvent::MessageChanged(id)).unwrap();
+    m.apply_event(&store, &SyncEvent::MessageChanged(id))
+        .unwrap();
     store.unclaim(id).unwrap();
     m.reload(&store).unwrap();
     assert_eq!(m.thread(conv)[0].status, RowStatus::Sending);
@@ -326,7 +333,14 @@ fn returned_send_is_not_pinned_offline_after_a_claim_or_successful_poll() {
 #[test]
 fn debug_omits_private_message_text() {
     let store = PhoneStore::open_in_memory().unwrap();
-    store.upsert_provider(&incoming("1", num("+1 438 555 0101").into(), "private content", 0)).unwrap();
+    store
+        .upsert_provider(&incoming(
+            "1",
+            num("+1 438 555 0101").into(),
+            "private content",
+            0,
+        ))
+        .unwrap();
     let mut m = model(&store);
     let conv = m.conversations()[0].id;
     m.load_thread(&store, conv).unwrap();
