@@ -6,6 +6,7 @@ use std::time::{Duration, SystemTime};
 
 use ::omp::{Event, SessionSummary, UiAnswer, UiRequest};
 use serde_json::{Value, json};
+use state::omp::{PickerRow, SessionAction, branch_rows, tree_rows};
 
 use super::workspace::{ModelRow, OmpSession, OmpWorkspace, Phase};
 
@@ -75,6 +76,29 @@ pub fn sessions() -> (Vec<OmpSession>, Vec<SessionSummary>, String) {
             tool_call(BASH_CALL, "bash", json!({"command":"cargo test -p parser"})),
         ])),
     ]);
+    // Two subagents the turn started: one still reading, one done.
+    for frame in [
+        json!({"type":"subagent_lifecycle","payload":{"id":"Imports","agent":"task","agentSource":"bundled","index":0,"status":"started"}}),
+        json!({"type":"subagent_progress","payload":{"index":0,"agent":"task","agentSource":"bundled","task":"Complete assignment thoroughly:\n\nList every file that imports parse::lex","assignment":"List every file that imports parse::lex","progress":{"id":"Imports","status":"running","currentTool":"grep"}}}),
+        json!({"type":"subagent_lifecycle","payload":{"id":"Docs","agent":"task","agentSource":"bundled","index":1,"status":"started"}}),
+        json!({"type":"subagent_progress","payload":{"index":1,"agent":"task","agentSource":"bundled","task":"Complete assignment thoroughly:\n\nCheck the docs for mentions of the old lexer path","assignment":"Check the docs for mentions of the old lexer path","progress":{"id":"Docs","status":"completed"}}}),
+        json!({"type":"subagent_lifecycle","payload":{"id":"Docs","agent":"task","agentSource":"bundled","index":1,"status":"completed"}}),
+    ] {
+        busy.transcript.apply(&agent(frame));
+    }
+    busy.transcript.load_subagent_messages(
+        "Imports",
+        &[assistant(json!([
+            {"type":"text","text":"Searching the workspace for uses of `parse::lex`."},
+            tool_call("demo-sub-grep", "grep", json!({"pattern":"parse::lex"})),
+        ]))],
+    );
+    busy.transcript.load_subagent_messages(
+        "Docs",
+        &[assistant(
+            json!([{"type":"text","text":"No page mentions the old path. Nothing to change."}]),
+        )],
+    );
     busy.set_busy(true);
     busy.approvals.push(UiRequest {
         id: APPROVAL_ID.to_owned(),
@@ -244,4 +268,27 @@ pub fn settings() -> Vec<::omp::SettingEntry> {
         "theme.dark": {"value": "dark", "type": "string", "description": "Terminal color theme"}
     });
     ::omp::parse_list(&json.to_string()).expect("the demo settings parse")
+}
+
+/// The entries the demo's Branch and Tree pickers offer.
+pub fn picker_rows(action: SessionAction) -> Vec<PickerRow> {
+    match action {
+        SessionAction::Tree => tree_rows(&json!({
+            "leafId": "a3",
+            "tree": [{
+                "entry": {"id":"u1","type":"message","message":{"role":"user","content":"Split lex() out of parse.rs into its own module."}},
+                "children": [{
+                    "entry": {"id":"a1","type":"message","message":{"role":"assistant","content":[{"type":"text","text":"I'll start by reading parse.rs."}]}},
+                    "children": [
+                        {"entry":{"id":"a2","type":"message","message":{"role":"assistant","content":[{"type":"text","text":"Moved lex() to src/lex.rs and updated the imports."}]}},"children":[]},
+                        {"entry":{"id":"a3","type":"message","message":{"role":"assistant","content":[{"type":"text","text":"Kept lex() in place and added a lex module that re-exports it."}]}},"children":[]}
+                    ]
+                }]
+            }]
+        })),
+        _ => branch_rows(&json!([
+            {"entryId":"u1","text":"Split lex() out of parse.rs into its own module and keep the tests green."},
+            {"entryId":"u2","text":"Run the tests again"}
+        ])),
+    }
 }

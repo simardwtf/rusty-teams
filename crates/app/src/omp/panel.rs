@@ -44,6 +44,12 @@ pub struct OmpPanel {
     pub(super) composer_input: Entity<TextareaState>,
     pub(super) composer_error: Option<String>,
     pub(super) path_input: Entity<InputState>,
+    /// The name field that takes the action bar's place while renaming.
+    pub(super) rename_input: Entity<InputState>,
+    pub(super) renaming: bool,
+    /// The message box under the subagent being steered, and which one.
+    pub(super) steer_input: Entity<InputState>,
+    pub(super) steering: Option<String>,
     dialog: Option<Entity<NewSessionDialog>>,
     /// omp's settings, shown in place of the sessions while open.
     settings: Option<Entity<OmpSettingsPage>>,
@@ -72,6 +78,12 @@ impl OmpPanel {
         });
         let path_input =
             cx.new(|cx| InputState::new(window, cx).placeholder(tr("omp.setup.path_placeholder")));
+        let rename_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(tr("omp.actions.rename_placeholder"))
+        });
+        let steer_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(tr("omp.subagents.steer_placeholder"))
+        });
         let configured = workspace.read(cx).binary_path(cx);
         if let Some(path) = configured {
             path_input.update(cx, |input, cx| {
@@ -115,6 +127,24 @@ impl OmpPanel {
                     _ => {}
                 },
             ),
+            cx.subscribe_in(
+                &rename_input,
+                window,
+                |this, _, event: &InputEvent, window, cx| {
+                    if let InputEvent::PressEnter { .. } = event {
+                        this.commit_rename(window, cx);
+                    }
+                },
+            ),
+            cx.subscribe_in(
+                &steer_input,
+                window,
+                |this, _, event: &InputEvent, window, cx| {
+                    if let InputEvent::PressEnter { .. } = event {
+                        this.send_steer(window, cx);
+                    }
+                },
+            ),
         ];
         OmpPanel {
             workspace,
@@ -122,6 +152,10 @@ impl OmpPanel {
             composer_input,
             composer_error: None,
             path_input,
+            rename_input,
+            renaming: false,
+            steer_input,
+            steering: None,
             dialog: None,
             settings: None,
             providers: None,
@@ -288,6 +322,8 @@ impl OmpPanel {
         if changed_session {
             self.markdown.clear();
             self.expanded.clear();
+            self.renaming = false;
+            self.steering = None;
             self.transcript_scroll.scroll_to_bottom();
         } else if self
             .shown
@@ -345,6 +381,7 @@ impl OmpPanel {
                                 .child(detail),
                         ),
                 )
+                .children(self.action_menu(workspace, id, panel))
                 .child(
                     Button::new("omp-close-session")
                         .ghost()
@@ -616,8 +653,10 @@ impl Render for OmpPanel {
                     self.follow_output(&id, row_count, tail);
                     column
                         .children(self.header(workspace, &id, &panel))
+                        .children(self.rename_bar(&panel))
                         .children(self.session_banner(workspace, &id, &panel))
                         .child(self.transcript(workspace, &id, &panel, cx))
+                        .children(self.subagents_panel(workspace, &id, &panel, cx))
                         .children(self.approvals(workspace, &id, &panel))
                         .child(self.composer(busy, &panel))
                 }
@@ -637,6 +676,7 @@ impl Render for OmpPanel {
             .child(list)
             .child(div().w(px(1.)).h_full().flex_none().bg(theme::border()))
             .child(column)
+            .children(self.action_picker(workspace, &panel))
             .children(self.dialog.clone())
             .into_any_element()
     }

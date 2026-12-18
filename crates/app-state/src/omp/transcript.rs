@@ -1,6 +1,8 @@
 use ::omp::{Event, PromptStatus};
 use serde_json::Value;
 
+use super::subagents::{SubagentModel, SubagentRow, TailLine};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolStatus {
     /// The model has written the call; omp has not started it (it may be
@@ -63,6 +65,9 @@ pub const OUTPUT_CUT_MARKER: &str = "[…]\n";
 #[derive(Debug, Default)]
 pub struct TranscriptModel {
     rows: Vec<Row>,
+    /// The session's subagents; not part of the transcript rows, which stay
+    /// the main agent's own.
+    subagents: SubagentModel,
     /// Row of the assistant message being streamed.
     streaming: Option<usize>,
     /// `messageId` of the last assistant message that ended, so a repeated
@@ -75,6 +80,31 @@ const SUMMARY_MAX_CHARS: usize = 120;
 impl TranscriptModel {
     pub fn rows(&self) -> &[Row] {
         &self.rows
+    }
+
+    /// Subagents the session started, in the order they began.
+    pub fn subagents(&self) -> &[SubagentRow] {
+        self.subagents.rows()
+    }
+
+    /// The newest lines of subagent `id`'s own transcript.
+    pub fn subagent_tail(&self, id: &str) -> &[TailLine] {
+        self.subagents.tail(id)
+    }
+
+    /// Takes the `subagents` of a `get_subagents` answer.
+    pub fn load_subagents(&mut self, subagents: &[Value]) {
+        self.subagents.load_snapshot(subagents);
+    }
+
+    /// Takes the `messages` of a `get_subagent_messages` answer for `id`.
+    pub fn load_subagent_messages(&mut self, id: &str, messages: &[Value]) {
+        self.subagents.load_messages(id, messages);
+    }
+
+    /// Forgets the subagents: the child that ran them is gone.
+    pub fn clear_subagents(&mut self) {
+        self.subagents.clear();
     }
 
     pub fn apply(&mut self, ev: &Event) {
@@ -104,6 +134,9 @@ impl TranscriptModel {
             "tool_execution_update" => self.tool_update(raw),
             "tool_execution_end" => self.tool_end(raw),
             "todo_auto_clear" => self.set_todos(Vec::new()),
+            "subagent_lifecycle" | "subagent_progress" | "subagent_event" => {
+                self.subagents.apply(kind, raw)
+            }
             _ => {}
         }
     }

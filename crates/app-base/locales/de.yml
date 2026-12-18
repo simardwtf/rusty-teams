@@ -3016,3 +3016,50 @@ omp:
     overridden: "%{layer} setzt den Freigabemodus von omp ebenfalls. Sitzungen starten trotzdem mit always-ask."
     restarted: "%{count} offene Sitzungen für die Änderung neu gestartet."
     failed: "Die Teams-Brücke liess sich nicht umschalten: %{error}"
+  actions:
+    menu: Sitzungsaktionen
+    fork: Abzweigen
+    fork_hint: Diese Sitzung in eine neue kopieren und dort weitermachen.
+    branch: Verzweigen
+    branch_hint: Eine neue Sitzung ab einer deiner früheren Nachrichten beginnen.
+    tree: Verlauf
+    tree_hint: Zu einem früheren Punkt dieser Sitzung zurückgehen.
+    compact: Verdichten
+    compact_hint: Das Gespräch zusammenfassen, um Kontext freizugeben.
+    handoff: Übergeben
+    handoff_hint: In einer frischen Sitzung weitermachen, die mit einer Zusammenfassung beginnt.
+    export: Exportieren
+    export_hint: Die Sitzung als HTML-Datei im Download-Ordner speichern.
+    rename: Umbenennen
+    rename_hint: Der Sitzung einen Namen geben.
+    rename_placeholder: Name der Sitzung
+    rename_save: Speichern
+    busy: Warte, bis die Sitzung ruht.
+    working: Läuft...
+    not_live: Diese Sitzung läuft nicht. Sende eine Nachricht, um sie zu wecken.
+    compacted: "Das Gespräch wurde verdichtet (vorher %{tokens} Tokens)."
+    compacted_plain: Das Gespräch wurde verdichtet.
+    exported: "Exportiert nach %{path}"
+    moved_unknown: Die Sitzung ist in eine neue Datei gewechselt, die das Panel nicht zuordnen konnte. Du findest sie in der Sitzungsliste.
+    demo_tree: "Demo: Die Sitzung würde zum gewählten Punkt wechseln."
+    picker_branch: Ab einer Nachricht verzweigen
+    picker_tree: Zu einem Punkt der Sitzung gehen
+    picker_loading: Die Sitzung wird gelesen...
+    picker_failed: "Die Sitzung liess sich nicht lesen: %{error}"
+    picker_none: Noch nichts zur Auswahl.
+    picker_current: aktuell
+  subagents:
+    title: Subagenten
+    working: "%{count} aktiv"
+    none_working: alle beendet
+    pending: Wartet
+    running: Arbeitet
+    completed: Fertig
+    failed: Fehlgeschlagen
+    aborted: Gestoppt
+    steer: Lenken
+    steer_placeholder: Sag dem Subagenten, was er anders machen soll
+    cancel: Stoppen
+    tail_empty: Von diesem Subagenten ist noch nichts da.
+    failed_command: "Der Subagent hat das nicht angenommen: %{error}"
+    demo_steered: "Demo: Die Nachricht ginge an den Subagenten."

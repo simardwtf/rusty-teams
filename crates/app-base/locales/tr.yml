@@ -3020,3 +3020,50 @@ omp:
     overridden: "%{layer} also sets omp's approval mode. Sessions still start in always-ask."
     restarted: "Restarted %{count} open sessions for the change."
     failed: "Could not change the Teams bridge: %{error}"
+  actions:
+    menu: Session actions
+    fork: Fork
+    fork_hint: Copy this session into a new one and continue there.
+    branch: Branch
+    branch_hint: Start a new session from one of your earlier messages.
+    tree: Tree
+    tree_hint: Go back to an earlier point of this session.
+    compact: Compact
+    compact_hint: Summarize the conversation to free up context.
+    handoff: Hand off
+    handoff_hint: Continue in a fresh session that starts from a summary.
+    export: Export
+    export_hint: Save the session as an HTML file in your downloads folder.
+    rename: Rename
+    rename_hint: Give the session a name.
+    rename_placeholder: Session name
+    rename_save: Save
+    busy: Wait until the session is idle.
+    working: Working...
+    not_live: This session is not running. Send a message to wake it up.
+    compacted: "Compacted the conversation (%{tokens} tokens before)."
+    compacted_plain: Compacted the conversation.
+    exported: "Exported to %{path}"
+    moved_unknown: The session moved to a new file the panel could not identify. Find it in the session list.
+    demo_tree: "Demo: the session would move to the chosen point."
+    picker_branch: Branch from a message
+    picker_tree: Go to a point in the session
+    picker_loading: Reading the session...
+    picker_failed: "Could not read the session: %{error}"
+    picker_none: Nothing to choose yet.
+    picker_current: current
+  subagents:
+    title: Subagents
+    working: "%{count} working"
+    none_working: all finished
+    pending: Waiting
+    running: Working
+    completed: Done
+    failed: Failed
+    aborted: Stopped
+    steer: Steer
+    steer_placeholder: Tell the subagent what to do differently
+    cancel: Stop
+    tail_empty: Nothing from this subagent yet.
+    failed_command: "The subagent did not take that: %{error}"
+    demo_steered: "Demo: the message would go to the subagent."

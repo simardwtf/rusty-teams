@@ -21,7 +21,7 @@ use ::omp::{
 };
 use gpui_kit::*;
 use serde_json::{Value, json};
-use state::omp::{ApprovalQueue, BridgeModel, SessionListModel, TranscriptModel};
+use state::omp::{ApprovalQueue, BridgeModel, SessionActions, SessionListModel, TranscriptModel};
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
@@ -38,7 +38,7 @@ const DEFAULT_ACCOUNT: &str = "default";
 /// Events applied in one UI update.
 const EVENT_BATCH: usize = 256;
 /// Time a closed session's child gets to exit before it is killed.
-const CLOSE_GRACE: Duration = Duration::from_secs(5);
+pub(super) const CLOSE_GRACE: Duration = Duration::from_secs(5);
 const ABORT_WAIT: Duration = Duration::from_secs(5);
 /// Longest the app's quit waits for `shutdown(true)`: abort, close, daemon.
 const QUIT_WAIT: Duration = Duration::from_secs(8);
@@ -165,22 +165,24 @@ pub struct OmpSession {
     pending: Option<Outgoing>,
     /// A message that did not reach omp, for the composer once this session
     /// is shown.
-    unsent: Option<String>,
+    pub(super) unsent: Option<String>,
     pub transcript: TranscriptModel,
     pub approvals: ApprovalQueue,
+    /// What the action bar may do, and its entry picker.
+    pub actions: SessionActions,
     pub phase: Phase,
-    handle: Option<SessionHandle>,
+    pub(super) handle: Option<SessionHandle>,
     /// A prompt was sent and its `prompt_result` has not come.
     prompt_pending: bool,
     /// Between `agent_start` and `agent_end`.
     agent_running: bool,
     /// The user closed it; its end is not a crash.
-    closing: bool,
+    pub(super) closing: bool,
     /// Its child was closed to start a new one on the current settings.
     restarting: bool,
     last_activity: Instant,
     /// Which child the events belong to: a resume makes a new one.
-    generation: u64,
+    pub(super) generation: u64,
     _pump: Option<Task<()>>,
 }
 
@@ -195,6 +197,7 @@ impl OmpSession {
             unsent: None,
             transcript: TranscriptModel::default(),
             approvals: ApprovalQueue::default(),
+            actions: SessionActions::default(),
             phase,
             handle: None,
             prompt_pending: false,
@@ -276,6 +279,7 @@ impl OmpSession {
             Event::PromptResult { .. } => self.prompt_pending = false,
             Event::SessionSettled => {
                 self.set_busy(false);
+                self.actions.settled();
                 effects.push(Effect::Rescan);
             }
             Event::Exited(info) => {
@@ -650,7 +654,7 @@ impl OmpWorkspace {
         self.list = SessionListModel::build(&open, &self.history, SystemTime::now());
     }
 
-    fn changed(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn changed(&mut self, cx: &mut Context<Self>) {
         self.rebuild_list();
         cx.notify();
     }
@@ -882,6 +886,9 @@ impl OmpWorkspace {
                     return;
                 };
                 session.phase = Phase::Ready;
+                if events.is_some() {
+                    session.transcript.clear_subagents();
+                }
                 if model.is_some() {
                     session.model = model;
                 }
@@ -998,7 +1005,11 @@ impl OmpWorkspace {
                 .bridge
                 .as_ref()
                 .is_some_and(|bridge| bridge.pinned_approval_mode().is_none());
+        let fresh = events.is_some().then(|| handle.client.clone());
         self.attach_events(id, handle, events, cx);
+        if let Some(client) = fresh {
+            self.watch_subagents(id, client, cx);
+        }
         if stale {
             self.restart_sessions(true, |session| session.id == id, cx);
         }

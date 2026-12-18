@@ -299,7 +299,9 @@ pub(crate) mod frames {
         crate::omp::SESSIONS_TAG,
         crate::omp::SESSION_TAG,
         crate::omp::HEADER_TAG,
+        crate::omp::ACTIONS_TAG,
         crate::omp::TRANSCRIPT_TAG,
+        crate::omp::SUBAGENTS_TAG,
         crate::omp::APPROVALS_TAG,
         crate::omp::COMPOSER_TAG,
     ];
