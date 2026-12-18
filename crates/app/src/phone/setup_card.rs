@@ -85,7 +85,8 @@ impl PhonePanel {
         let email = self.email.read(cx).value().trim().to_owned();
         let password = self.password.update(cx, |field, cx| {
             let secret = Secret::new(field.value().to_string());
-            // set_value also clears undo history; do not wait for the keyring to reply.
+            // set_value is the public clear: it empties the text and the undo stack.
+            // InputState has no separate public history-clear method.
             field.set_value("", window, cx);
             secret
         });
@@ -363,5 +364,54 @@ mod tests {
             ]
         );
         assert!(lines[1].0.contains("Calls stay off"));
+    }
+
+    struct PasswordHolder {
+        input: gpui_kit::Entity<gpui_kit::component::input::InputState>,
+    }
+
+    impl gpui_kit::Render for PasswordHolder {
+        fn render(
+            &mut self,
+            _: &mut gpui_kit::Window,
+            _: &mut gpui_kit::Context<Self>,
+        ) -> impl gpui_kit::IntoElement {
+            gpui_kit::component::input::Input::new(&self.input)
+                .content_type(gpui_kit::component::input::InputContentType::Password)
+        }
+    }
+
+    /// `set_value("")` is the public clear. It must drop the typed secret from undo.
+    #[gpui_kit::test]
+    fn saving_the_api_password_drops_it_from_undo(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::AppContext as _;
+        use gpui_kit::component::input::InputState;
+        cx.update(gpui_kit::init);
+        let secret = "api-secret-undo";
+        let (view, window_cx) = cx.add_window_view(|window, cx| {
+            let input = cx.new(|cx| InputState::new(window, cx).masked(true));
+            PasswordHolder { input }
+        });
+        window_cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.input.update(cx, |field, cx| field.focus(window, cx));
+            });
+            window.draw(cx).clear(cx);
+            for ch in secret.chars() {
+                window.dispatch_keystroke(gpui_kit::Keystroke::parse(&ch.to_string()).unwrap(), cx);
+            }
+            view.update(cx, |this, cx| {
+                assert_eq!(this.input.read(cx).value().as_ref(), secret);
+                this.input
+                    .update(cx, |field, cx| field.set_value("", window, cx));
+            });
+            window.dispatch_keystroke(gpui_kit::Keystroke::parse("ctrl-z").unwrap(), cx);
+            view.update(cx, |this, cx| {
+                assert!(
+                    !this.input.read(cx).value().contains(secret),
+                    "undo restored the API password"
+                );
+            });
+        });
     }
 }
