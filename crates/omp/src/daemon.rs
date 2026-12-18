@@ -10,9 +10,11 @@
 //! omp's daemon runs without them and is never matched.
 
 use crate::{OmpBinary, ProfileDir};
+#[cfg(unix)]
 use std::time::Duration;
 
 /// How long [`stop_daemon`] waits for the daemon to exit after SIGTERM.
+#[cfg(unix)]
 const STOP_GRACE: Duration = Duration::from_secs(5);
 
 #[derive(Debug, thiserror::Error)]
