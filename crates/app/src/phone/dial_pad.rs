@@ -159,7 +159,10 @@ impl DialPad {
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.mode == PadMode::Dial {
             let text = self.text(cx);
-            self.dial(text, window, cx);
+            // The field already says why an emergency number does not go out.
+            if typed(&text) != Typed::Emergency {
+                self.dial(text, window, cx);
+            }
         }
     }
 
@@ -278,7 +281,8 @@ impl Render for DialPad {
                 .into_any_element();
         }
         let text = self.text(cx);
-        let emergency = typed(&text) == Typed::Emergency || self.error == Some(EMERGENCY);
+        // Only the field: an emergency number dialled from a thread shows in the panel banner.
+        let emergency = typed(&text) == Typed::Emergency;
         let call = typed(&text) == Typed::Number && self.can_dial(&view);
         let other_error = self.error.filter(|error| *error != EMERGENCY);
         v_flex()

@@ -246,6 +246,9 @@ struct Worker {
     calls: Option<Calls>,
     /// Ended calls already in the history list.
     ended: HashSet<CallId>,
+    starter: CallStarter,
+    /// The call engine start in flight; its outcome is picked up by the run loop.
+    starting: Option<tokio::task::JoinHandle<CallsStart>>,
     view: Snapshot,
 }
 
@@ -405,8 +408,153 @@ pub(super) fn demo_snapshot() -> Snapshot {
     view
 }
 
+/// What a call engine start produced: the service, when one started, and what the setup card
+/// says.
+pub(super) struct CallsStart {
+    calls: Option<Calls>,
+    sip: SipView,
+}
+
+/// What a start needs, copied from the worker when the start begins.
+pub(super) struct StartRequest {
+    demo: bool,
+    store: PhoneStore,
+    has_account: bool,
+    numbers: Arc<[ProviderNumber]>,
+}
+
+/// Starts the call engine. Injected so tests can hold a start open or fake the engine.
+pub(super) type CallStarter = Arc<
+    dyn Fn(StartRequest) -> std::pin::Pin<Box<dyn std::future::Future<Output = CallsStart> + Send>>
+        + Send
+        + Sync,
+>;
+
+fn engine_starter() -> CallStarter {
+    Arc::new(|request| Box::pin(start_engine(request)))
+}
+
+/// The registration calls use: TLS with mandatory SRTP, always. There is no setting or retry
+/// path that relaxes either, so a rejected certificate stays rejected until it verifies.
+fn sip_registration(host: &str, username: String) -> SipRegistration {
+    SipRegistration {
+        host: host.trim().to_owned(),
+        port: SIP_TLS_PORT,
+        transport: Transport::Tls,
+        srtp_mandatory: true,
+        username,
+    }
+}
+
+/// Looks for baresip, checks the SIP pieces and starts the service. Runs on its own task:
+/// the version probe, a keyring that waits for an unlock prompt and the profile creation never
+/// hold up the worker loop.
+async fn start_engine(request: StartRequest) -> CallsStart {
+    let store = Arc::new(Mutex::new(request.store.clone()));
+    if request.demo {
+        let (service, snapshots) = demo::start_calls(store);
+        return CallsStart {
+            calls: Some(Calls {
+                service: Arc::new(service),
+                snapshots,
+            }),
+            sip: SipView {
+                baresip: Some(BaresipStatus::Found),
+                registration: RegState::Registering,
+                missing: None,
+                running: true,
+            },
+        };
+    }
+    let settings = request.store.clone();
+    let mut sip = SipView::initial();
+    let (server, path) = match blocking(move || {
+        Ok((
+            settings.get_setting(SIP_SERVER)?,
+            settings.get_setting(BARESIP_PATH)?,
+        ))
+    })
+    .await
+    {
+        Ok(settings) => settings,
+        Err(error) => {
+            sip.missing = Some(error);
+            return CallsStart { calls: None, sip };
+        }
+    };
+    let path = path
+        .filter(|path| !path.trim().is_empty())
+        .map(PathBuf::from);
+    let configured = path.clone();
+    let found = tokio::task::spawn_blocking(move || phone_sip::locate(configured.as_deref()))
+        .await
+        .unwrap_or(Err(BinaryError::NotFound));
+    sip.baresip = Some(baresip_status(&found));
+    let number = request
+        .numbers
+        .iter()
+        .find_map(|n| Some((n.e164.clone(), n.sip_username.clone()?)));
+    let server = server.filter(|server| !server.trim().is_empty());
+    sip.missing = if found.is_err() {
+        None
+    } else if !request.has_account {
+        Some("phone.calls.setup.no_account")
+    } else if number.is_none() {
+        Some("phone.calls.setup.no_sip_user")
+    } else if server.is_none() {
+        Some("phone.calls.setup.no_server")
+    } else {
+        None
+    };
+    let (Ok(_), None, Some((own, username)), Some(host)) = (&found, sip.missing, number, server)
+    else {
+        return CallsStart { calls: None, sip };
+    };
+    let config = SipConfig {
+        account: DEFAULT_ACCOUNT.into(),
+        own,
+        default_country: COUNTRY,
+        data_dir: crate::data_path("phone")
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_default(),
+        baresip_path: path,
+    };
+    let mut calls = None;
+    match SipService::start(config, &sip_registration(&host, username), store).await {
+        Ok((service, snapshots)) => {
+            sip.registration = RegState::Registering;
+            sip.running = true;
+            calls = Some(Calls {
+                service: Arc::new(service),
+                snapshots,
+            });
+        }
+        Err(StartError::Baresip(error)) => sip.baresip = Some(baresip_status(&Err(error))),
+        Err(StartError::Password(CredError::Missing)) => {
+            sip.missing = Some("phone.calls.setup.no_password");
+        }
+        Err(StartError::Password(CredError::Keyring(_))) => sip.missing = Some(KEYRING_ERROR),
+        Err(StartError::InsecureServer | StartError::Account(_)) => {
+            sip.missing = Some("phone.calls.setup.bad_account");
+        }
+        Err(StartError::Profile(_)) => sip.missing = Some("phone.calls.setup.profile"),
+    }
+    CallsStart { calls, sip }
+}
+
+/// Whether "Check again" restarts the engine: it is not running, or it runs but cannot
+/// register. A registered or registering engine is left alone.
+fn needs_restart(sip: &SipView) -> bool {
+    !sip.running
+        || matches!(
+            sip.registration,
+            RegState::Failed(_) | RegState::NotConfigured | RegState::CertificateRejected
+        )
+}
+
 impl Worker {
-    async fn open(demo: bool) -> ResultUi<Self> {
+    async fn open(demo: bool, starter: CallStarter) -> ResultUi<Self> {
         let (store, mut view) = blocking(move || load(demo)).await?;
         view.loading = false;
         let mut worker = Self {
@@ -418,6 +566,8 @@ impl Worker {
             service: None,
             calls: None,
             ended: HashSet::new(),
+            starter,
+            starting: None,
             view,
         };
         if !worker.view.email.is_empty()
@@ -425,124 +575,58 @@ impl Worker {
         {
             worker.view.error = Some(error);
         }
-        worker.start_calls().await;
+        worker.start_calls();
         worker.reload().await?;
         Ok(worker)
     }
 
-    /// Starts the call engine once everything it needs is there; otherwise records the
-    /// missing piece for the setup card. SMS never waits for this.
-    async fn start_calls(&mut self) {
-        if self.calls.is_some() {
+    /// Starts the call engine on its own task unless one runs or is starting; the outcome
+    /// arrives in the run loop. SMS never waits for it.
+    fn start_calls(&mut self) {
+        if self.calls.is_some() || self.starting.is_some() {
             return;
         }
-        let store = Arc::new(Mutex::new(self.store.clone()));
-        if self.demo {
-            let (service, snapshots) = demo::start_calls(store);
-            self.view.sip = SipView {
-                baresip: Some(BaresipStatus::Found),
-                registration: RegState::Registering,
-                missing: None,
-                running: true,
-            };
-            self.calls = Some(Calls {
-                service: Arc::new(service),
-                snapshots,
-            });
-            return;
+        let request = StartRequest {
+            demo: self.demo,
+            store: self.store.clone(),
+            has_account: !self.view.email.is_empty(),
+            numbers: self.view.numbers.clone(),
+        };
+        self.starting = Some(tokio::spawn((self.starter)(request)));
+    }
+
+    fn call_engine_started(&mut self, outcome: Result<CallsStart, tokio::task::JoinError>) {
+        match outcome {
+            Ok(outcome) => {
+                self.view.sip = outcome.sip;
+                self.calls = outcome.calls;
+            }
+            Err(_) => {
+                log::warn!("phone: the call engine start task failed");
+                self.view.sip.missing = Some("phone.calls.setup.start_failed");
+            }
         }
-        let settings = self.store.clone();
-        let (server, path) = match blocking(move || {
-            Ok((
-                settings.get_setting(SIP_SERVER)?,
-                settings.get_setting(BARESIP_PATH)?,
-            ))
-        })
-        .await
-        {
-            Ok(settings) => settings,
-            Err(error) => {
-                self.view.error = Some(error);
-                return;
-            }
-        };
-        let path = path
-            .filter(|path| !path.trim().is_empty())
-            .map(PathBuf::from);
-        let configured = path.clone();
-        let found = tokio::task::spawn_blocking(move || phone_sip::locate(configured.as_deref()))
-            .await
-            .unwrap_or(Err(BinaryError::NotFound));
-        let mut sip = SipView {
-            baresip: Some(baresip_status(&found)),
-            ..SipView::initial()
-        };
-        let number = self
-            .view
-            .numbers
-            .iter()
-            .find_map(|n| Some((n.e164.clone(), n.sip_username.clone()?)));
-        let server = server.filter(|server| !server.trim().is_empty());
-        sip.missing = if found.is_err() {
-            None
-        } else if self.view.email.is_empty() {
-            Some("phone.calls.setup.no_account")
-        } else if number.is_none() {
-            Some("phone.calls.setup.no_sip_user")
-        } else if server.is_none() {
-            Some("phone.calls.setup.no_server")
-        } else {
-            None
-        };
-        let (Ok(_), None, Some((own, username)), Some(host)) =
-            (&found, sip.missing, number, server)
-        else {
-            self.view.sip = sip;
-            return;
-        };
-        let registration = SipRegistration {
-            host: host.trim().to_owned(),
-            port: SIP_TLS_PORT,
-            transport: Transport::Tls,
-            srtp_mandatory: true,
-            username,
-        };
-        let config = SipConfig {
-            account: DEFAULT_ACCOUNT.into(),
-            own,
-            default_country: COUNTRY,
-            data_dir: crate::data_path("phone")
-                .parent()
-                .map(Path::to_path_buf)
-                .unwrap_or_default(),
-            baresip_path: path,
-        };
-        match SipService::start(config, &registration, store).await {
-            Ok((service, snapshots)) => {
-                sip.registration = RegState::Registering;
-                sip.running = true;
-                self.calls = Some(Calls {
-                    service: Arc::new(service),
-                    snapshots,
-                });
-            }
-            Err(StartError::Baresip(error)) => sip.baresip = Some(baresip_status(&Err(error))),
-            Err(StartError::Password(CredError::Missing)) => {
-                sip.missing = Some("phone.calls.setup.no_password");
-            }
-            Err(StartError::Password(CredError::Keyring(_))) => sip.missing = Some(KEYRING_ERROR),
-            Err(StartError::InsecureServer | StartError::Account(_)) => {
-                sip.missing = Some("phone.calls.setup.bad_account");
-            }
-            Err(StartError::Profile(_)) => sip.missing = Some("phone.calls.setup.profile"),
+    }
+
+    /// Drops a start in flight, shuts the running engine down and starts again with the
+    /// current account and settings.
+    async fn restart_calls(&mut self) {
+        if let Some(start) = self.starting.take() {
+            start.abort();
         }
-        self.view.sip = sip;
+        self.stop_calls().await;
+        self.start_calls();
     }
 
     async fn stop_calls(&mut self) {
         if let Some(calls) = self.calls.take() {
             calls.service.shutdown().await;
         }
+        self.view.live = Arc::default();
+        self.view.current = None;
+        self.view.notice = None;
+        self.view.sip = SipView::initial();
+        self.ended.clear();
     }
 
     async fn on_calls(&mut self, snapshot: CallsSnapshot) {
@@ -619,7 +703,11 @@ impl Worker {
                     service.dismiss_notice();
                 }
             }
-            CallCommand::RetrySip => self.start_calls().await,
+            CallCommand::RetrySip => {
+                if self.starting.is_none() && needs_restart(&self.view.sip) {
+                    self.restart_calls().await;
+                }
+            }
         }
     }
 
@@ -714,7 +802,8 @@ impl Worker {
             self.start().await
         };
         if started.is_ok() {
-            self.start_calls().await;
+            // New credentials: the engine starts again with them.
+            self.restart_calls().await;
         }
         keyring.and(started)
     }
@@ -812,10 +901,19 @@ impl Worker {
 
 pub(super) async fn run(
     demo: bool,
-    mut commands: mpsc::UnboundedReceiver<Command>,
+    commands: mpsc::UnboundedReceiver<Command>,
     updates: watch::Sender<Snapshot>,
 ) {
-    let mut worker = match Worker::open(demo).await {
+    run_with(demo, commands, updates, engine_starter()).await;
+}
+
+async fn run_with(
+    demo: bool,
+    mut commands: mpsc::UnboundedReceiver<Command>,
+    updates: watch::Sender<Snapshot>,
+    starter: CallStarter,
+) {
+    let mut worker = match Worker::open(demo, starter).await {
         Ok(worker) => worker,
         Err(error) => {
             updates.send_modify(|view| {
@@ -852,6 +950,11 @@ pub(super) async fn run(
                     worker.on_calls(snapshot).await;
                     continue;
                 }
+                outcome = async { worker.starting.as_mut().unwrap().await }, if worker.starting.is_some() => {
+                    worker.starting = None;
+                    worker.call_engine_started(outcome);
+                    continue;
+                }
                 result = async { service.discovery.as_mut().unwrap().await }, if service.discovery.is_some() => {
                     service.discovery = None;
                     if let Ok(Ok(numbers)) = result {
@@ -867,7 +970,7 @@ pub(super) async fn run(
                         worker.view.error = Some("phone.error.numbers");
                     }
                     // A SIP user may have come with the numbers.
-                    worker.start_calls().await;
+                    worker.start_calls();
                     continue;
                 }
             }
@@ -878,12 +981,20 @@ pub(super) async fn run(
                     worker.on_calls(snapshot).await;
                     continue;
                 }
+                outcome = async { worker.starting.as_mut().unwrap().await }, if worker.starting.is_some() => {
+                    worker.starting = None;
+                    worker.call_engine_started(outcome);
+                    continue;
+                }
             }
         };
         let Some(command) = command else { break };
         if let Err(error) = worker.command(command).await {
             worker.view.error = Some(error);
         }
+    }
+    if let Some(start) = worker.starting.take() {
+        start.abort();
     }
     worker.stop_calls().await;
     worker.stop().await;
@@ -957,5 +1068,228 @@ mod tests {
         assert!(store.claim_for_send(id).unwrap());
         assert_eq!(status(&store, conv, &mut sends), RowStatus::Sending);
         assert!(sends.returned.is_empty() && sends.claimed.is_empty());
+    }
+
+    mod call_engine {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{Arc, Mutex};
+        use std::time::Duration;
+
+        use phone_core::{CountryCode, PhoneNumber, Secret, Transport};
+        use phone_sip::{Command as SipCommand, EngineState, Response, SipEvent};
+        use phone_store::DEFAULT_ACCOUNT;
+        use state::phone::setup::{BaresipStatus, RegState};
+        use state::phone::sip_service::{Engine, EngineFuture, SipService};
+        use tokio::sync::{mpsc, oneshot, watch};
+
+        use super::super::{
+            CallCommand, CallStarter, Calls, CallsStart, Command, SipView, Snapshot, run_with,
+            sip_registration,
+        };
+
+        struct Accepting;
+
+        impl Engine for Accepting {
+            fn send(&self, _: SipCommand) -> EngineFuture<'_> {
+                Box::pin(async {
+                    Ok(Response {
+                        ok: true,
+                        data: String::new(),
+                    })
+                })
+            }
+        }
+
+        /// The event and engine-state senders of each fake engine started.
+        type Engines = Arc<Mutex<Vec<(mpsc::Sender<SipEvent>, watch::Sender<EngineState>)>>>;
+
+        fn fake_starter(engines: Engines) -> CallStarter {
+            Arc::new(move |request| {
+                let engines = engines.clone();
+                Box::pin(async move {
+                    let (events, rx) = mpsc::channel(8);
+                    let (state, state_rx) = watch::channel(EngineState::Running);
+                    let (service, snapshots) = SipService::from_parts(
+                        Arc::new(Accepting),
+                        rx,
+                        state_rx,
+                        Arc::new(Mutex::new(request.store)),
+                        DEFAULT_ACCOUNT.into(),
+                        PhoneNumber::parse("+1 438 555 0100", CountryCode::NANP).unwrap(),
+                        CountryCode::NANP,
+                    );
+                    engines.lock().unwrap().push((events, state));
+                    CallsStart {
+                        calls: Some(Calls {
+                            service: Arc::new(service),
+                            snapshots,
+                        }),
+                        sip: SipView {
+                            baresip: Some(BaresipStatus::Found),
+                            registration: RegState::Registering,
+                            missing: None,
+                            running: true,
+                        },
+                    }
+                })
+            })
+        }
+
+        struct Rig {
+            commands: mpsc::UnboundedSender<Command>,
+            views: watch::Receiver<Snapshot>,
+        }
+
+        impl Rig {
+            fn start(starter: CallStarter) -> Self {
+                let (commands, rx) = mpsc::unbounded_channel();
+                let (updates, views) = watch::channel(Snapshot::initial());
+                tokio::spawn(run_with(true, rx, updates, starter));
+                Self { commands, views }
+            }
+
+            async fn until(&mut self, what: &str, f: impl Fn(&Snapshot) -> bool) -> Snapshot {
+                tokio::time::timeout(Duration::from_secs(10), self.views.wait_for(f))
+                    .await
+                    .unwrap_or_else(|_| panic!("timed out waiting for {what}"))
+                    .expect("worker alive")
+                    .clone()
+            }
+
+            /// Sends a call command and waits until the worker handled it (commands run in
+            /// order, so a dial's answer comes after everything sent before it).
+            async fn call(&self, command: CallCommand) {
+                self.commands.send(Command::Calls(command)).unwrap();
+                let (reply, answer) = oneshot::channel();
+                self.commands
+                    .send(Command::Calls(CallCommand::Dial(String::new(), reply)))
+                    .unwrap();
+                let _ = answer.await;
+            }
+        }
+
+        #[tokio::test]
+        async fn sms_sends_while_the_call_engine_start_hangs() {
+            let starts = Arc::new(AtomicUsize::new(0));
+            let counted = starts.clone();
+            // A start that never finishes, like a keyring waiting for an unlock prompt.
+            let starter: CallStarter = Arc::new(move |_| {
+                counted.fetch_add(1, Ordering::SeqCst);
+                Box::pin(std::future::pending())
+            });
+            let mut rig = Rig::start(starter);
+            let view = rig
+                .until("SMS ready", |v| {
+                    !v.loading && v.ready() && v.selected.is_some()
+                })
+                .await;
+            let (reply, answer) = oneshot::channel();
+            rig.commands
+                .send(Command::Send(view.selected.unwrap(), "hello".into(), reply))
+                .unwrap();
+            let sent = tokio::time::timeout(Duration::from_secs(10), answer)
+                .await
+                .expect("the send is handled while the call engine starts")
+                .unwrap();
+            assert!(sent.is_ok(), "{sent:?}");
+            assert_eq!(starts.load(Ordering::SeqCst), 1);
+            // Check again while the start hangs does not stack a second start.
+            rig.call(CallCommand::RetrySip).await;
+            assert_eq!(starts.load(Ordering::SeqCst), 1);
+            assert!(!rig.views.borrow().sip.running);
+        }
+
+        #[tokio::test]
+        async fn check_again_restarts_only_an_engine_that_cannot_register() {
+            let engines = Engines::default();
+            let mut rig = Rig::start(fake_starter(engines.clone()));
+            rig.until("engine running", |v| v.sip.running).await;
+            let (events, _) = engines.lock().unwrap()[0].clone();
+            events
+                .send(SipEvent::Registered {
+                    aor: "sip:demo@demo.invalid".into(),
+                })
+                .await
+                .unwrap();
+            rig.until("registered", |v| v.can_call()).await;
+            rig.call(CallCommand::RetrySip).await;
+            assert_eq!(
+                engines.lock().unwrap().len(),
+                1,
+                "a registered engine stays"
+            );
+
+            // The supervisor gives up: Check again shuts it down and starts a new one.
+            engines.lock().unwrap()[0]
+                .1
+                .send_replace(EngineState::Failed("gave up".into()));
+            rig.until("failed", |v| {
+                matches!(v.sip.registration, RegState::Failed(_))
+            })
+            .await;
+            rig.call(CallCommand::RetrySip).await;
+            rig.until("restarted", |v| {
+                v.sip.running && v.sip.registration == RegState::Registering
+            })
+            .await;
+            assert_eq!(engines.lock().unwrap().len(), 2);
+            assert!(events.is_closed(), "the old engine's service was shut down");
+
+            // A rejected certificate: Check again starts over, verification stays on.
+            let (events, _) = engines.lock().unwrap()[1].clone();
+            events
+                .send(SipEvent::RegistrationFailed {
+                    aor: "sip:demo@demo.invalid".into(),
+                    reason: "Protocol error".into(),
+                })
+                .await
+                .unwrap();
+            rig.until("certificate rejected", |v| {
+                v.sip.registration == RegState::CertificateRejected
+            })
+            .await;
+            rig.call(CallCommand::RetrySip).await;
+            rig.until("restarted again", |v| {
+                v.sip.running && v.sip.registration == RegState::Registering
+            })
+            .await;
+            assert_eq!(engines.lock().unwrap().len(), 3);
+        }
+
+        #[tokio::test]
+        async fn saving_credentials_restarts_a_registered_engine() {
+            let engines = Engines::default();
+            let mut rig = Rig::start(fake_starter(engines.clone()));
+            rig.until("engine running", |v| v.sip.running).await;
+            let (events, _) = engines.lock().unwrap()[0].clone();
+            events
+                .send(SipEvent::Registered {
+                    aor: "sip:demo@demo.invalid".into(),
+                })
+                .await
+                .unwrap();
+            rig.until("registered", |v| v.can_call()).await;
+            let (done, saved) = oneshot::channel();
+            rig.commands
+                .send(Command::Save(
+                    "owner@example.com".into(),
+                    Secret::new("not-a-real-password".into()),
+                    done,
+                ))
+                .unwrap();
+            saved.await.unwrap();
+            rig.call(CallCommand::DismissNotice).await;
+            rig.until("restarted", |v| v.sip.running).await;
+            assert_eq!(engines.lock().unwrap().len(), 2);
+            assert!(events.is_closed(), "the old engine's service was shut down");
+        }
+
+        #[test]
+        fn calls_always_register_over_tls_with_srtp() {
+            let registration = sip_registration(" sip.example.com ", "100000_phone".into());
+            assert_eq!(registration.host, "sip.example.com");
+            assert_eq!(registration.transport, Transport::Tls);
+            assert!(registration.srtp_mandatory);
+        }
     }
 }

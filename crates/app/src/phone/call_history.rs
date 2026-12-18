@@ -25,6 +25,14 @@ fn result_key(result: Option<CallResult>) -> &'static str {
     }
 }
 
+/// The number a history row calls back; anonymous and alphanumeric callers have none.
+fn call_back_number(peer: &SmsPeer) -> Option<String> {
+    match peer {
+        SmsPeer::Number(number) => Some(number.as_e164().to_owned()),
+        SmsPeer::Other(_) => None,
+    }
+}
+
 impl PhonePanel {
     pub(super) fn calls(&self, view: &Snapshot, cx: &mut Context<Self>) -> Div {
         let today = chrono::Local::now().date_naive();
@@ -38,10 +46,7 @@ impl PhonePanel {
             if let (Some(CallResult::Answered), Some(seconds)) = (call.result, call.duration_s) {
                 detail = format!("{detail} · {}", clock(i64::from(seconds)));
             }
-            let back = match &call.peer {
-                SmsPeer::Number(number) => Some(number.as_e164().to_owned()),
-                SmsPeer::Other(_) => None,
-            };
+            let back = call_back_number(&call.peer);
             h_flex()
                 .flex_none()
                 .w_full()
@@ -111,5 +116,34 @@ impl PhonePanel {
                     })
                     .children(rows),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use phone_core::{CountryCode, PhoneNumber, SmsPeer};
+
+    use super::super::{call_title, worker::demo_snapshot};
+    use super::call_back_number;
+
+    #[test]
+    fn anonymous_and_alphanumeric_callers_have_no_call_back() {
+        let _locale = crate::i18n::locale_test_lock();
+        let view = demo_snapshot();
+        let anonymous = SmsPeer::Other("anonymous".into());
+        let sender = SmsPeer::other("BELLALERTS").unwrap();
+        let ada =
+            SmsPeer::Number(PhoneNumber::parse("+1 438 555 0101", CountryCode::NANP).unwrap());
+        for (locale, label) in [("en", "Anonymous"), ("de", "Anonym")] {
+            app_base::ui_locale::apply_locale(locale);
+            assert_eq!(call_title(&view, &anonymous), label);
+        }
+        app_base::ui_locale::apply_locale("en");
+        assert_eq!(call_back_number(&anonymous), None);
+        assert_eq!(call_title(&view, &sender), "BELLALERTS");
+        assert_eq!(call_back_number(&sender), None);
+        // A number calls back; its row shows the contact name.
+        assert_eq!(call_title(&view, &ada), "Ada Demo");
+        assert_eq!(call_back_number(&ada).as_deref(), Some("+14385550101"));
     }
 }

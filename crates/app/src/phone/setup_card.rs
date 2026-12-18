@@ -11,12 +11,61 @@ use state::phone::setup::{
 use state::phone::sync::SyncState;
 use tokio::sync::oneshot;
 
-use super::worker::CallCommand;
+use super::worker::{CallCommand, SipView};
 use super::{Command, PhonePanel, PhonePanelEvent, Snapshot, number_label};
 use crate::{
     i18n::{tr, tr_with},
     theme,
 };
+
+/// The calls part of the setup card, one piece at a time: baresip, then the SIP settings, then
+/// the registration; `true` marks an error line. A rejected server certificate stays an error
+/// with no way around the verification.
+fn calls_setup_lines(sip: &SipView) -> Vec<(String, bool)> {
+    let mut lines: Vec<(String, bool)> = Vec::new();
+    match &sip.baresip {
+        // The start task failed before it looked for baresip.
+        None if sip.missing.is_some() => lines.extend(sip.missing.map(|key| (tr(key), true))),
+        None => lines.push((tr("phone.calls.setup.checking"), false)),
+        Some(baresip) => match setup_step(true, None, baresip.clone(), sip.registration.clone()) {
+            SetupStep::InstallBaresip(hint) => {
+                if let Some(found) = &hint.found {
+                    lines.push((
+                        tr_with(
+                            "phone.calls.setup.too_old",
+                            &[("found", found), ("need", hint.min_version)],
+                        ),
+                        true,
+                    ));
+                }
+                lines.push((
+                    tr_with(
+                        hint.key,
+                        &[("package", hint.package), ("min_version", hint.min_version)],
+                    ),
+                    false,
+                ));
+            }
+            _ if sip.missing.is_some() => {
+                lines.extend(sip.missing.map(|key| (tr(key), true)));
+            }
+            SetupStep::Ready => lines.push((tr("phone.calls.setup.registered"), false)),
+            SetupStep::NotRegistered(reason) if reason == CERTIFICATE_REJECTED_REASON => {
+                lines.push((tr(CERTIFICATE_REJECTED_REASON), true));
+                lines.push((tr("phone.calls.setup.certificate_help"), false));
+            }
+            SetupStep::NotRegistered(reason) if !reason.is_empty() => lines.push((
+                tr_with("phone.calls.setup.failed", &[("reason", &reason)]),
+                true,
+            )),
+            _ if sip.registration == RegState::Registering => {
+                lines.push((tr("phone.calls.setup.registering"), false))
+            }
+            _ => lines.push((tr("phone.calls.setup.not_registered"), false)),
+        },
+    }
+    lines
+}
 
 impl PhonePanel {
     fn valid_credentials(&self, cx: &App) -> bool {
@@ -56,52 +105,10 @@ impl PhonePanel {
         cx.notify();
     }
 
-    /// What keeps calls off, one piece at a time: baresip, then the SIP settings, then the
-    /// registration. A rejected server certificate stays an error; it is never bypassed.
+    /// The calls part of the setup card, with "Check again" whenever calls are not available.
     fn calls_setup(&self, view: &Snapshot, cx: &mut Context<Self>) -> Div {
         let sip = &view.sip;
-        let mut lines: Vec<(String, bool)> = Vec::new();
-        match &sip.baresip {
-            None => lines.push((tr("phone.calls.setup.checking"), false)),
-            Some(baresip) => {
-                match setup_step(true, None, baresip.clone(), sip.registration.clone()) {
-                    SetupStep::InstallBaresip(hint) => {
-                        if let Some(found) = &hint.found {
-                            lines.push((
-                                tr_with(
-                                    "phone.calls.setup.too_old",
-                                    &[("found", found), ("need", hint.min_version)],
-                                ),
-                                true,
-                            ));
-                        }
-                        lines.push((
-                            tr_with(
-                                hint.key,
-                                &[("package", hint.package), ("min_version", hint.min_version)],
-                            ),
-                            false,
-                        ));
-                    }
-                    _ if sip.missing.is_some() => {
-                        lines.extend(sip.missing.map(|key| (tr(key), true)));
-                    }
-                    SetupStep::Ready => lines.push((tr("phone.calls.setup.registered"), false)),
-                    SetupStep::NotRegistered(reason) if reason == CERTIFICATE_REJECTED_REASON => {
-                        lines.push((tr(CERTIFICATE_REJECTED_REASON), true));
-                        lines.push((tr("phone.calls.setup.certificate_help"), false));
-                    }
-                    SetupStep::NotRegistered(reason) if !reason.is_empty() => lines.push((
-                        tr_with("phone.calls.setup.failed", &[("reason", &reason)]),
-                        true,
-                    )),
-                    _ if sip.registration == RegState::Registering => {
-                        lines.push((tr("phone.calls.setup.registering"), false))
-                    }
-                    _ => lines.push((tr("phone.calls.setup.not_registered"), false)),
-                }
-            }
-        }
+        let lines = calls_setup_lines(sip);
         v_flex()
             .debug_selector(|| "shell/islands/main/phone-setup/calls".into())
             .gap_1()
@@ -115,19 +122,22 @@ impl PhonePanel {
                     .when(error, |line| line.text_color(theme::red_soft()))
                     .child(line)
             }))
-            .when(!sip.running && sip.baresip.is_some(), |section| {
-                section.child(
-                    h_flex().child(
-                        Button::new("phone-sip-check")
-                            .label(tr("phone.calls.setup.check"))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.hub
-                                    .read(cx)
-                                    .request(Command::Calls(CallCommand::RetrySip))
-                            })),
-                    ),
-                )
-            })
+            .when(
+                !view.can_call() && (sip.baresip.is_some() || sip.missing.is_some()),
+                |section| {
+                    section.child(
+                        h_flex().child(
+                            Button::new("phone-sip-check")
+                                .label(tr("phone.calls.setup.check"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.hub
+                                        .read(cx)
+                                        .request(Command::Calls(CallCommand::RetrySip))
+                                })),
+                        ),
+                    )
+                },
+            )
     }
 
     pub(super) fn setup(&self, view: &Snapshot, cx: &mut Context<Self>) -> AnyElement {
@@ -291,5 +301,67 @@ impl PhonePanel {
                     .child(card),
             )
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use state::phone::setup::{BaresipStatus, CERTIFICATE_REJECTED_REASON, RegState};
+
+    use super::super::worker::SipView;
+    use super::calls_setup_lines;
+    use crate::i18n::tr;
+
+    fn sip(baresip: BaresipStatus, registration: RegState, running: bool) -> SipView {
+        SipView {
+            baresip: Some(baresip),
+            registration,
+            missing: None,
+            running,
+        }
+    }
+
+    #[test]
+    fn too_old_baresip_shows_the_versions_and_the_install_hint() {
+        let _locale = crate::i18n::locale_test_lock();
+        app_base::ui_locale::apply_locale("en");
+        let lines = calls_setup_lines(&sip(
+            BaresipStatus::TooOld {
+                found: "1.0.0".into(),
+                need: "1.1.0".into(),
+            },
+            RegState::NotConfigured,
+            false,
+        ));
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert_eq!(
+            lines[0],
+            (
+                "baresip 1.0.0 is installed, version 1.1.0 or newer is needed".to_owned(),
+                true
+            )
+        );
+        assert!(lines[1].0.contains("1.1.0 or newer"), "{lines:?}");
+        #[cfg(target_os = "linux")]
+        assert!(lines[1].0.contains("apt install baresip-core"), "{lines:?}");
+    }
+
+    #[test]
+    fn a_rejected_certificate_explains_and_offers_no_bypass() {
+        let _locale = crate::i18n::locale_test_lock();
+        app_base::ui_locale::apply_locale("en");
+        let lines = calls_setup_lines(&sip(
+            BaresipStatus::Found,
+            RegState::CertificateRejected,
+            true,
+        ));
+        assert_eq!(
+            lines,
+            [
+                (tr(CERTIFICATE_REJECTED_REASON), true),
+                (tr("phone.calls.setup.certificate_help"), false),
+            ]
+        );
+        assert!(lines[1].0.contains("Calls stay off"));
     }
 }

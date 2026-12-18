@@ -2906,3 +2906,4 @@ phone:
       failed: "Registrierung fehlgeschlagen: %{reason}"
       certificate_help: Das Serverzertifikat hat sich geändert oder ist nicht vertrauenswürdig. Anrufe bleiben aus, bis der Server ein gültiges Zertifikat vorlegt.
       check: Erneut prüfen
+      start_failed: Die Telefon-Engine konnte nicht gestartet werden

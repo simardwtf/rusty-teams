@@ -14,7 +14,7 @@ use state::phone::sync::SyncState;
 use tokio::sync::oneshot;
 
 use super::dial_pad::{DialPad, PadMode};
-use super::worker::{CallAction, CallCommand};
+use super::worker::{CallAction, CallCommand, EMERGENCY};
 use super::{Command, PhoneHub, Snapshot, composer::Composer, install, number_label};
 use crate::{app_state::AppState, i18n::tr, theme};
 
@@ -291,13 +291,12 @@ impl Render for PhonePanel {
             _ if view.paused => Some("phone.paused"),
             _ => None,
         };
-        // The dial pad shows its own errors; a call placed from a thread or the history shows
-        // them here.
-        let dial_error = self
-            .dial_pad
-            .read(cx)
-            .error()
-            .filter(|_| self.section != Section::Calls || !view.ready());
+        // The dial pad shows its own errors except the emergency refusal of a thread or
+        // history dial; those, and every dial error off the Calls section, show here.
+        let dial_error =
+            self.dial_pad.read(cx).error().filter(|error| {
+                *error == EMERGENCY || self.section != Section::Calls || !view.ready()
+            });
         let error = view.error.or(dial_error).or(self.call_error).or(banner);
         let notice = view.notice.map(|notice| {
             h_flex()
