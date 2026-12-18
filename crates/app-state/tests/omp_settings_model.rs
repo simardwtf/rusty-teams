@@ -65,13 +65,50 @@ fn every_listed_key_gets_a_widget() {
     seen.dedup();
     assert_eq!(before, seen.len(), "a key is in both");
     assert_eq!(seen.len(), 708);
+}
+
+#[test]
+fn the_approval_mode_choices_leave_yolo_out_and_a_profile_on_yolo_still_shows_it() {
+    // The recorded profile sets nothing: omp's own default, yolo, is in effect.
+    let model = recorded_model();
+    let Widget::Enum(choices) = model.widget_for("tools.approvalMode") else {
+        panic!("tools.approvalMode is not edited as a choice");
+    };
+    assert_eq!(choices, ["always-ask", "always-ask-cached", "write"]);
+    // What the profile has, set outside the app, is still the value the row
+    // shows and what raises the red banner with its fix button.
     assert_eq!(
-        model.widget_for("tools.approvalMode"),
-        Widget::Enum(
-            ["always-ask", "always-ask-cached", "write", "yolo"]
-                .map(String::from)
-                .to_vec()
-        )
+        model.entry("tools.approvalMode").unwrap().value,
+        Some(json!("yolo"))
+    );
+    assert_eq!(model.editor_text("tools.approvalMode"), "yolo");
+    assert_eq!(model.unsafe_mode(), Some("yolo"));
+
+    // Every other choice setting offers all of omp's members.
+    let table = EnumTable::bundled();
+    let mut others = 0;
+    for entry in model.entries() {
+        if entry.key == "tools.approvalMode" {
+            continue;
+        }
+        if let Widget::Enum(members) = model.widget_for(&entry.key) {
+            assert_eq!(
+                Some(members.as_slice()),
+                table.members(&entry.key),
+                "{}",
+                entry.key
+            );
+            others += 1;
+        }
+    }
+    assert!(others > 50, "only {others} other choice settings");
+    // omp's own list of members is not what changed.
+    assert!(
+        table
+            .members("tools.approvalMode")
+            .unwrap()
+            .iter()
+            .any(|member| member == "yolo")
     );
 }
 

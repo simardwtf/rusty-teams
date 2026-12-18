@@ -13,7 +13,9 @@ use omp::enum_table::ENUM_MEMBERS;
 use omp::{SetOutcome, SettingEntry, SettingType};
 use serde_json::Value;
 
-/// The approval mode that runs every tool without asking.
+/// The approval mode that runs every tool without asking. The app never
+/// offers it: it is left out of the setting's choices, and a profile that has
+/// it (set outside the app) gets the banner, see [`SettingsModel::unsafe_mode`].
 const UNSAFE_APPROVAL_MODE: &str = "yolo";
 const APPROVAL_MODE_KEY: &str = "tools.approvalMode";
 
@@ -229,6 +231,9 @@ impl SettingsModel {
         &self.tree
     }
 
+    /// The widget that edits `key`. The choices of an enum are omp's members,
+    /// except that `tools.approvalMode` is never offered `yolo`; the value a
+    /// profile already has stays in its entry, whatever it is.
     pub fn widget_for(&self, key: &str) -> Widget {
         let Some(entry) = self.entry(key) else {
             return Widget::Text;
@@ -242,7 +247,15 @@ impl SettingsModel {
             SettingType::String => Widget::Text,
             SettingType::Array | SettingType::Record => Widget::Json,
             SettingType::Enum => match self.enums.members(key) {
-                Some(members) => Widget::Enum(members.to_vec()),
+                Some(members) => Widget::Enum(
+                    members
+                        .iter()
+                        .filter(|member| {
+                            key != APPROVAL_MODE_KEY || *member != UNSAFE_APPROVAL_MODE
+                        })
+                        .cloned()
+                        .collect(),
+                ),
                 None => Widget::Text,
             },
         }
