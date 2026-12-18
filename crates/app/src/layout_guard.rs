@@ -312,6 +312,8 @@ pub(crate) mod frames {
     /// omp's providers and models, opened from the session column's button.
     const OMP_PROVIDERS_TAGS: &[&str] =
         &[crate::omp::PROVIDERS_TAG, crate::omp::PROVIDERS_CONTENT_TAG];
+    /// The Teams bridge card heading omp's MCP settings page.
+    const OMP_BRIDGE_TAGS: &[&str] = &[crate::omp::SETTINGS_MCP_TAG, crate::omp::BRIDGE_TAG];
     const CALENDAR: &str = "shell/islands/calendar";
     use crate::views::calendar_picker::{CALENDAR_PANE_TAG, MINI_MONTH_TAG};
     use crate::views::calendar_view::{
@@ -733,6 +735,7 @@ pub(crate) mod frames {
             .chain(OMP_TAGS)
             .chain(OMP_SETTINGS_TAGS)
             .chain(OMP_PROVIDERS_TAGS)
+            .chain(OMP_BRIDGE_TAGS)
             .chain(MEMBERS_TAGS)
             .chain(EDGE_DIVIDERS)
             .filter_map(|path| visual.debug_bounds(path).map(|bounds| (*path, bounds)))
@@ -1190,6 +1193,35 @@ pub(crate) mod frames {
                         visual.run_until_parked();
                     }),
                 ),
+                Screen::Tab(
+                    "omp-bridge",
+                    Some(|visual| {
+                        visual.dispatch_action(crate::omp::OpenOmp);
+                        // The pages of an earlier pass are still open.
+                        collect(visual, None);
+                        for tag in [
+                            crate::omp::SETTINGS_BACK_TAG,
+                            crate::omp::PROVIDERS_BACK_TAG,
+                        ] {
+                            if let Some(back) = visual.debug_bounds(tag) {
+                                visual.simulate_click(back.center(), Default::default());
+                                visual.run_until_parked();
+                            }
+                        }
+                        collect(visual, Some(crate::omp::SETTINGS_BUTTON_TAG));
+                        let button = visual
+                            .debug_bounds(crate::omp::SETTINGS_BUTTON_TAG)
+                            .expect("the session column's Settings button");
+                        visual.simulate_click(button.center(), Default::default());
+                        visual.run_until_parked();
+                        collect(visual, Some(crate::omp::SETTINGS_MCP_TAG));
+                        let mcp = visual
+                            .debug_bounds(crate::omp::SETTINGS_MCP_TAG)
+                            .expect("the settings nav's MCP page");
+                        visual.simulate_click(mcp.center(), Default::default());
+                        visual.run_until_parked();
+                    }),
+                ),
                 Screen::Tab("agents", Some(|visual| visual.dispatch_action(OpenAgents))),
                 Screen::Prejoin,
                 Screen::StatusMenu,
@@ -1357,6 +1389,11 @@ pub(crate) mod frames {
                     "omp-providers" => {
                         expected.retain(|path| *path != "shell/islands/sidebar");
                         expected.extend(OMP_PROVIDERS_TAGS);
+                    }
+                    "omp-bridge" => {
+                        expected.retain(|path| *path != "shell/islands/sidebar");
+                        expected.extend(OMP_SETTINGS_TAGS);
+                        expected.extend(OMP_BRIDGE_TAGS);
                     }
                     "calendar" => {
                         expected.retain(|path| {

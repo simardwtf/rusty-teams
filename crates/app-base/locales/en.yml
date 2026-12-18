@@ -2874,6 +2874,7 @@ omp:
     send: "Could not send: %{error}"
     transcript: "Could not read the transcript: %{error}"
     picker_timeout: omp did not list the models in time.
+    bridge_allowed: "The Teams bridge is on, and the omp config of this folder runs %{tools} without asking. Remove that tools.approval rule or turn the bridge off."
   setup:
     locating: Looking for omp...
     not_found: omp is not installed
@@ -2922,7 +2923,7 @@ omp:
     saving: Saving...
     saved: Saved
     unset: (not set)
-    locked: Another feature holds this setting while it is on. It cannot be changed here.
+    locked: The Teams bridge holds this setting while it is on. Turn the bridge off to change it.
     overridden: "Saved, but %{layer} still supplies the value that applies."
     restart_hint: May need a session restart
     restart_bar: Open sessions may need a restart to use these changes.
@@ -2989,3 +2990,20 @@ omp:
     over_context: Longer than this model's context window.
     assign_role: "Use this model as:"
     saved: Saved
+  bridge:
+    title: Teams tools for omp
+    explain: "Gives omp the app's Teams MCP server. omp can then read the chats and channels allowed in Settings > MCP and write messages, which wait for your review as other agents' do. Nothing from Teams reaches omp while this is off."
+    warning: "Teams messages are written by other people: treat them as untrusted. A message can try to make omp run commands, change files or send your data somewhere (prompt injection). While this is on, omp asks before every tool call that is not read-only, each Teams tool included, and its approval mode is locked to always-ask."
+    status_off: "Off"
+    status_on: "On: omp asks before every Teams tool call."
+    turning_on: Turning on...
+    turning_off: Turning off...
+    server_off: The Teams MCP server is not running. Turn it on in Settings > MCP first.
+    lock: tools.approvalMode is held at always-ask while this is on.
+    restored: "Off. The approval mode is back to %{mode}."
+    kept_asking: "Off. The approval mode stays always-ask: before, it was %{mode}, which runs tools without asking."
+    kept_asking_unknown: Off. The approval mode stays always-ask.
+    reasserted: Something changed omp's approval mode. It is always-ask again.
+    overridden: "%{layer} also sets omp's approval mode. Sessions still start in always-ask."
+    restarted: "Restarted %{count} open sessions for the change."
+    failed: "Could not change the Teams bridge: %{error}"

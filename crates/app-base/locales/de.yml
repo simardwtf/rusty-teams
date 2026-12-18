@@ -2874,6 +2874,7 @@ omp:
     send: "Senden fehlgeschlagen: %{error}"
     transcript: "Der Verlauf konnte nicht gelesen werden: %{error}"
     picker_timeout: omp hat die Modelle nicht rechtzeitig aufgelistet.
+    bridge_allowed: "Die Teams-Brücke ist an, und die omp-Konfiguration dieses Ordners führt %{tools} ohne Nachfrage aus. Entferne diese tools.approval-Regel oder schalte die Brücke aus."
   setup:
     locating: omp wird gesucht...
     not_found: omp ist nicht installiert
@@ -2922,7 +2923,7 @@ omp:
     saving: Wird gespeichert...
     saved: Gespeichert
     unset: (nicht gesetzt)
-    locked: Eine andere Funktion hält diese Einstellung, solange sie an ist. Sie lässt sich hier nicht ändern.
+    locked: Die Teams-Brücke hält diese Einstellung, solange sie an ist. Schalte die Brücke aus, um sie zu ändern.
     overridden: "Gespeichert, aber %{layer} liefert weiterhin den geltenden Wert."
     restart_hint: Braucht eventuell einen Neustart der Sitzung
     restart_bar: Offene Sitzungen brauchen eventuell einen Neustart, um diese Änderungen zu nutzen.
@@ -2955,7 +2956,7 @@ omp:
     key_submit: Schlüssel speichern
     browser_title: Im Browser bei %{provider} anmelden
     browser_starting: Die Anmeldung wird gestartet...
-    browser_waiting: "Schließen Sie die Anmeldung im Browser ab. Falls er sich nicht geöffnet hat, öffnen Sie diese Seite:"
+    browser_waiting: "Schliessen Sie die Anmeldung im Browser ab. Falls er sich nicht geöffnet hat, öffnen Sie diese Seite:"
     login_failed: "Anmeldung fehlgeschlagen: %{error}"
     signed_in_as: Bei %{provider} angemeldet.
     signed_out: Von %{provider} abgemeldet.
@@ -2989,3 +2990,20 @@ omp:
     over_context: Länger als das Kontextfenster dieses Modells.
     assign_role: "Dieses Modell verwenden als:"
     saved: Gespeichert
+  bridge:
+    title: Teams-Werkzeuge für omp
+    explain: "Gibt omp den Teams-MCP-Server der App. omp kann dann die unter Einstellungen > MCP freigegebenen Chats und Kanäle lesen und Nachrichten schreiben, die wie bei anderen Agenten auf deine Prüfung warten. Solange dies aus ist, erreicht omp nichts aus Teams."
+    warning: "Teams-Nachrichten schreiben andere Personen: Behandle sie als nicht vertrauenswürdig. Eine Nachricht kann versuchen, omp Befehle ausführen, Dateien ändern oder deine Daten irgendwohin schicken zu lassen (Prompt-Injection). Solange dies an ist, fragt omp vor jedem Werkzeugaufruf, der nicht nur liest, auch vor jedem Teams-Werkzeug, und sein Freigabemodus ist auf always-ask festgesetzt."
+    status_off: "Aus"
+    status_on: "An: omp fragt vor jedem Aufruf eines Teams-Werkzeugs."
+    turning_on: Wird eingeschaltet...
+    turning_off: Wird ausgeschaltet...
+    server_off: Der Teams-MCP-Server läuft nicht. Schalte ihn zuerst unter Einstellungen > MCP ein.
+    lock: tools.approvalMode bleibt auf always-ask, solange dies an ist.
+    restored: "Aus. Der Freigabemodus ist wieder %{mode}."
+    kept_asking: "Aus. Der Freigabemodus bleibt always-ask: Vorher war er %{mode}, womit Werkzeuge ohne Nachfrage laufen."
+    kept_asking_unknown: Aus. Der Freigabemodus bleibt always-ask.
+    reasserted: Etwas hat den Freigabemodus von omp geändert. Er ist wieder always-ask.
+    overridden: "%{layer} setzt den Freigabemodus von omp ebenfalls. Sitzungen starten trotzdem mit always-ask."
+    restarted: "%{count} offene Sitzungen für die Änderung neu gestartet."
+    failed: "Die Teams-Brücke liess sich nicht umschalten: %{error}"

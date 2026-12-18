@@ -15,13 +15,13 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use ::omp::{
-    BinaryError, ConfigStore, EndReason, Event, ExitInfo, HostError, HostEvent, HostLimits,
+    BinaryError, Bridge, ConfigStore, EndReason, Event, ExitInfo, HostError, HostEvent, HostLimits,
     LiveSession, OmpBinary, OmpHost, ProfileDir, RpcClient, RpcError, SessionHandle,
     SessionSummary, SpawnConfig, UiAnswer, UiRequest,
 };
 use gpui_kit::*;
 use serde_json::{Value, json};
-use state::omp::{ApprovalQueue, SessionListModel, TranscriptModel};
+use state::omp::{ApprovalQueue, BridgeModel, SessionListModel, TranscriptModel};
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
@@ -214,6 +214,14 @@ impl OmpSession {
 
     pub fn live(&self) -> bool {
         self.handle.is_some()
+    }
+
+    /// Its child started while the Teams bridge was on: it has the Teams
+    /// tools and runs in the asking mode.
+    pub fn pinned(&self) -> bool {
+        self.handle
+            .as_ref()
+            .is_some_and(|handle| handle.approval_pin.is_some())
     }
 
     pub fn closing(&self) -> bool {
@@ -492,6 +500,17 @@ pub struct OmpWorkspace {
     /// Settings another feature holds (the Teams bridge pins the approval
     /// mode): the settings page shows them and refuses to write them.
     locked_settings: Vec<String>,
+    /// The Teams MCP bridge of the profile (off by default), once omp is
+    /// found; see `bridge_settings`.
+    pub(super) bridge: Option<Arc<Bridge>>,
+    /// What the Teams bridge card shows.
+    pub bridge_model: BridgeModel,
+    /// What the bridge registered: the MCP URL and a fingerprint of the
+    /// token, to notice a new token or port.
+    pub(super) bridge_endpoint: Option<(String, u64)>,
+    /// Holds the approval mode while the bridge is on (`bridge_settings`).
+    pub(super) bridge_watch: Option<Task<()>>,
+    pub(super) bridge_api: Option<Subscription>,
     /// omp's effective approval mode approves every tool call.
     pub unsafe_mode: Option<String>,
     /// A failure that belongs to no session.
@@ -531,6 +550,11 @@ impl OmpWorkspace {
             list: SessionListModel::default(),
             selected: None,
             locked_settings: Vec::new(),
+            bridge: None,
+            bridge_model: BridgeModel::default(),
+            bridge_endpoint: None,
+            bridge_watch: None,
+            bridge_api: None,
             unsafe_mode: None,
             notice: None,
             models: Models::Unknown,
@@ -542,6 +566,8 @@ impl OmpWorkspace {
             _quit_hook: quit_hook,
         };
         if demo {
+            // The demo bridge only flips its card and the lock.
+            workspace.bridge_model.set_server_running(true);
             let (sessions, history, selected) = super::demo::sessions();
             workspace.sessions = sessions;
             workspace.history = history;
@@ -683,14 +709,22 @@ impl OmpWorkspace {
         let Some(profile) = profile_dir() else {
             return Status::Setup(SetupProblem::NoProfile);
         };
-        self.host = Some(Arc::new(OmpHost::new(
-            binary.clone(),
-            profile.clone(),
-            HostLimits::default(),
-        )));
+        // Before any child: a crash may have left a registration behind.
+        let bridge = Arc::new(Bridge::new(profile.clone()));
+        if let Err(error) = bridge.sweep() {
+            log::warn!("the Teams bridge could not clean up: {error}");
+            self.bridge_model.set_error(Some(error.to_string()));
+        }
+        let pin = bridge.pinned_approval_mode().map(str::to_owned);
+        self.host = Some(Arc::new(
+            OmpHost::new(binary.clone(), profile.clone(), HostLimits::default())
+                .with_approval_pin(pin),
+        ));
         self.config = Some(Arc::new(ConfigStore::new(binary.clone(), profile.clone())));
         self.binary = Some(binary);
         self.profile = Some(profile);
+        self.bridge = Some(bridge);
+        super::bridge_settings::start(self, cx);
         self.rescan(cx);
         Status::Ready
     }
@@ -951,6 +985,26 @@ impl OmpWorkspace {
     /// stream (the child was live already and its stream is being read) the
     /// old reader stays.
     fn attach(
+        &mut self,
+        id: &str,
+        handle: SessionHandle,
+        events: Option<mpsc::Receiver<HostEvent>>,
+        cx: &mut Context<Self>,
+    ) {
+        // A child that started with the Teams tools while the bridge was
+        // turning off (its start raced the switch) loses them at once.
+        let stale = handle.approval_pin.is_some()
+            && self
+                .bridge
+                .as_ref()
+                .is_some_and(|bridge| bridge.pinned_approval_mode().is_none());
+        self.attach_events(id, handle, events, cx);
+        if stale {
+            self.restart_sessions(true, |session| session.id == id, cx);
+        }
+    }
+
+    fn attach_events(
         &mut self,
         id: &str,
         handle: SessionHandle,
@@ -1239,9 +1293,24 @@ impl OmpWorkspace {
     /// with a running turn is left alone unless `include_busy`: that turn
     /// would be aborted. Returns how many were restarted.
     pub fn restart_live_sessions(&mut self, include_busy: bool, cx: &mut Context<Self>) -> usize {
+        self.restart_sessions(include_busy, |_| true, cx)
+    }
+
+    /// As [`OmpWorkspace::restart_live_sessions`], for the live sessions
+    /// `pick` chooses.
+    pub(super) fn restart_sessions(
+        &mut self,
+        include_busy: bool,
+        pick: impl Fn(&OmpSession) -> bool,
+        cx: &mut Context<Self>,
+    ) -> usize {
         let mut restarted = 0;
         for session in &mut self.sessions {
-            if session.closing || session.restarting || (session.busy() && !include_busy) {
+            if session.closing
+                || session.restarting
+                || (session.busy() && !include_busy)
+                || !pick(session)
+            {
                 continue;
             }
             let Some(handle) = session.handle.clone() else {
@@ -1261,6 +1330,16 @@ impl OmpWorkspace {
             self.changed(cx);
         }
         restarted
+    }
+
+    /// The host, once omp is found.
+    pub(super) fn host(&self) -> Option<Arc<OmpHost>> {
+        self.host.clone()
+    }
+
+    /// The app's omp profile, once omp is found.
+    pub(super) fn profile(&self) -> Option<&ProfileDir> {
+        self.profile.as_ref()
     }
 
     /// Ends the session's child (aborting a running turn first); the session
@@ -1607,6 +1686,10 @@ pub fn describe(error: &HostError) -> (String, Option<String>) {
             &[("path", path.display().to_string().as_str())],
         ),
         HostError::InUse => tr("omp.error.in_use"),
+        HostError::TeamsToolsAllowed { tools } => tr_with(
+            "omp.error.bridge_allowed",
+            &[("tools", tools.join(", ").as_str())],
+        ),
         HostError::TooManyLive => tr("omp.error.too_many"),
         HostError::ModelRestore { saved } => {
             tr_with("omp.error.model_restore", &[("model", saved.as_str())])

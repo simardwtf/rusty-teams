@@ -26,7 +26,9 @@ use state::omp::{EnumTable, Node, Page, SettingsModel, Widget};
 
 use super::setting_widgets::{self as widgets, Act, RowFacts, RowStatus};
 use super::workspace::{OmpWorkspace, Status};
-use super::{SETTINGS_BACK_TAG, SETTINGS_CONTENT_TAG, SETTINGS_NAV_TAG, SETTINGS_TAG};
+use super::{
+    SETTINGS_BACK_TAG, SETTINGS_CONTENT_TAG, SETTINGS_MCP_TAG, SETTINGS_NAV_TAG, SETTINGS_TAG,
+};
 use crate::i18n::{tr, tr_with};
 use crate::runtime;
 use crate::theme;
@@ -652,7 +654,7 @@ impl OmpSettingsPage {
                 this.content_scroll.set_offset(point(px(0.), px(0.)));
                 cx.notify();
             });
-            list = list.child(widgets::nav_item(
+            let item = widgets::nav_item(
                 SharedString::from(format!("omp-settings-page-{}", page.id())),
                 tr(&format!("omp.settings.page.{}", page.id())),
                 0,
@@ -660,7 +662,12 @@ impl OmpSettingsPage {
                 active,
                 select,
                 None,
-            ));
+            );
+            list = list.child(if page == Page::Mcp {
+                item.debug_selector(|| SETTINGS_MCP_TAG.into())
+            } else {
+                item
+            });
         }
         list = list.child(section_label(tr("omp.settings.nav.all")));
         let mut visible = Vec::new();
@@ -778,6 +785,9 @@ impl OmpSettingsPage {
                 }
             };
         let rows = self.rows(entries, window, cx);
+        // The Teams bridge heads the MCP page.
+        let bridge = (query.trim().is_empty() && self.nav == Nav::Page(Page::Mcp))
+            .then(|| super::bridge_settings::card(&self.workspace, cx));
         v_flex()
             .debug_selector(|| SETTINGS_CONTENT_TAG.into())
             .flex_1()
@@ -807,6 +817,7 @@ impl OmpSettingsPage {
                             .px(px(20.))
                             .pb(px(20.))
                             .gap(px(8.))
+                            .children(bridge)
                             .children(note.map(|note| widgets::note(note, theme::text_muted())))
                             .children(rows),
                     ),

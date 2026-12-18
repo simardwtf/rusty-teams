@@ -92,7 +92,13 @@ pub fn row(facts: &RowFacts, control: AnyElement, reset: Act) -> Div {
             ))
         })
         .when(facts.locked, |row| {
-            row.child(note(tr("omp.settings.locked"), theme::amber()))
+            row.child(
+                h_flex()
+                    .gap(px(6.))
+                    .items_center()
+                    .child(icon(IconName::Lock, 12., theme::amber()))
+                    .child(note(tr("omp.settings.locked"), theme::amber())),
+            )
         })
         .when_some(facts.status, |row, status| {
             row.child(match status {

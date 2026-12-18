@@ -2,6 +2,9 @@
 //! tests. A request that offers tools and carries no tool result yet gets one
 //! scripted `bash` tool call; any other request gets a plain text answer.
 
+// Each test binary that includes this file uses part of it.
+#![allow(dead_code)]
+
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -13,6 +16,7 @@ pub struct StubProvider {
     addr: SocketAddr,
     stop: Arc<AtomicBool>,
     requests: Arc<Mutex<Vec<String>>>,
+    bodies: Arc<Mutex<Vec<String>>>,
 }
 
 impl StubProvider {
@@ -24,18 +28,21 @@ impl StubProvider {
         let addr = listener.local_addr().unwrap();
         let stop = Arc::new(AtomicBool::new(false));
         let requests = Arc::new(Mutex::new(Vec::new()));
+        let bodies = Arc::new(Mutex::new(Vec::new()));
         let command = command.to_owned();
         {
             let stop = Arc::clone(&stop);
             let requests = Arc::clone(&requests);
+            let bodies = Arc::clone(&bodies);
             thread::spawn(move || {
                 while !stop.load(Ordering::Relaxed) {
                     match listener.accept() {
                         Ok((stream, _)) => {
                             let requests = Arc::clone(&requests);
+                            let bodies = Arc::clone(&bodies);
                             let command = command.clone();
                             thread::spawn(move || {
-                                let _ = serve(stream, &command, &requests);
+                                let _ = serve(stream, &command, &requests, &bodies);
                             });
                         }
                         Err(_) => thread::sleep(Duration::from_millis(20)),
@@ -47,6 +54,7 @@ impl StubProvider {
             addr,
             stop,
             requests,
+            bodies,
         }
     }
 
@@ -57,6 +65,11 @@ impl StubProvider {
     /// `METHOD path` of every request received so far.
     pub fn requests(&self) -> Vec<String> {
         self.requests.lock().unwrap().clone()
+    }
+
+    /// The body of every request received so far (what omp sent the model).
+    pub fn bodies(&self) -> Vec<String> {
+        self.bodies.lock().unwrap().clone()
     }
 }
 
@@ -70,6 +83,7 @@ fn serve(
     mut stream: TcpStream,
     command: &str,
     requests: &Mutex<Vec<String>>,
+    bodies: &Mutex<Vec<String>>,
 ) -> std::io::Result<()> {
     stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(Duration::from_secs(10)))?;
@@ -104,6 +118,7 @@ fn serve(
         buf.extend_from_slice(&chunk[..n]);
     }
     let body = String::from_utf8_lossy(&buf[header_end + 4..]).into_owned();
+    bodies.lock().unwrap().push(body.clone());
     let json: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
 
     if request_line.starts_with("GET") {

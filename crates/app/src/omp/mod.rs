@@ -4,6 +4,7 @@
 //! shell page, the quit question and the locale keys.
 
 mod approval_card;
+mod bridge_settings;
 pub mod composer;
 mod demo;
 mod model_picker;
@@ -36,6 +37,10 @@ pub const SETTINGS_TAG: &str = "shell/islands/main/omp-settings";
 pub const SETTINGS_NAV_TAG: &str = "shell/islands/main/omp-settings/nav";
 pub const SETTINGS_CONTENT_TAG: &str = "shell/islands/main/omp-settings/content";
 pub const SETTINGS_BACK_TAG: &str = "shell/islands/main/omp-settings/back";
+/// The MCP page's entry in the settings nav (the layout guard clicks it).
+pub const SETTINGS_MCP_TAG: &str = "shell/islands/main/omp-settings/nav/mcp";
+/// The Teams bridge card's title row with its switch, on the MCP page.
+pub const BRIDGE_TAG: &str = "shell/islands/main/omp-settings/content/bridge";
 /// The Settings button of the session column (the layout guard clicks it).
 pub const SETTINGS_BUTTON_TAG: &str = "shell/islands/main/omp-sessions/settings";
 pub const PROVIDERS_TAG: &str = "shell/islands/main/omp-providers";

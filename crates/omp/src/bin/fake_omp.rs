@@ -29,7 +29,9 @@
 //!
 //! Without `FAKE_OMP_SCRIPT`, the fake serves a whole profile from
 //! `$PI_CODING_AGENT_DIR/fake/` (the host tests): `omp config get ...` prints
-//! the contents of `approval` (default `always-ask`) as omp's `--json` answer;
+//! the contents of `approval` (default `always-ask`) as omp's `--json` answer,
+//! and `omp config get tools.approval ...` the record in `policy.json`
+//! (default `{}`);
 //! `omp session lease ...` prints `lease.json` (default nothing held); any
 //! other invocation is a child and runs `script.<n>.jsonl`, `<n>` counting the
 //! children started so far (`script.jsonl` when that file does not exist),
@@ -86,6 +88,11 @@ fn read_or(dir: &Path, name: &str, default: &str) -> String {
 fn answer_cli(dir: &Path) -> bool {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let answer = match argv.first().map(String::as_str) {
+        Some("config") if argv.iter().any(|a| a == "tools.approval") => {
+            let policy: Value = serde_json::from_str(&read_or(dir, "policy.json", "{}"))
+                .unwrap_or_else(|e| fail(&format!("bad policy.json: {e}")));
+            json!({"key": "tools.approval", "value": policy, "type": "record"}).to_string()
+        }
         Some("config") => {
             let value = read_or(dir, "approval", "always-ask");
             json!({"key": "tools.approvalMode", "value": value.trim(), "type": "enum"}).to_string()

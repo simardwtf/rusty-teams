@@ -38,6 +38,17 @@
 //! Before any child starts, the host checks that the effective
 //! `tools.approvalMode` (`omp config get`, in the session's directory) is not
 //! `yolo`: `ProfileDir::ensure` never rewrites an existing `config.yml`.
+//!
+//! The host can pin an approval mode ([`OmpHost::with_approval_pin`],
+//! [`OmpHost::repin`]): every child started then gets `--approval-mode
+//! <mode>`, which outranks the profile's, a project's and an overlay's
+//! config. The Teams bridge pins the asking mode while it is on; a pinned
+//! start is also refused where a `tools.approval` rule (which outranks every
+//! mode) lets a Teams tool run without asking. A child
+//! being started holds the pin's read lock until it is committed, and omp
+//! reads its MCP config before `ready`, so a repin (which holds the write
+//! lock while the bridge changes the registration) never meets a child that
+//! read one state of the registration but started with the other pin.
 
 use crate::client::{
     Backlog, MAX_BACKLOG_BYTES, RpcClient, RpcError, SpawnConfig, StreamingBehavior,
@@ -70,6 +81,10 @@ const DAEMON_STOP_TIMEOUT: Duration = Duration::from_secs(5);
 const ABORT_TIMEOUT: Duration = Duration::from_secs(5);
 const APPROVAL_KEY: &str = "tools.approvalMode";
 const UNSAFE_APPROVAL_MODE: &str = "yolo";
+/// Per-tool approval rules; `allow` outranks every approval mode.
+const TOOL_POLICY_KEY: &str = "tools.approval";
+/// Tools of the Teams MCP server, as omp names them.
+const TEAMS_TOOL_PREFIX: &str = "mcp__teams_";
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -143,6 +158,9 @@ pub enum HostEvent {
 pub struct SessionHandle {
     pub session_id: String,
     pub client: Arc<RpcClient>,
+    /// The approval mode the child was started with (`--approval-mode`), if
+    /// the host had one pinned then. It keeps it for its whole life.
+    pub approval_pin: Option<String>,
     inner: Weak<Inner>,
 }
 
@@ -193,6 +211,11 @@ pub enum HostError {
     /// The effective approval mode would let tools run without asking.
     #[error("omp's effective {APPROVAL_KEY} is {found}, which approves every tool call")]
     UnsafeApprovalMode { found: String },
+    /// The host is pinned (the Teams bridge is on) and `tools.approval`, as
+    /// it applies in the session's folder, lets these Teams tools run
+    /// without asking.
+    #[error("the Teams bridge is on and tools.approval would run {} without asking", .tools.join(", "))]
+    TeamsToolsAllowed { tools: Vec<String> },
     #[error("the host is shutting down")]
     ShuttingDown,
     /// `open_session` did not answer in time; the child was stopped.
@@ -215,6 +238,7 @@ type GateWaiter = watch::Receiver<()>;
 struct Entry {
     serial: u64,
     cwd: PathBuf,
+    approval_pin: Option<String>,
     client: Arc<RpcClient>,
     settled: bool,
     last_activity: Instant,
@@ -255,6 +279,8 @@ struct Inner {
     binary: OmpBinary,
     profile: ProfileDir,
     limits: HostLimits,
+    /// See [`OmpHost::repin`].
+    approval_pin: tokio::sync::RwLock<Option<String>>,
     state: Mutex<State>,
     /// Why the last shutdown could not stop the profile's omp daemon.
     daemon_stop_error: Mutex<Option<String>>,
@@ -304,7 +330,12 @@ impl Opening {
 
     /// Publishes the child. Fails, leaving everything as it was, when the
     /// host began shutting down meanwhile.
-    fn commit(&mut self, cwd: PathBuf, client: Arc<RpcClient>) -> Result<Committed, ()> {
+    fn commit(
+        &mut self,
+        cwd: PathBuf,
+        client: Arc<RpcClient>,
+        approval_pin: Option<String>,
+    ) -> Result<Committed, ()> {
         let mut state = lock(&self.inner);
         if state.shutting_down {
             return Err(());
@@ -317,6 +348,7 @@ impl Opening {
             Entry {
                 serial,
                 cwd,
+                approval_pin,
                 client,
                 settled: true,
                 last_activity: Instant::now(),
@@ -374,9 +406,13 @@ impl Starting {
         Ok(starting)
     }
 
-    fn commit(mut self, cwd: PathBuf) -> Result<Committed, HostError> {
+    fn commit(
+        mut self,
+        cwd: PathBuf,
+        approval_pin: Option<String>,
+    ) -> Result<Committed, HostError> {
         let opening = self.opening.as_mut().expect("committed once");
-        match opening.commit(cwd, Arc::clone(&self.client)) {
+        match opening.commit(cwd, Arc::clone(&self.client), approval_pin) {
             Ok(committed) => {
                 self.opening = None;
                 Ok(committed)
@@ -422,10 +458,33 @@ impl OmpHost {
                 binary,
                 profile,
                 limits,
+                approval_pin: tokio::sync::RwLock::new(None),
                 state: Mutex::default(),
                 daemon_stop_error: Mutex::default(),
             }),
         }
+    }
+
+    /// The approval mode children start with until [`OmpHost::repin`]
+    /// changes it (`None`: what the config says). Call it right after `new`.
+    pub fn with_approval_pin(self, mode: Option<String>) -> Self {
+        *self
+            .inner
+            .approval_pin
+            .try_write()
+            .expect("the host is pinned before it starts children") = mode;
+        self
+    }
+
+    /// Runs `change` while no child starts, then pins the approval mode it
+    /// returns for every child started afterwards. Children being started
+    /// are committed first; live children keep the mode they started with.
+    /// Dropping the future leaves the pin as it was.
+    pub async fn repin<T>(&self, change: impl Future<Output = (Option<String>, T)>) -> T {
+        let mut pin = self.inner.approval_pin.write().await;
+        let (mode, out) = change.await;
+        *pin = mode;
+        out
     }
 
     /// Starts a new session in `cwd` under a fresh id.
@@ -602,7 +661,10 @@ impl OmpHost {
             Claim::Existing(handle) => return Ok(handle),
             Claim::New(opening) => opening,
         };
-        self.preflight(&id, resume.is_some(), &cwd).await?;
+        // Held until the child is committed: see the module docs.
+        let pin = self.inner.approval_pin.read().await;
+        self.preflight(&id, resume.is_some(), &cwd, pin.is_some())
+            .await?;
         if let Some(mut gone) = self.make_room(&mut opening)? {
             // The victim is being closed by a detached task; wait for its
             // process to be gone (its closing gate drops).
@@ -610,6 +672,11 @@ impl OmpHost {
         }
 
         let inner = &self.inner;
+        let approval_pin = pin.clone();
+        let mut args = args;
+        if let Some(mode) = &approval_pin {
+            args.extend(["--approval-mode".into(), mode.into()]);
+        }
         let cfg = SpawnConfig {
             binary: inner.binary.path.clone(),
             args,
@@ -632,11 +699,13 @@ impl OmpHost {
                 Ok(Ok(())) => {}
             }
         }
-        let committed = starting.commit(cwd)?;
+        let committed = starting.commit(cwd, approval_pin.clone())?;
+        drop(pin);
         tokio::spawn(pump(Arc::downgrade(inner), id.clone(), committed, events));
         Ok(SessionHandle {
             session_id: id,
             client,
+            approval_pin,
             inner: Arc::downgrade(inner),
         })
     }
@@ -655,6 +724,7 @@ impl OmpHost {
                     return Ok(Claim::Existing(SessionHandle {
                         session_id: id.to_owned(),
                         client: Arc::clone(&entry.client),
+                        approval_pin: entry.approval_pin.clone(),
                         inner: Arc::downgrade(&self.inner),
                     }));
                 }
@@ -714,8 +784,16 @@ impl OmpHost {
     }
 
     /// Checks everything that must hold before a child starts: the profile
-    /// exists, the approval mode is not `yolo`, nobody else holds the session.
-    async fn preflight(&self, id: &str, resume: bool, cwd: &Path) -> Result<(), HostError> {
+    /// exists, the approval mode is not `yolo`, nobody else holds the session,
+    /// and (`pinned`, the Teams bridge on) no rule lets a Teams tool run
+    /// without asking.
+    async fn preflight(
+        &self,
+        id: &str,
+        resume: bool,
+        cwd: &Path,
+        pinned: bool,
+    ) -> Result<(), HostError> {
         self.inner.profile.ensure().map_err(HostError::Profile)?;
         let lease = async {
             if !resume {
@@ -752,8 +830,25 @@ impl OmpHost {
             }
             Ok(())
         };
-        let (approval, lease) = tokio::join!(approval, lease);
+        let policy = async {
+            if !pinned {
+                return Ok(());
+            }
+            let out = self
+                .run_cli(&["config", "get", TOOL_POLICY_KEY, "--json"], cwd)
+                .await?;
+            let answer: Value = serde_json::from_slice(&out)
+                .map_err(|e| HostError::Cli(format!("omp config get answered badly: {e}")))?;
+            let tools = teams_tools_allowed(answer.get("value"));
+            if tools.is_empty() {
+                Ok(())
+            } else {
+                Err(HostError::TeamsToolsAllowed { tools })
+            }
+        };
+        let (approval, policy, lease) = tokio::join!(approval, policy, lease);
         approval?;
+        policy?;
         lease
     }
 
@@ -787,6 +882,24 @@ impl OmpHost {
         }
         Ok(output.stdout)
     }
+}
+
+/// The Teams tools a `tools.approval` record lets run without asking (omp
+/// trims and case-folds the rule).
+fn teams_tools_allowed(policy: Option<&Value>) -> Vec<String> {
+    let Some(Value::Object(policy)) = policy else {
+        return Vec::new();
+    };
+    policy
+        .iter()
+        .filter(|(tool, rule)| {
+            tool.starts_with(TEAMS_TOOL_PREFIX)
+                && rule
+                    .as_str()
+                    .is_some_and(|rule| rule.trim().eq_ignore_ascii_case("allow"))
+        })
+        .map(|(tool, _)| tool.clone())
+        .collect()
 }
 
 /// `open_session` on a fresh child; a saved model that cannot be restored

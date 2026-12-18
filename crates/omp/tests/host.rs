@@ -1063,4 +1063,139 @@ mod host {
         assert!(matches!(all.last(),
             Some(HostEvent::Ended { info, .. }) if info.status == Some(3)));
     }
+
+    fn args_of(spawn: &Value) -> Vec<String> {
+        spawn["argv"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .skip(1)
+            .map(|a| a.as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    /// The Teams bridge pins the asking mode: every child starts with it on
+    /// its command line, which beats a project's or an overlay's config.
+    #[tokio::test]
+    async fn a_pinned_host_starts_children_in_the_pinned_approval_mode() {
+        let fake = Fake::new();
+        fake.script(handshake());
+        let host = fake
+            .host(defaults())
+            .with_approval_pin(Some("always-ask".to_owned()));
+        let handle = within(host.start_session(fake.cwd(), None)).await.unwrap();
+        assert_eq!(handle.approval_pin.as_deref(), Some("always-ask"));
+        assert_eq!(
+            args_of(&fake.spawns()[0]),
+            [
+                "--mode",
+                "rpc-ui",
+                "--session-id",
+                handle.session_id.as_str(),
+                "--approval-mode",
+                "always-ask"
+            ]
+        );
+        host.shutdown(false).await;
+    }
+
+    #[tokio::test]
+    async fn repin_applies_to_children_started_after_it() {
+        let fake = Fake::new();
+        fake.script(handshake());
+        let host = fake.host(defaults());
+        let first = within(host.start_session(fake.cwd(), None)).await.unwrap();
+        assert_eq!(first.approval_pin, None);
+        let answer = host
+            .repin(async { (Some("always-ask".to_owned()), 7) })
+            .await;
+        assert_eq!(answer, 7);
+        let second = within(host.start_session(fake.cwd(), None)).await.unwrap();
+        assert_eq!(second.approval_pin.as_deref(), Some("always-ask"));
+        // A child keeps what it started with; its handle says so.
+        let again = within(host.resume_session(&first.session_id, &fake.cwd(), None))
+            .await
+            .unwrap();
+        assert_eq!(again.approval_pin, None);
+        host.repin(async { (None, ()) }).await;
+        let third = within(host.start_session(fake.cwd(), None)).await.unwrap();
+        assert_eq!(third.approval_pin, None);
+        let pinned: Vec<bool> = fake
+            .spawns()
+            .iter()
+            .map(|s| args_of(s).iter().any(|a| a == "--approval-mode"))
+            .collect();
+        assert_eq!(pinned, [false, true, false]);
+        host.shutdown(false).await;
+    }
+
+    /// A child that is starting while the pin changes finishes starting
+    /// first: it never reads a registration written for a pin it lacks.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn repin_waits_for_a_child_that_is_starting() {
+        let fake = Fake::new();
+        let mut slow = vec![json!({"sleep_ms": 600})];
+        slow.extend(handshake());
+        fake.script(slow);
+        let host = Arc::new(fake.host(defaults()));
+        let starting = tokio::spawn({
+            let host = Arc::clone(&host);
+            let cwd = fake.cwd();
+            async move { host.start_session(cwd, None).await }
+        });
+        until(|| !fake.spawns().is_empty()).await;
+        assert!(host.live().is_empty());
+        within(host.repin(async { (Some("always-ask".to_owned()), ()) })).await;
+        assert_eq!(
+            host.live().len(),
+            1,
+            "repin returned before the child was up"
+        );
+        let handle = starting.await.unwrap().unwrap();
+        assert_eq!(handle.approval_pin, None);
+        host.shutdown(false).await;
+    }
+
+    /// With the bridge on (the host pinned), a config that auto-approves a
+    /// Teams tool (a project's `.omp/config.yml`, say) would let that tool
+    /// run without asking whatever the mode: no child starts there.
+    #[tokio::test]
+    async fn a_pinned_host_refuses_a_config_that_auto_approves_teams_tools() {
+        let fake = Fake::new();
+        fake.script(handshake());
+        fake.put(
+            "policy.json",
+            r#"{"mcp__teams_write_message": " Allow ", "mcp__teams_list_chats": "prompt", "bash": "allow", "mcp__teamsx_y": "allow"}"#,
+        );
+        let pinned = fake
+            .host(defaults())
+            .with_approval_pin(Some("always-ask".to_owned()));
+        let err = pinned.start_session(fake.cwd(), None).await.err().unwrap();
+        assert!(
+            matches!(&err, HostError::TeamsToolsAllowed { tools } if tools == &["mcp__teams_write_message"]),
+            "{err}"
+        );
+        let err = pinned
+            .resume_session(SESSION, &fake.cwd(), None)
+            .await
+            .err()
+            .unwrap();
+        assert!(matches!(err, HostError::TeamsToolsAllowed { .. }));
+        assert!(fake.spawns().is_empty(), "a child started");
+        let asked = fake
+            .lines("calls.jsonl")
+            .iter()
+            .any(|c| c["argv"] == json!(["config", "get", "tools.approval", "--json"]));
+        assert!(asked, "the policy was not read in the session's folder");
+        // Without the bridge the session has no Teams tools to worry about.
+        let plain = fake.host(defaults());
+        within(plain.start_session(fake.cwd(), None)).await.unwrap();
+        plain.shutdown(false).await;
+        // Prompting, or nothing set, is fine.
+        fake.put("policy.json", r#"{"mcp__teams_write_message": "prompt"}"#);
+        within(pinned.start_session(fake.cwd(), None))
+            .await
+            .unwrap();
+        pinned.shutdown(false).await;
+    }
 }

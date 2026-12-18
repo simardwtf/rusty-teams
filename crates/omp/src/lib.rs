@@ -1,4 +1,5 @@
 pub mod binary;
+pub mod bridge;
 pub mod client;
 pub mod config;
 pub mod daemon;
@@ -12,6 +13,7 @@ pub mod models;
 pub mod profile;
 
 pub use binary::{BinaryError, MIN_OMP_VERSION, OmpBinary, Version, locate};
+pub use bridge::{APPROVAL_MODE_KEY, Bridge, BridgeError, McpEndpoint, Restored, TEAMS_SERVER};
 pub use client::{MAX_PROMPT_BYTES, RpcClient, RpcError, SpawnConfig, StreamingBehavior};
 pub use config::{ConfigError, ConfigStore, SetOutcome, SettingEntry, SettingType, parse_list};
 pub use daemon::{DaemonError, stop_daemon};
