@@ -24,6 +24,7 @@ const ALLOWED_KEYS: &[&str] = &[
     "module_path",
     "module",
     "ctrl_tcp_listen",
+    "sip_trans_def",
     "sip_cafile",
     "sip_verify_server",
     "audio_player",
@@ -162,7 +163,7 @@ fn newline_or_quote_in_a_value_is_rejected() {
 #[test]
 fn account_line_forces_tls_and_srtp() {
     let line = AccountLine::new("owner", "montreal1.voip.ms").unwrap();
-    // `transport=tls` inside the URI: baresip 1.1.0 ignores it after the `>`.
+    // Inside the URI. baresip 1.1.0 uses this parameter for REGISTER; a parameter after `>` is ignored.
     assert_eq!(
         line.render(None).unwrap(),
         "<sip:owner@montreal1.voip.ms;transport=tls>;mediaenc=srtp-mand"
@@ -177,6 +178,27 @@ fn account_line_forces_tls_and_srtp() {
         with.render(None)
             .unwrap()
             .ends_with("mediaenc=srtp-mand;regint=60")
+    );
+}
+
+#[test]
+fn generated_config_sets_sip_trans_def_tls() {
+    let d = tempfile::tempdir().unwrap();
+    let p = PrivateProfile::create(d.path(), &cfg()).unwrap();
+    let text = std::fs::read_to_string(p.config_path()).unwrap();
+    assert!(
+        text.lines().any(|line| line == "sip_trans_def tls"),
+        "{text}"
+    );
+    let modules: Vec<&str> = text
+        .lines()
+        .filter_map(|line| line.strip_prefix("module "))
+        .collect();
+    let srtp = modules.iter().position(|m| *m == "srtp.so");
+    let account = modules.iter().position(|m| *m == "account.so");
+    assert!(
+        srtp.is_some_and(|s| account.is_some_and(|a| s < a)),
+        "srtp.so must load before account.so so srtp-mand attaches: {modules:?}"
     );
 }
 

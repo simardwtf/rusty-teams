@@ -1,9 +1,12 @@
 //! Runs the real baresip. Skipped unless `BARESIP_BIN` names the binary. Linux-only checks use
 //! `strace` and `ss`. Everything happens in temporary directories with `HOME` pointing at an
-//! empty temporary directory; no SIP server is contacted.
+//! empty temporary directory; no SIP server is contacted. The registration probe listens on
+//! loopback only and uses a fake password.
 #![cfg(all(feature = "fake-baresip", target_os = "linux"))]
 
+use std::io::Read;
 use std::io::Write;
+use std::net::{TcpListener, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
@@ -199,4 +202,159 @@ async fn ctrl_port_is_loopback_only() {
     assert!(!handle.stderr_tail().join("\n").contains(secret));
     handle.shutdown().await;
     assert!(!listening(port));
+}
+
+const LOOPBACK_PASSWORD: &str = "loopback-fake-sip-password";
+
+struct ChildGuard(Option<std::process::Child>);
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+fn bind_capture(port: u16) -> std::io::Result<(UdpSocket, TcpListener)> {
+    let udp = UdpSocket::bind(("127.0.0.1", port))?;
+    let tcp = TcpListener::bind(("127.0.0.1", port))?;
+    udp.set_read_timeout(Some(Duration::from_millis(200)))?;
+    tcp.set_nonblocking(true)?;
+    Ok((udp, tcp))
+}
+
+fn capture_sockets() -> (UdpSocket, TcpListener, u16) {
+    if let Ok(pair) = bind_capture(5060) {
+        return (pair.0, pair.1, 5060);
+    }
+    let port = pick_loopback_port().expect("a free loopback port");
+    let (udp, tcp) = bind_capture(port).expect("bind the high capture port");
+    (udp, tcp, port)
+}
+
+fn is_sip(buf: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(buf);
+    text.contains("SIP/2.0") || text.contains("REGISTER")
+}
+
+/// A generated account must not emit a cleartext REGISTER. The account line is
+/// [`AccountLine::render`] (host `127.0.0.1`, `;transport=tls`). SIP bytes on the UDP or TCP
+/// listener fail the test. A TLS ClientHello is not SIP. The log must show a registration
+/// attempt, so a process that never registers cannot pass.
+#[test]
+fn registration_does_not_emit_register_on_udp_or_tcp() {
+    let Some(bin) = bin() else { return };
+    let real_baresip = std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".baresip"));
+    let existed = real_baresip.as_ref().is_some_and(|path| path.exists());
+    let home = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("profile");
+    let (udp, tcp, port) = capture_sockets();
+    let ctrl = pick_loopback_port().unwrap();
+    let mut listen = pick_loopback_port().unwrap();
+    if listen == port || listen == ctrl {
+        listen = pick_loopback_port().unwrap();
+    }
+    let prof = profile(&root, ctrl);
+    let mut config = std::fs::read_to_string(prof.config_path()).unwrap();
+    if !config.ends_with('\n') {
+        config.push('\n');
+    }
+    // Keep baresip's own SIP socket off the capture port.
+    config.push_str(&format!("sip_listen 127.0.0.1:{listen}\n"));
+    std::fs::write(prof.config_path(), &config).unwrap();
+    let rendered = AccountLine::new("owner", "127.0.0.1")
+        .unwrap()
+        .with_regint(60)
+        .render(Some(&Secret::new(LOOPBACK_PASSWORD.into())))
+        .unwrap();
+    let rendered = if port == 5060 {
+        rendered
+    } else {
+        rendered.replacen("@127.0.0.1", &format!("@127.0.0.1:{port}"), 1)
+    };
+    std::fs::write(prof.accounts_path(), format!("{rendered}\n")).unwrap();
+
+    let mut child = Command::new(&bin)
+        .args(["-4", "-f"])
+        .arg(&root)
+        .env("HOME", home.path())
+        .env_remove("LD_LIBRARY_PATH")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn baresip");
+    let stdout = child.stdout.take().expect("stdout");
+    let stderr = child.stderr.take().expect("stderr");
+    let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+    for mut stream in [Box::new(stdout) as Box<dyn Read + Send>, Box::new(stderr)] {
+        let logged = log.clone();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 1024];
+            loop {
+                match stream.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => logged.lock().unwrap().extend_from_slice(&buf[..n]),
+                }
+            }
+        });
+    }
+    let guard = ChildGuard(Some(child));
+
+    let start = Instant::now();
+    let mut started_at = None;
+    let mut udp_sip = Vec::new();
+    let mut tcp_sip = Vec::new();
+    let mut saw_attempt = false;
+    while start.elapsed() < Duration::from_secs(12) {
+        if started_at.is_none() && listening(ctrl) {
+            started_at = Some(Instant::now());
+        }
+        let mut buf = [0u8; 2048];
+        match udp.recv(&mut buf) {
+            Ok(n) if is_sip(&buf[..n]) => udp_sip.push(n),
+            Ok(_) | Err(_) => {}
+        }
+        match tcp.accept() {
+            Ok((mut stream, _)) => {
+                stream
+                    .set_read_timeout(Some(Duration::from_millis(400)))
+                    .ok();
+                let mut got = [0u8; 4096];
+                let n = stream.read(&mut got).unwrap_or(0);
+                if is_sip(&got[..n]) {
+                    tcp_sip.push(n);
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {}
+            Err(_) => {}
+        }
+        let locked = log.lock().unwrap();
+        let logged = String::from_utf8_lossy(&locked);
+        saw_attempt = logged.contains("Register:");
+        if started_at.is_some_and(|at| at.elapsed() >= Duration::from_secs(3)) && saw_attempt {
+            break;
+        }
+    }
+    drop(guard);
+    let err_log =
+        String::from_utf8_lossy(&log.lock().unwrap()).replace(LOOPBACK_PASSWORD, "[redacted]");
+    assert!(
+        started_at.is_some(),
+        "baresip did not listen on the ctrl port: {err_log}"
+    );
+    assert!(
+        saw_attempt,
+        "baresip did not attempt registration: {err_log}"
+    );
+    assert!(
+        udp_sip.is_empty() && tcp_sip.is_empty(),
+        "cleartext REGISTER on loopback port {port}: udp payloads {udp_sip:?}, tcp payloads {tcp_sip:?}"
+    );
+    if !existed && let Some(path) = real_baresip {
+        assert!(!path.exists(), "the test created ~/.baresip");
+    }
 }

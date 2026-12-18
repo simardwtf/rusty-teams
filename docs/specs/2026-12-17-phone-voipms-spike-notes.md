@@ -345,7 +345,7 @@ B: `sip_certificate <cert+key PEM>` (self-signed P-256, `CN=localhost`, SAN `loc
 
 Conclusions for the app:
 1. `srtp-mand` over TLS works; certificate chain verification works and is controlled by `sip_verify_server` + `sip_cafile`. Keep `sip_verify_server yes` and never emit `no`.
-2. **`srtp-mand` does not require TLS** (t6). The SDES keys travel in the SDP, so SRTP is only confidential if the signalling is TLS. The app must force `transport=tls` on the account and refuse to start calls otherwise.
+2. **`srtp-mand` does not require TLS** (t6). The SDES keys travel in the SDP, so SRTP is only confidential if the signalling is TLS. Measured on the installed 1.1.0: `;transport=tls` inside the account URI selects the REGISTER transport (TLS to 5061, no UDP/TCP SIP). The same account without that parameter emits a UDP REGISTER, including when `sip_trans_def tls` is set. `sip_trans_def` only sets the default `uri_match_transport` uses for an outbound peer URI with no transport parameter. The generated profile writes both, and loads `srtp.so` before `account.so` because account.so resolves `mediaenc` at load time.
 3. **No hostname verification** (t7): any certificate that chains to the trusted CA is accepted for any server name. With the system CA bundle that means any publicly trusted cert. To pin VoIP.ms, set `sip_cafile` to a bundle containing only the CA that signs the VoIP.ms SIP/TLS endpoint (to be fetched/pinned by the app) rather than the full system store, or accept the residual risk and document it.
 4. `callstat` output includes the SRTP master keys (`crypto='...inline:<key>'`): never call or log `callstat`.
 

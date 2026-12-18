@@ -120,9 +120,13 @@ impl AccountLine {
 
     /// `<sip:user@host;transport=tls>;mediaenc=srtp-mand[;regint=n][;auth_pass="…"]`.
     ///
-    /// TLS is forced because `srtp-mand` alone does not require it (spike t6). `transport=tls`
-    /// must sit inside the `<…>` URI: baresip 1.1.0 ignores it after the `>` and silently
-    /// falls back to UDP (measured, see the Task 12 report).
+    /// `transport=tls` must sit inside the `<…>` URI. On the installed baresip 1.1.0 that
+    /// parameter selects the REGISTER transport: present, the process opens TLS (port 5061)
+    /// and emits no SIP on UDP or TCP; absent, it emits a UDP REGISTER. `srtp-mand` does not
+    /// require TLS (spike t6). `sip_trans_def tls` in the generated config is the default
+    /// `uri_match_transport` uses when an outbound peer URI has no transport parameter. It
+    /// does not by itself select the REGISTER transport (measured: `sip_trans_def tls` with
+    /// no URI parameter still emits UDP REGISTER).
     pub fn render(&self, password: Option<&Secret>) -> Result<String, AccountError> {
         let mut s = format!(
             "<sip:{}@{};transport=tls>;mediaenc=srtp-mand",
@@ -287,11 +291,13 @@ fn render_config(cfg: &ProfileConfig, ca: &Path, root: &Path) -> io::Result<Stri
     let mut s = String::new();
     // Values are quoted: baresip splits unquoted values at whitespace (measured, 1.1.0).
     s.push_str(&format!("module_path \"{module_path}\"\n"));
+    // `srtp.so` before `account.so`: account.so resolves `mediaenc` while it loads, and a
+    // later srtp registration leaves `srtp-mand` unattached (measured, 1.1.0).
     for m in [
         "ctrl_tcp.so",
+        "srtp.so",
         "account.so",
         "menu.so",
-        "srtp.so",
         "g711.so",
         "opus.so",
     ] {
@@ -316,6 +322,9 @@ fn render_config(cfg: &ProfileConfig, ca: &Path, root: &Path) -> io::Result<Stri
     s.push_str(&format!("ctrl_tcp_listen 127.0.0.1:{}\n", cfg.ctrl_port));
     s.push_str(&format!("sip_cafile \"{ca}\"\n"));
     s.push_str("sip_verify_server yes\n");
+    // Outbound account matching when the peer URI has no transport parameter. REGISTER
+    // transport is the account URI parameter, not this key (see `AccountLine::render`).
+    s.push_str("sip_trans_def tls\n");
     Ok(s)
 }
 
