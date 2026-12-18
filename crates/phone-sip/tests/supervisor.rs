@@ -493,7 +493,7 @@ async fn command_timeout_removes_the_pending_entry() {
 }
 
 #[tokio::test]
-async fn dial_to_emergency_number_never_reaches_baresip() {
+async fn emergency_numbers_cannot_become_a_dial_command_and_nothing_is_written() {
     let r = rig("");
     let mut s = start(&r, Vec::new(), Scrubber::default(), fast());
     running(&mut s).await;
@@ -543,4 +543,101 @@ async fn missing_binary_is_failed_not_retried() {
         handle.command(Command::Mute(true)).await.unwrap_err(),
         ControlError::NotRunning
     );
+}
+
+#[tokio::test]
+async fn output_line_cut_at_the_limit_never_leaves_part_of_a_secret() {
+    // The secret starts 6 bytes before the 4096-byte cut.
+    let line = format!("{}zq9-straddle-secret{}", "a".repeat(4090), "b".repeat(100));
+    let r = rig(&format!(
+        "{{\"print\":\"{line}\"}}\n{{\"print\":\"after\"}}\n"
+    ));
+    let mut scrubber = Scrubber::default();
+    scrubber.add(&Secret::new("zq9-straddle-secret".into()));
+    let s = start(&r, Vec::new(), scrubber, fast());
+    let tail = loop {
+        let t = s.handle.stderr_tail();
+        if t.iter().any(|l| l == "after") {
+            break t;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    let long = tail.iter().find(|l| l.starts_with("aaaa")).unwrap();
+    assert!(long.ends_with("…[truncated]"));
+    assert!(!long.contains("zq9"), "no fragment of the secret survives");
+    s.handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn consumer_that_never_drains_cannot_stall_shutdown() {
+    let mut script = String::new();
+    for _ in 0..400 {
+        script.push_str("{\"emit\":{\"event\":true,\"type\":\"CALL_DTMF_START\",\"id\":\"abc\",\"param\":\"1\"}}\n");
+    }
+    let r = rig(&script);
+    let mut s = start(&r, Vec::new(), Scrubber::default(), fast());
+    running(&mut s).await;
+    let pid = record(&r)["pid"].as_u64().unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    // `s.events` is never read.
+    tokio::time::timeout(Duration::from_secs(8), s.handle.shutdown())
+        .await
+        .expect("shutdown completes");
+    assert!(!alive(pid));
+}
+
+#[tokio::test]
+async fn own_uanew_that_times_out_reports_registration_failed() {
+    let r = rig("{\"expect\":{\"command\":\"uanew\"}}\n");
+    let mut t = fast();
+    t.command_timeout = Duration::from_millis(250);
+    let mut s = start(
+        &r,
+        vec![(account("owner"), Secret::new("pw-timeout-1".into()))],
+        Scrubber::default(),
+        t,
+    );
+    assert_eq!(
+        next_event(&mut s).await,
+        SipEvent::RegistrationFailed {
+            aor: "sip:owner@sip.example.com".into(),
+            reason: "timeout".into()
+        }
+    );
+    s.handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn silent_listener_gets_no_password() {
+    let r = rig("");
+    std::fs::write(r.root.join("fake_mute"), "").unwrap();
+    let mut t = fast();
+    t.ready_timeout = Duration::from_millis(300);
+    let mut s = start(
+        &r,
+        vec![(account("owner"), Secret::new("pw-squat-1".into()))],
+        Scrubber::default(),
+        t,
+    );
+    let st = tokio::time::timeout(
+        WAIT,
+        s.state
+            .wait_for(|st| matches!(st, EngineState::Restarting { .. })),
+    )
+    .await
+    .unwrap()
+    .unwrap()
+    .clone();
+    assert!(matches!(st, EngineState::Restarting { attempt: 1, .. }));
+    assert!(
+        received(&r).iter().all(|f| f["command"] != "uanew"),
+        "{:?}",
+        received(&r)
+    );
+    assert!(
+        !std::fs::read_to_string(r.root.join("fake_received.jsonl"))
+            .unwrap_or_default()
+            .contains("pw-squat-1")
+    );
+    s.handle.shutdown().await;
 }

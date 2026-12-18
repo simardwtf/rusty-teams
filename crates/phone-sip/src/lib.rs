@@ -19,4 +19,6 @@ pub use protocol::{
     CallId, Command, DtmfDigits, EncodeError, ProtocolError, SipEvent, decode_event,
     encode_command, encode_dial,
 };
-pub use supervisor::{EngineState, Supervisor, SupervisorHandle, Timing};
+#[cfg(feature = "fake-baresip")]
+pub use supervisor::Timing;
+pub use supervisor::{EngineState, Supervisor, SupervisorHandle};

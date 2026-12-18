@@ -117,6 +117,22 @@ fn run() -> Result<u8, String> {
     let mut decoder = NetstringDecoder::new();
     let mut pending: std::collections::VecDeque<Value> = Default::default();
     let received = received_path;
+    if in_profile_script.exists() && !dir.join("fake_mute").exists() {
+        // The supervisor's secret-free readiness probe is answered like baresip would, before the
+        // script starts (unless `<dir>/fake_mute` exists: a squatter that stays silent).
+        let probe = next_frame(&mut stream, &mut decoder, &mut pending, None)?
+            .ok_or("client closed before the probe")?;
+        if probe.get("command").and_then(Value::as_str) != Some("uptime") {
+            return Err(format!("first frame was not the uptime probe: {probe}"));
+        }
+        let resp = json!({
+            "response": true, "ok": true, "data": "uptime: 0 secs\n",
+            "token": probe.get("token").cloned().unwrap_or(Value::Null)
+        });
+        stream
+            .write_all(&phone_sip::encode(&resp))
+            .map_err(|e| format!("probe answer: {e}"))?;
+    }
     let mut tokens: Vec<Value> = Vec::new();
 
     for step in script {

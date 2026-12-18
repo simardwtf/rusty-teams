@@ -45,6 +45,11 @@ impl Scrubber {
             .sort_by_key(|s| std::cmp::Reverse(s.expose().len()));
     }
 
+    /// Byte length of the longest registered secret (0 if none).
+    pub fn max_secret_len(&self) -> usize {
+        self.secrets.first().map_or(0, |s| s.expose().len())
+    }
+
     pub fn scrub(&self, text: &str) -> String {
         let mut out = String::with_capacity(text.len());
         let mut rest = text;

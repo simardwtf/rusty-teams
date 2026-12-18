@@ -9,6 +9,7 @@
 
 use std::collections::{HashSet, VecDeque};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -31,11 +32,15 @@ const TAIL_LINES: usize = 200;
 /// straddle two stored lines).
 const TAIL_LINE_BYTES: usize = 4096;
 const EVENT_QUEUE: usize = 256;
+/// Events waiting for a slow consumer: past this, non-critical events are dropped.
+const EVENT_SOFT_CAP: usize = 1024;
+/// Past this the consumer is considered dead and every event is dropped.
+const EVENT_HARD_CAP: usize = 16 * 1024;
 const COMMAND_QUEUE: usize = 32;
+const SHUTDOWN_WAIT: Duration = Duration::from_secs(10);
 
 /// Timing knobs. The defaults are the product values; tests shrink them.
 #[derive(Debug, Clone, Copy)]
-#[doc(hidden)]
 pub struct Timing {
     /// Time allowed for the ctrl port to accept a connection after spawn.
     pub ready_timeout: Duration,
@@ -62,7 +67,6 @@ impl Default for Timing {
 
 impl Timing {
     /// Delay before restart number `attempt` (1-based): `base * 2^(attempt-1)`, capped.
-    #[doc(hidden)]
     pub fn backoff(&self, attempt: u32) -> Duration {
         let shift = attempt.saturating_sub(1).min(20);
         self.backoff_base
@@ -85,6 +89,54 @@ pub enum EngineState {
 }
 
 type Tail = Arc<Mutex<VecDeque<String>>>;
+
+/// Event delivery that never blocks the supervisor: events go to an unbounded queue drained by
+/// a forwarding task into the consumer's bounded channel. If the consumer stops reading, the
+/// backlog is capped: non-critical events (`Ringing`, `Held`, `Resumed`, `Dtmf`) are dropped
+/// past [`EVENT_SOFT_CAP`], everything past [`EVENT_HARD_CAP`]. Call and registration outcomes
+/// (`Incoming`, `Established`, `Closed`, `Registered`, `RegistrationFailed`) are kept below the
+/// hard cap, in order.
+struct EventSink {
+    tx: mpsc::UnboundedSender<SipEvent>,
+    queued: Arc<AtomicUsize>,
+}
+
+impl EventSink {
+    fn new(out: mpsc::Sender<SipEvent>) -> Self {
+        let (tx, mut rx) = mpsc::unbounded_channel::<SipEvent>();
+        let queued = Arc::new(AtomicUsize::new(0));
+        let counter = queued.clone();
+        tokio::spawn(async move {
+            while let Some(ev) = rx.recv().await {
+                let sent = out.send(ev).await;
+                counter.fetch_sub(1, Ordering::Relaxed);
+                if sent.is_err() {
+                    break;
+                }
+            }
+        });
+        Self { tx, queued }
+    }
+
+    fn send(&self, ev: SipEvent) {
+        let n = self.queued.load(Ordering::Relaxed);
+        let critical = matches!(
+            ev,
+            SipEvent::Incoming { .. }
+                | SipEvent::Established { .. }
+                | SipEvent::Closed { .. }
+                | SipEvent::Registered { .. }
+                | SipEvent::RegistrationFailed { .. }
+        );
+        if n >= EVENT_HARD_CAP || (n >= EVENT_SOFT_CAP && !critical) {
+            return;
+        }
+        self.queued.fetch_add(1, Ordering::Relaxed);
+        if self.tx.send(ev).is_err() {
+            self.queued.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+}
 
 enum Msg {
     Command {
@@ -117,11 +169,26 @@ impl Supervisor {
         mpsc::Receiver<SipEvent>,
         watch::Receiver<EngineState>,
     ) {
-        Self::start_with_timing(bin, profile, accounts, scrubber, Timing::default())
+        Self::start_inner(bin, profile, accounts, scrubber, Timing::default())
     }
 
-    #[doc(hidden)]
+    /// Like [`start`](Self::start) with shortened timings, for tests.
+    #[cfg(feature = "fake-baresip")]
     pub fn start_with_timing(
+        bin: BaresipBinary,
+        profile: PrivateProfile,
+        accounts: Vec<(AccountLine, Secret)>,
+        scrubber: Scrubber,
+        timing: Timing,
+    ) -> (
+        SupervisorHandle,
+        mpsc::Receiver<SipEvent>,
+        watch::Receiver<EngineState>,
+    ) {
+        Self::start_inner(bin, profile, accounts, scrubber, timing)
+    }
+
+    fn start_inner(
         bin: BaresipBinary,
         profile: PrivateProfile,
         accounts: Vec<(AccountLine, Secret)>,
@@ -135,8 +202,10 @@ impl Supervisor {
         for (_, secret) in &accounts {
             scrubber.add(secret);
         }
+        let max_secret = scrubber.max_secret_len();
         let (tx, cmd_rx) = mpsc::channel(COMMAND_QUEUE);
-        let (events, events_rx) = mpsc::channel(EVENT_QUEUE);
+        let (events_out, events_rx) = mpsc::channel(EVENT_QUEUE);
+        let events = EventSink::new(events_out);
         let (state, state_rx) = watch::channel(EngineState::Starting);
         let tail: Tail = Arc::default();
         let actor = Actor {
@@ -149,6 +218,7 @@ impl Supervisor {
             events,
             state,
             tail: tail.clone(),
+            hide_len: max_secret,
             next_token: 1,
             calls: HashSet::new(),
         };
@@ -172,7 +242,8 @@ impl SupervisorHandle {
     pub async fn shutdown(&self) {
         let (done, rx) = oneshot::channel();
         if self.tx.send(Msg::Shutdown { done }).await.is_ok() {
-            let _ = rx.await;
+            // The supervisor's own cleanup is bounded (about 3 s); this is a backstop.
+            let _ = tokio::time::timeout(SHUTDOWN_WAIT, rx).await;
         }
     }
 
@@ -203,9 +274,11 @@ struct Actor {
     scrubber: Arc<Scrubber>,
     timing: Timing,
     cmd_rx: mpsc::Receiver<Msg>,
-    events: mpsc::Sender<SipEvent>,
+    events: EventSink,
     state: watch::Sender<EngineState>,
     tail: Tail,
+    /// Longest registered secret, for truncating over-long output lines safely.
+    hide_len: usize,
     next_token: u64,
     calls: HashSet<CallId>,
 }
@@ -265,7 +338,7 @@ impl Actor {
     }
 
     async fn emit(&self, ev: SipEvent) {
-        let _ = self.events.send(ev).await;
+        self.events.send(ev);
     }
 
     async fn run_once(&mut self) -> Outcome {
@@ -285,10 +358,20 @@ impl Actor {
             Err(e) => return Outcome::Fatal(format!("cannot start baresip: {e}")),
         };
         if let Some(out) = child.stdout.take() {
-            tokio::spawn(read_tail(out, self.tail.clone(), self.scrubber.clone()));
+            tokio::spawn(read_tail(
+                out,
+                self.tail.clone(),
+                self.scrubber.clone(),
+                self.hide_len,
+            ));
         }
         if let Some(err) = child.stderr.take() {
-            tokio::spawn(read_tail(err, self.tail.clone(), self.scrubber.clone()));
+            tokio::spawn(read_tail(
+                err,
+                self.tail.clone(),
+                self.scrubber.clone(),
+                self.hide_len,
+            ));
         }
 
         let stream = match self.wait_ready(&mut child, port).await {
@@ -301,6 +384,17 @@ impl Actor {
         let connected_at = Instant::now();
         let mut chan = Channel::new(stream);
         let mut pending = Pending::default();
+
+        // A secret-free probe must be answered by something that talks baresip's protocol before
+        // any password is sent; a squatter on the port gets nothing.
+        match self.probe(&mut chan, &mut pending).await {
+            Ok(()) => {}
+            Err(outcome) => {
+                drop(chan);
+                let _ = child.kill().await;
+                return outcome;
+            }
+        }
 
         let mut shutdown_done = None;
         let mut alive = self.register_accounts(&mut chan, &mut pending).await;
@@ -321,7 +415,15 @@ impl Actor {
                     }
                 }
                 _ = child.wait() => alive = false,
-                _ = tokio::time::sleep_until(deadline) => pending.expire(Instant::now()),
+                _ = tokio::time::sleep_until(deadline) => {
+                    for aor in pending.expire(Instant::now()) {
+                        self.emit(SipEvent::RegistrationFailed {
+                            aor,
+                            reason: "timeout".to_owned(),
+                        })
+                        .await;
+                    }
+                }
                 msg = self.cmd_rx.recv() => match msg {
                     None => { shutdown_done = Some(None); break; }
                     Some(Msg::Shutdown { done }) => { shutdown_done = Some(Some(done)); break; }
@@ -397,6 +499,48 @@ impl Actor {
                 msg = self.cmd_rx.recv() => {
                     if let Some(done) = reject_or_stop(msg) {
                         let _ = child.kill().await;
+                        if let Some(done) = done {
+                            let _ = done.send(());
+                        }
+                        return Err(Outcome::Shutdown);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Sends `uptime` and waits for the response carrying its token.
+    async fn probe(&mut self, chan: &mut Channel, pending: &mut Pending) -> Result<(), Outcome> {
+        let token = self.token();
+        let frame =
+            crate::netstring::encode(&json!({"command": "uptime", "token": token.to_string()}));
+        if chan.write(frame, self.timing.ready_timeout).await.is_err() {
+            return Err(Outcome::Down { ran: None });
+        }
+        let deadline = tokio::time::sleep(self.timing.ready_timeout);
+        tokio::pin!(deadline);
+        loop {
+            tokio::select! {
+                read = chan.read() => {
+                    let mut answered = false;
+                    for ev in read.events {
+                        if matches!(&ev, SipEvent::Response { token: t, .. } if *t == token) {
+                            answered = true;
+                        } else {
+                            self.on_event(ev, pending).await;
+                        }
+                    }
+                    if answered {
+                        return Ok(());
+                    }
+                    if read.broken {
+                        return Err(Outcome::Down { ran: None });
+                    }
+                }
+                _ = &mut deadline => return Err(Outcome::Down { ran: None }),
+                msg = self.cmd_rx.recv() => {
+                    if let Some(done) = reject_or_stop(msg) {
+                        // Stop requested: report it through the caller as a shutdown.
                         if let Some(done) = done {
                             let _ = done.send(());
                         }
@@ -562,6 +706,7 @@ async fn read_tail<R: tokio::io::AsyncRead + Unpin>(
     mut pipe: R,
     tail: Tail,
     scrubber: Arc<Scrubber>,
+    hide_len: usize,
 ) {
     let mut line: Vec<u8> = Vec::new();
     let mut overflow = false;
@@ -573,7 +718,7 @@ async fn read_tail<R: tokio::io::AsyncRead + Unpin>(
         };
         for &b in &buf[..n] {
             if b == b'\n' {
-                push_line(&tail, &scrubber, &line);
+                push_line(&tail, &scrubber, &line, overflow, hide_len);
                 line.clear();
                 overflow = false;
             } else if !overflow {
@@ -586,17 +731,28 @@ async fn read_tail<R: tokio::io::AsyncRead + Unpin>(
         }
     }
     if !line.is_empty() {
-        push_line(&tail, &scrubber, &line);
+        push_line(&tail, &scrubber, &line, overflow, hide_len);
     }
 }
 
-fn push_line(tail: &Tail, scrubber: &Scrubber, raw: &[u8]) {
+/// Stores one scrubbed line. A line that was cut at the size limit may end inside a secret, which
+/// the scrubber (whole occurrences only) would not mask: it is scrubbed first, then its last
+/// `hide_len` bytes are dropped, which removes any partial secret at the cut.
+fn push_line(tail: &Tail, scrubber: &Scrubber, raw: &[u8], truncated: bool, hide_len: usize) {
     let text = String::from_utf8_lossy(raw);
     let text = text.trim_end_matches('\r');
     if text.trim().is_empty() {
         return;
     }
-    let scrubbed = scrubber.scrub(text);
+    let mut scrubbed = scrubber.scrub(text);
+    if truncated {
+        let mut keep = scrubbed.len().saturating_sub(hide_len.max(1));
+        while !scrubbed.is_char_boundary(keep) {
+            keep -= 1;
+        }
+        scrubbed.truncate(keep);
+        scrubbed.push_str("…[truncated]");
+    }
     if let Ok(mut t) = tail.lock() {
         if t.len() == TAIL_LINES {
             t.pop_front();

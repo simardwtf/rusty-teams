@@ -141,7 +141,9 @@ impl Pending {
         })
     }
 
-    pub fn expire(&mut self, now: Instant) {
+    /// Times out every command past its deadline; returns the accounts whose own `uanew` expired.
+    pub fn expire(&mut self, now: Instant) -> Vec<String> {
+        let mut expired_accounts = Vec::new();
         let due: Vec<u64> = self
             .map
             .iter()
@@ -149,12 +151,17 @@ impl Pending {
             .map(|(t, _)| *t)
             .collect();
         for t in due {
-            if let Some(e) = self.map.remove(&t)
-                && let Some(reply) = e.reply
-            {
+            let Some(e) = self.map.remove(&t) else {
+                continue;
+            };
+            if let Kind::UaNew { aor: Some(aor) } = e.kind {
+                expired_accounts.push(aor);
+            }
+            if let Some(reply) = e.reply {
                 let _ = reply.send(Err(ControlError::Timeout));
             }
         }
+        expired_accounts
     }
 
     pub fn fail_all(&mut self, err: &ControlError) {

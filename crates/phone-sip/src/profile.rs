@@ -213,7 +213,6 @@ impl PrivateProfile {
         write_private(&self.accounts_path(), secret.expose().as_bytes())
     }
 
-    /// Rewrites `accounts` without any `auth_pass` parameter; other content is unchanged.
     /// Points `ctrl_tcp_listen` at a new loopback port (the supervisor picks a fresh one per start).
     pub fn set_ctrl_port(&self, port: u16) -> io::Result<()> {
         const KEY: &str = "ctrl_tcp_listen ";
@@ -237,6 +236,7 @@ impl PrivateProfile {
         write_private(&self.config_path(), out.as_bytes())
     }
 
+    /// Rewrites `accounts` without any `auth_pass` parameter; other content is unchanged.
     pub fn strip_passwords(&self) -> io::Result<()> {
         let text = Secret::new(std::fs::read_to_string(self.accounts_path())?);
         let stripped: String = text
