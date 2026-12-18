@@ -7414,15 +7414,25 @@ dependencies = [
 
 [[package]]
 name = "phone-core"
-version = "0.10.1"
+version = "0.11.0"
 dependencies = [
  "chrono",
  "zeroize",
 ]
 
 [[package]]
+name = "phone-sip"
+version = "0.11.0"
+dependencies = [
+ "phone-core",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "phone-store"
-version = "0.10.1"
+version = "0.11.0"
 dependencies = [
  "chrono",
  "phone-core",
@@ -7432,7 +7442,7 @@ dependencies = [
 
 [[package]]
 name = "phone-voipms"
-version = "0.10.1"
+version = "0.11.0"
 dependencies = [
  "chrono",
  "phone-core",

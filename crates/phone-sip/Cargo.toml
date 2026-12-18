@@ -1,0 +1,23 @@
+[package]
+name = "phone-sip"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+fake-baresip = []
+
+[[bin]]
+name = "fake_baresip"
+path = "src/bin/fake_baresip.rs"
+required-features = ["fake-baresip"]
+
+[dependencies]
+phone-core = { path = "../phone-core" }
+serde_json.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+phone-core = { path = "../phone-core" }
