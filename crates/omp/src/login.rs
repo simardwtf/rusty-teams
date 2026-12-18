@@ -273,8 +273,10 @@ pub async fn login_with_key_opts(
     let (activity_tx, mut activity) = watch::channel(0u64);
     let out_lines = Arc::new(Mutex::new(Lines::default()));
     let err_lines = Arc::new(Mutex::new(Lines::default()));
-    let out_task = tokio::spawn(pump(stdout, Arc::clone(&out_lines), Some(activity_tx)));
-    let err_task = tokio::spawn(pump(stderr, Arc::clone(&err_lines), None));
+    let mut pumps = Pumps(
+        tokio::spawn(pump(stdout, Arc::clone(&out_lines), Some(activity_tx))),
+        tokio::spawn(pump(stderr, Arc::clone(&err_lines), None)),
+    );
 
     enum Ended {
         /// The child exited; `prompts` is how many prompts it had shown when
@@ -328,20 +330,14 @@ pub async fn login_with_key_opts(
         Err(_) => {
             let _ = child.start_kill();
             let _ = child.wait().await;
-            out_task.abort();
-            err_task.abort();
             return Err(timed_out(opts.timeout));
         }
     };
     let (status, prompts_at_write) = match ended {
-        Ended::Refused => {
-            out_task.abort();
-            err_task.abort();
-            return Err(LoginError::UnsupportedKeyPrompt);
-        }
+        Ended::Refused => return Err(LoginError::UnsupportedKeyPrompt),
         Ended::Exited(status, shown) => (status, shown),
     };
-    drain(out_task, err_task).await;
+    drain(&mut pumps).await;
     if status.success() {
         return Ok(());
     }
@@ -382,18 +378,29 @@ fn login_child(
     command.spawn().map_err(LoginError::Spawn)
 }
 
+/// The two reader tasks of a login child, stdout and stderr. They end at
+/// EOF, but a browser that inherited the pipes keeps them open: dropping
+/// this, however the login ends, stops them.
+struct Pumps(tokio::task::JoinHandle<()>, tokio::task::JoinHandle<()>);
+
+impl Drop for Pumps {
+    fn drop(&mut self) {
+        self.0.abort();
+        self.1.abort();
+    }
+}
+
 /// Lets the readers of an exited child finish. They end at EOF; a grandchild
-/// holding the pipes must not hold us.
-async fn drain(out_task: tokio::task::JoinHandle<()>, err_task: tokio::task::JoinHandle<()>) {
-    let mut readers = (out_task, err_task);
+/// holding the pipes must not hold us: after [`DRAIN`] they are stopped.
+async fn drain(pumps: &mut Pumps) {
     let drained = tokio::time::timeout(DRAIN, async {
-        let _ = (&mut readers.0).await;
-        let _ = (&mut readers.1).await;
+        let _ = (&mut pumps.0).await;
+        let _ = (&mut pumps.1).await;
     })
     .await;
     if drained.is_err() {
-        readers.0.abort();
-        readers.1.abort();
+        pumps.0.abort();
+        pumps.1.abort();
     }
 }
 
@@ -402,6 +409,35 @@ fn exit_text(status: std::process::ExitStatus) -> String {
         Some(code) => format!("omp login exited with status {code}"),
         None => "omp login was terminated by a signal".to_owned(),
     }
+}
+
+/// `text` without ANSI escape sequences (colours, mostly): `ESC [`, any
+/// parameters, one final byte `@` to `~`; a lone `ESC` goes too. omp colours
+/// what it writes to a terminal or when `FORCE_COLOR` is set, and the child
+/// inherits the user's environment. Measured on omp 19.8.1: its failure
+/// message on stderr is wrapped in colour codes under `FORCE_COLOR=1`, the
+/// sign-in page on stdout is not.
+fn strip_ansi(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.contains('\u{1b}') {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\u{1b}' {
+            out.push(c);
+            continue;
+        }
+        if chars.peek() == Some(&'[') {
+            chars.next();
+            for next in chars.by_ref() {
+                if ('@'..='~').contains(&next) {
+                    break;
+                }
+            }
+        }
+    }
+    std::borrow::Cow::Owned(out)
 }
 
 /// Waits until the line in progress on stdout is a prompt that stays put for
@@ -459,9 +495,10 @@ impl Drop for Lines {
 }
 
 impl Lines {
-    /// The last non-empty line, complete or not.
+    /// The last non-empty line, complete or not, without colour codes.
     fn last_line(&self) -> Option<String> {
         let partial = String::from_utf8_lossy(&self.partial);
+        let partial = strip_ansi(&partial);
         let partial = partial.trim();
         if !partial.is_empty() {
             return Some(partial.to_owned());
@@ -470,7 +507,9 @@ impl Lines {
     }
 
     fn partial_text(&self) -> String {
-        String::from_utf8_lossy(&self.partial).trim().to_owned()
+        strip_ansi(&String::from_utf8_lossy(&self.partial))
+            .trim()
+            .to_owned()
     }
 
     fn push(&mut self, chunk: &[u8]) {
@@ -494,6 +533,7 @@ impl Lines {
             }
             if part.ends_with(b"\n") {
                 let line = String::from_utf8_lossy(&self.partial);
+                let line = strip_ansi(&line);
                 let line = line.trim();
                 if !line.is_empty() {
                     self.last = line.to_owned();
@@ -506,9 +546,10 @@ impl Lines {
         }
     }
 
-    /// Whether the line in progress is a prompt: it ends in `": "`.
+    /// Whether the line in progress is a prompt: it ends in `": "`, perhaps
+    /// followed by a colour reset.
     fn at_prompt(&self) -> bool {
-        self.partial.ends_with(b": ")
+        strip_ansi(&String::from_utf8_lossy(&self.partial)).ends_with(": ")
     }
 }
 
@@ -833,8 +874,10 @@ async fn login_in_terminal(
     let (activity_tx, mut activity) = watch::channel(0u64);
     let out_lines = Arc::new(Mutex::new(lines));
     let err_lines = Arc::new(Mutex::new(Lines::default()));
-    let out_task = tokio::spawn(pump(stdout, Arc::clone(&out_lines), Some(activity_tx)));
-    let err_task = tokio::spawn(pump(stderr, Arc::clone(&err_lines), None));
+    let mut pumps = Pumps(
+        tokio::spawn(pump(stdout, Arc::clone(&out_lines), Some(activity_tx))),
+        tokio::spawn(pump(stderr, Arc::clone(&err_lines), None)),
+    );
 
     enum Ended {
         Exited(std::process::ExitStatus),
@@ -879,23 +922,26 @@ async fn login_in_terminal(
         Ok(Ok(Ended::Exited(status))) => status,
         Ok(Ok(Ended::Asked(prompt))) => {
             stop(&mut child).await;
-            out_task.abort();
-            err_task.abort();
             return Err(if is_key_prompt(&prompt) || looks_like_a_key(&prompt) {
                 LoginError::UnsupportedKeyPrompt
             } else {
-                LoginError::InputRequired(prompt.trim_end_matches(':').trim_end().to_owned())
+                LoginError::InputRequired(
+                    prompt
+                        .trim_end_matches(':')
+                        .trim_end()
+                        .chars()
+                        .take(MAX_MESSAGE)
+                        .collect(),
+                )
             });
         }
         Ok(Err(error)) => return Err(error),
         Err(_) => {
             stop(&mut child).await;
-            out_task.abort();
-            err_task.abort();
             return Err(timed_out(opts.timeout));
         }
     };
-    drain(out_task, err_task).await;
+    drain(&mut pumps).await;
     // A page printed just before the exit.
     while let Ok((url, launch)) = pages.try_recv() {
         on_url(&url, launch.as_deref());
@@ -930,6 +976,8 @@ impl PageScan {
     /// Takes one printed line, trimmed. Returns the page it completes, with
     /// its shortcut if it has one.
     fn line(&mut self, line: &str) -> Option<(String, Option<String>)> {
+        let line = strip_ansi(line);
+        let line = line.trim();
         match std::mem::take(self) {
             PageScan::Page(url) => {
                 let launch = line
@@ -1227,5 +1275,51 @@ mod tests {
             ),
             [("https://auth.example/a".to_owned(), None)]
         );
+    }
+
+    #[test]
+    fn colour_codes_are_stripped_from_what_omp_prints() {
+        assert_eq!(strip_ansi("plain"), "plain");
+        assert_eq!(strip_ansi("\u{1b}[31mred\u{1b}[39m"), "red");
+        assert_eq!(strip_ansi("a\u{1b}[1;38;5;12mb\u{1b}[0m: "), "ab: ");
+        // A lone ESC and a sequence cut short do not swallow the text.
+        assert_eq!(strip_ansi("a\u{1b}b"), "ab");
+        assert_eq!(strip_ansi("é\u{1b}[31mé"), "éé");
+        // The page is found in styled lines, and the prompt in a styled prompt.
+        let printed = "\u{1b}[1mOpen this URL in your browser:\u{1b}[22m\n\
+            \u{1b}[4mhttps://auth.example/a\u{1b}[24m\n\
+            \u{1b}[2mLocal shortcut (this machine only): http://localhost:1/launch\u{1b}[22m\n";
+        assert_eq!(
+            pages(printed),
+            [(
+                "https://auth.example/a".to_owned(),
+                Some("http://localhost:1/launch".to_owned())
+            )]
+        );
+        let mut lines = Lines::default();
+        lines.push(b"\x1b[36mPaste the address from your browser: \x1b[39m");
+        assert!(lines.at_prompt());
+        assert_eq!(lines.partial_text(), "Paste the address from your browser:");
+    }
+
+    #[tokio::test]
+    async fn dropping_the_reader_guard_stops_readers_a_browser_holds_open() {
+        let (keep_open, _never) = tokio::sync::oneshot::channel::<()>();
+        let held = tokio::spawn(async move {
+            // Stands for a reader whose pipe a browser keeps open.
+            let _keep = keep_open;
+            std::future::pending::<()>().await;
+        });
+        let watch = held.abort_handle();
+        let pumps = Pumps(held, tokio::spawn(async {}));
+        assert!(!watch.is_finished());
+        drop(pumps);
+        for _ in 0..100 {
+            if watch.is_finished() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("the reader outlived its guard");
     }
 }

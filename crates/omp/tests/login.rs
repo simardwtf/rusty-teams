@@ -821,6 +821,74 @@ async fn terminal_browser_login_is_killed_on_timeout() {
     assert!(!alive(pid), "the login child outlived its timeout");
 }
 
+#[tokio::test]
+async fn styled_output_of_omp_login_is_read_like_plain_output() {
+    let fake = Fake::new();
+    no_model_script(&fake);
+    fake.login_spec(json!({"browser": {
+        "styled": true,
+        "url": "https://auth.example/authorize?client_id=x",
+        "launch": "http://localhost:54545/launch",
+        "instructions": "Complete login in your browser.",
+    }}));
+    let pages = Pages::default();
+    browser_login(&fake, "anthropic", &pages, SHORT)
+        .await
+        .unwrap();
+    assert_eq!(
+        *pages.lock().unwrap(),
+        [(
+            "https://auth.example/authorize?client_id=x".to_owned(),
+            Some("http://localhost:54545/launch".to_owned()),
+            true
+        )]
+    );
+    assert!(fake.record()["stdin"].is_null());
+}
+
+#[tokio::test]
+async fn a_styled_question_is_reported_without_its_codes_and_within_the_cap() {
+    let fake = Fake::new();
+    no_model_script(&fake);
+    let long = "x".repeat(2000);
+    fake.login_spec(json!({"browser": {
+        "styled": true,
+        "ask_first": format!("Enter your Snowflake account identifier ({long}): ")
+    }}));
+    let pages = Pages::default();
+    let err = browser_login(&fake, "snowflake", &pages, SHORT)
+        .await
+        .unwrap_err();
+    let LoginError::InputRequired(prompt) = &err else {
+        panic!("{err:?}");
+    };
+    assert!(prompt.starts_with("Enter your Snowflake"), "{prompt}");
+    assert!(!prompt.contains('\u{1b}'), "codes in {prompt:?}");
+    assert!(
+        prompt.chars().count() <= 400,
+        "{} chars",
+        prompt.chars().count()
+    );
+}
+
+#[tokio::test]
+async fn a_styled_failure_line_is_shown_without_its_codes() {
+    let fake = Fake::new();
+    no_model_script(&fake);
+    fake.login_spec(json!({"browser": {
+        "outcome": "reject",
+        "reject_line": "\u{1b}[31mLogin failed: access was denied\u{1b}[39m"
+    }}));
+    let pages = Pages::default();
+    let err = browser_login(&fake, "anthropic", &pages, SHORT)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, LoginError::Rejected(m) if m == "Login failed: access was denied"),
+        "{err:?}"
+    );
+}
+
 #[test]
 fn the_known_providers_cover_every_key_provider_and_none_is_signed_in() {
     let known = login::known_providers();
@@ -1193,6 +1261,18 @@ mod real {
                 ended = &mut login => panic!("the sign-in ended by itself: {ended:?}"),
                 () = tokio::time::sleep(Duration::from_millis(50)) => {}
             }
+        }
+        // The opener has the page. The login must go on waiting for the
+        // browser: omp's prompt offering the pasted address needs
+        // `PROMPT_QUIET` of silence before it is read, and a login that took
+        // it for a question would end only then. Watch for longer than that.
+        let watch = tokio::time::sleep(Duration::from_millis(1500));
+        tokio::pin!(watch);
+        tokio::select! {
+            ended = &mut login => panic!(
+                "the sign-in ended while it waits for the browser: {ended:?}"
+            ),
+            () = &mut watch => {}
         }
         drop(login);
     }

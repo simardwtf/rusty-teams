@@ -68,7 +68,9 @@
 //! Keys of `browser`, all optional: `url`, `launch` (the shortcut; none when
 //! absent), `instructions` (a line after them), `ask_first` (a prompt printed
 //! before the page, answered on stdin), `finish_ms`, `outcome` and
-//! `reject_line` as above, `hang` (wait for the browser for ever).
+//! `reject_line` as above, `hang` (wait for the browser for ever), `styled`
+//! (every printed line in bold, the codes around the text of the line, so
+//! the prompt ends in `": "` plus a reset code).
 //!
 //! `FAKE_OMP_CAPTURE`, when set, names a JSONL file that receives one
 //! `{"pid", "argv", "cwd", "env"}` record at start (`env` holds the sorted
@@ -296,9 +298,20 @@ fn browser_login(dir: &Path, argv: &[String], spec: &Value) -> ! {
             }
         }
     });
+    let styled = spec.get("styled").and_then(Value::as_bool) == Some(true);
     let say = |s: &str| {
         let mut out = std::io::stdout().lock();
-        let _ = out.write_all(s.as_bytes());
+        for part in s.split_inclusive('\n') {
+            let (body, end) = match part.strip_suffix('\n') {
+                Some(body) => (body, "\n"),
+                None => (part, ""),
+            };
+            if styled && !body.is_empty() {
+                let _ = write!(out, "\x1b[1m{body}\x1b[22m{end}");
+            } else {
+                let _ = write!(out, "{body}{end}");
+            }
+        }
         let _ = out.flush();
     };
     let cancelled = || -> ! {
