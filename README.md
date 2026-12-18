@@ -99,6 +99,17 @@ Expect dropped audio or video, failed joins and crashes. For an important call, 
 </details>
 
 <details>
+<summary><b>OMP workspace</b></summary>
+
+- The coding agent omp in its own panel ("OMP" in the rail): sessions and history, transcript, tool approval cards, provider sign-ins, models and all omp settings
+- omp must be installed on the computer, version 19.7.1 or newer. The app does not include it. Tested with omp 19.7.1 and 19.8.1, on Linux only
+- Uses its own omp profile, separate from the omp in your terminal, and asks before commands and file changes
+- Teams tools for omp are off by default. While they are on, omp asks before every Teams tool call. [ADR 0052](docs/decisions/0052-omp-workspace-sidecar.md) says what this protects and what it does not
+- To hand one message to your normal omp instead, add omp as an agent under Settings > Agents
+
+</details>
+
+<details>
 <summary><b>App</b></summary>
 
 - Automatic updates on Windows, opt-in on Linux
