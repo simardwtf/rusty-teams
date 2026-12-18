@@ -31,7 +31,8 @@
 //! `$PI_CODING_AGENT_DIR/fake/` (the host tests): `omp config get ...` prints
 //! the contents of `approval` (default `always-ask`) as omp's `--json` answer,
 //! and `omp config get tools.approval ...` the record in `policy.json`
-//! (default `{}`); `omp config get tools.restrictedFolders ...` the list in
+//! (default `{}`); `omp config get bash.patterns ...` the list in
+//! `patterns.json` (default `[]`); `omp config get tools.restrictedFolders ...` the list in
 //! `restricted.json` (default `[]`), or outside the profile's root the one in
 //! `restricted.project.json` when that file exists (a project's list
 //! replaces the profile's);
@@ -95,6 +96,11 @@ fn answer_cli(dir: &Path) -> bool {
             let policy: Value = serde_json::from_str(&read_or(dir, "policy.json", "{}"))
                 .unwrap_or_else(|e| fail(&format!("bad policy.json: {e}")));
             json!({"key": "tools.approval", "value": policy, "type": "record"}).to_string()
+        }
+        Some("config") if argv.iter().any(|a| a == "bash.patterns") => {
+            let patterns: Value = serde_json::from_str(&read_or(dir, "patterns.json", "[]"))
+                .unwrap_or_else(|e| fail(&format!("bad patterns.json: {e}")));
+            json!({"key": "bash.patterns", "value": patterns, "type": "array"}).to_string()
         }
         Some("config") if argv.iter().any(|a| a == "tools.restrictedFolders") => {
             let root = dir

@@ -509,6 +509,51 @@ async fn a_turn_off_that_cannot_give_the_settings_back_is_finished_later() {
     assert_eq!(folders(&stub), Vec::<String>::new());
 }
 
+/// While on, a folder list that can no longer be held (another layer took
+/// it over) leaves the profile unprotected: the token leaves the disk, the
+/// bridge stays on and pinned, and the next enable writes it again.
+#[tokio::test]
+async fn a_folder_list_that_cannot_be_held_takes_the_token_off_disk() {
+    let stub = Stub::new("write");
+    let bridge = stub.bridge();
+    let store = stub.store();
+    bridge.enable(endpoint(TOKEN), &store).await.unwrap();
+    assert!(teams(&stub.mcp()).is_some() && bridge.is_registered());
+    std::fs::write(stub.dir.path().join("overlay_folders"), "").unwrap();
+    std::fs::write(stub.dir.path().join("folders"), "[]").unwrap();
+    let err = bridge.reassert(&store).await.unwrap_err();
+    assert!(matches!(err, BridgeError::FoldersOverridden(_)), "{err}");
+    assert!(teams(&stub.mcp()).is_none());
+    let registration = std::fs::read_to_string(stub.mcp_path()).unwrap();
+    assert!(!registration.contains(TOKEN));
+    assert!(bridge.is_enabled() && !bridge.is_registered());
+    assert_eq!(bridge.pinned_approval_mode(), Some(SAFE_APPROVAL_MODE));
+    // The other layer is gone: the same call registers the server again.
+    std::fs::remove_file(stub.dir.path().join("overlay_folders")).unwrap();
+    bridge.enable(endpoint(TOKEN), &store).await.unwrap();
+    assert!(teams(&stub.mcp()).is_some() && bridge.is_registered());
+}
+
+/// A state file from before the folders were held has no `folders` in it:
+/// turning off still takes the bridge's own entries out of the list.
+#[tokio::test]
+async fn a_state_without_the_folder_list_still_gives_the_bridges_folders_back() {
+    let stub = Stub::new(SAFE_APPROVAL_MODE);
+    let mut listed = omp::bridge::protected_folders(&stub.profile).unwrap();
+    listed.push("/mine".to_owned());
+    std::fs::write(stub.dir.path().join("folders"), json!(listed).to_string()).unwrap();
+    std::fs::write(
+        stub.profile.root().join("teams-bridge.json"),
+        r#"{"state":"on","previous":"write"}"#,
+    )
+    .unwrap();
+    let bridge = Bridge::new(stub.profile.clone());
+    assert!(bridge.is_enabled());
+    let restored = bridge.disable(&stub.store()).await.unwrap();
+    assert_eq!(restored, Restored::Previous("write".to_owned()));
+    assert_eq!(folders(&stub), ["/mine"]);
+}
+
 #[tokio::test]
 async fn a_failed_mode_write_leaves_no_registration_and_keeps_the_lock() {
     let stub = Stub::new("write");
@@ -728,7 +773,7 @@ mod real {
     use super::stub_mcp::StubMcp;
     use super::stub_provider::StubProvider;
     use super::*;
-    use omp::{Event, RpcClient, SpawnConfig, UiAnswer};
+    use omp::{Event, HostError, HostLimits, OmpHost, RpcClient, SpawnConfig, UiAnswer};
     use std::time::{Duration, Instant};
 
     fn omp_bin() -> Option<PathBuf> {
@@ -921,6 +966,11 @@ mod real {
             .set(key, r#"["/previously-restricted"]"#)
             .await
             .unwrap();
+        // A rule that auto-approves `read` does not lift the restriction.
+        store
+            .set("tools.approval", r#"{"read":"allow"}"#)
+            .await
+            .unwrap();
         bridge
             .enable(McpEndpoint::new(mcp.url(), token.to_owned()), &store)
             .await
@@ -952,6 +1002,36 @@ mod real {
             store.get(key).await.unwrap().value,
             Some(json!(["/previously-restricted"]))
         );
+    }
+
+    /// The pinned host reads `bash.patterns` as the real omp reports it in
+    /// the session's folder (project rules come first in that list) and
+    /// starts no child where a rule allows a command. Measured on 19.8.1:
+    /// with this rule and the bridge on, `cat <profile>/agent/mcp.json` ran
+    /// with no dialog under `--approval-mode always-ask`.
+    #[tokio::test]
+    async fn real_pinned_host_refuses_a_project_bash_allow_rule() {
+        let Some(bin) = omp_bin() else {
+            eprintln!("skipped: OMP_BIN is not set");
+            return;
+        };
+        let sb = Sandbox::new(&bin);
+        sb.project_file(
+            "config.yml",
+            "bash:\n  patterns:\n    - match: \"cat *\"\n      approval: allow\n",
+        );
+        let binary = OmpBinary {
+            path: bin.clone(),
+            version: version(),
+        };
+        let host = OmpHost::new(binary, sb.profile.clone(), HostLimits::default())
+            .with_approval_pin(Some(SAFE_APPROVAL_MODE.to_owned()));
+        let err = host.start_session(sb.work(), None).await.err().unwrap();
+        assert!(
+            matches!(&err, HostError::BashPatternsAllowed { patterns } if patterns == &["cat *"]),
+            "{err}"
+        );
+        host.shutdown(false).await;
     }
 
     /// With the bridge on, a Teams MCP tool call asks first, even where the

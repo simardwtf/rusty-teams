@@ -2876,7 +2876,9 @@ omp:
     picker_timeout: omp did not list the models in time.
 
     bridge_allowed: "The Teams bridge is on, and the omp config of this folder runs %{tools} without asking. Remove that tools.approval rule or turn the bridge off."
+
     bridge_unprotected: "The Teams bridge is on, and the omp config of this folder replaces tools.restrictedFolders without omp's profile folder, so omp could read the bridge's access token without asking. Add the profile folder to that list, remove the setting from the folder's config, or turn the bridge off."
+    bridge_bash_allowed: "The Teams bridge is on, and the omp config of this folder lets these commands run without asking: %{patterns}. Remove those bash.patterns allow rules or turn the bridge off."
   setup:
     locating: Looking for omp...
     not_found: omp is not installed
@@ -2996,7 +2998,8 @@ omp:
     title: Teams tools for omp
     explain: "Gives omp the app's Teams MCP server. omp can then read the chats and channels allowed in Settings > MCP and write messages, which wait for your review as other agents' do. Nothing from Teams reaches omp while this is off."
 
-    warning: "Teams messages are written by other people: treat them as untrusted. A message can try to make omp run commands, change files or send your data somewhere (prompt injection). While this is on, omp's approval mode is locked to always-ask: omp asks before every Teams tool call, every command and every file change, and before it touches its own profile folder. It still reads your other files and public web pages without asking, and what it reads can end up in a request you approve. If you answer 'for this session' on a tool, omp stops asking for that tool, and a subagent (task) you approve can run its tools without asking."
+
+    warning: "Teams messages are written by other people: treat them as untrusted. A message can try to make omp run commands, change files or send your data somewhere (prompt injection). While this is on, omp's approval mode is locked to always-ask: omp asks before every Teams tool call, every command and every file change, and before it reads or searches its own profile folder, where the Teams access token is. The app does not offer omp's 'for this session' answer while this is on. omp still reads your other files and public web pages without asking, and what it reads can end up in a request you approve. A command you approve can read anything you can, and a subagent (task) you approve can run its tools without asking."
     status_off: "Off"
 
     status_on: "On: omp asks before every Teams tool call."

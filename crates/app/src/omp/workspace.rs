@@ -1691,6 +1691,10 @@ pub fn describe(error: &HostError) -> (String, Option<String>) {
             &[("tools", tools.join(", ").as_str())],
         ),
         HostError::ProfileUnprotected => tr("omp.error.bridge_unprotected"),
+        HostError::BashPatternsAllowed { patterns } => tr_with(
+            "omp.error.bridge_bash_allowed",
+            &[("patterns", patterns.join(", ").as_str())],
+        ),
         HostError::TooManyLive => tr("omp.error.too_many"),
         HostError::ModelRestore { saved } => {
             tr_with("omp.error.model_restore", &[("model", saved.as_str())])

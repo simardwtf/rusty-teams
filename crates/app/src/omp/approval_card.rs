@@ -2,9 +2,10 @@
 //! with the choices omp offers (Allow once / Always for session / Deny, by
 //! their labels in the request), other choices and confirms. A click answers
 //! once; the card goes when it is answered, when omp cancels it (timeout) or
-//! when the child ends. An approval that names a Teams tool comes without
-//! omp's "for this session" answer: chat text is untrusted, so each of those
-//! calls asks.
+//! when the child ends. In a session the Teams bridge pins, and on any
+//! approval that names a Teams tool, omp's "for this session" answer is not
+//! offered: chat text is untrusted, so every call asks (a session-wide grant
+//! on `bash` would let a later command read the bridge's token unasked).
 
 use ::omp::{UiAnswer, UiRequest};
 use gpui_kit::assets::IconName;
@@ -22,13 +23,15 @@ use crate::views::widgets::icon;
 /// omp's name prefix for the tools of the Teams MCP server.
 const TEAMS_TOOL_PREFIX: &str = "mcp__teams_";
 
-/// omp's "Approve <tool> for this session" answer to an approval that names
-/// a Teams tool (the tool itself, or a command line that runs one). It would
-/// stop omp asking for the rest of the session.
-fn is_teams_session_grant(request: &UiRequest, option: &str) -> bool {
+/// omp's "Approve <tool> for this session" answer where it is not offered:
+/// on every approval of a session the Teams bridge pins (`pinned`), and on
+/// an approval that names a Teams tool (the tool itself, or a command line
+/// that runs one). It would stop omp asking for the rest of the session.
+fn is_withheld_session_grant(request: &UiRequest, option: &str, pinned: bool) -> bool {
     request.approval
         && option.to_ascii_lowercase().contains("session")
-        && (option.contains(TEAMS_TOOL_PREFIX)
+        && (pinned
+            || option.contains(TEAMS_TOOL_PREFIX)
             || request
                 .title
                 .as_deref()
@@ -36,9 +39,10 @@ fn is_teams_session_grant(request: &UiRequest, option: &str) -> bool {
 }
 
 /// The buttons of a request: its options as omp labels them, Yes/No for a
-/// confirm, and Cancel for an approval that offers nothing to choose. A
-/// Teams tool approval is offered without its "for this session" answer.
-pub fn choices(request: &UiRequest) -> Vec<(String, UiAnswer)> {
+/// confirm, and Cancel for an approval that offers nothing to choose. In a
+/// session the Teams bridge pins (`pinned`), and for a Teams tool, an
+/// approval is offered without its "for this session" answer.
+pub fn choices(request: &UiRequest, pinned: bool) -> Vec<(String, UiAnswer)> {
     match request.method.as_str() {
         "confirm" => vec![
             (tr("omp.approval.confirm"), UiAnswer::Confirmed(true)),
@@ -48,7 +52,7 @@ pub fn choices(request: &UiRequest) -> Vec<(String, UiAnswer)> {
         _ => request
             .options
             .iter()
-            .filter(|option| !is_teams_session_grant(request, option))
+            .filter(|option| !is_withheld_session_grant(request, option, pinned))
             .map(|option| (option.clone(), UiAnswer::Value(option.clone())))
             .collect(),
     }
@@ -61,7 +65,9 @@ impl OmpPanel {
         id: &str,
         panel: &Entity<OmpPanel>,
     ) -> Option<Div> {
-        let pending = workspace.session(id)?.approvals.pending();
+        let session = workspace.session(id)?;
+        let pinned = session.pinned();
+        let pending = session.approvals.pending();
         if pending.is_empty() {
             return None;
         }
@@ -73,12 +79,16 @@ impl OmpPanel {
                 .px(px(16.))
                 .pt(px(8.))
                 .gap(px(8.))
-                .children(pending.iter().map(|request| card(request, id, panel))),
+                .children(
+                    pending
+                        .iter()
+                        .map(|request| card(request, id, panel, pinned)),
+                ),
         )
     }
 }
 
-fn card(request: &UiRequest, session_id: &str, panel: &Entity<OmpPanel>) -> Div {
+fn card(request: &UiRequest, session_id: &str, panel: &Entity<OmpPanel>, pinned: bool) -> Div {
     let heading = if request.approval {
         tr("omp.approval.title")
     } else {
@@ -94,29 +104,30 @@ fn card(request: &UiRequest, session_id: &str, panel: &Entity<OmpPanel>) -> Div 
     if let Some(message) = request.raw["message"].as_str() {
         lines.extend(message.lines().map(str::to_owned));
     }
-    let buttons = choices(request)
-        .into_iter()
-        .enumerate()
-        .map(|(index, (label, answer))| {
-            let answerer = panel.clone();
-            let session_id = session_id.to_owned();
-            let request_id = request.id.clone();
-            Button::new(SharedString::from(format!(
-                "omp-answer-{}-{index}",
-                request.id
-            )))
-            .small()
-            .label(label)
-            .on_click(move |_, _, cx| {
-                let (session_id, request_id, answer) =
-                    (session_id.clone(), request_id.clone(), answer.clone());
-                answerer.update(cx, |this, cx| {
-                    this.workspace.update(cx, |workspace, cx| {
-                        workspace.answer(&session_id, &request_id, answer, cx)
+    let buttons =
+        choices(request, pinned)
+            .into_iter()
+            .enumerate()
+            .map(|(index, (label, answer))| {
+                let answerer = panel.clone();
+                let session_id = session_id.to_owned();
+                let request_id = request.id.clone();
+                Button::new(SharedString::from(format!(
+                    "omp-answer-{}-{index}",
+                    request.id
+                )))
+                .small()
+                .label(label)
+                .on_click(move |_, _, cx| {
+                    let (session_id, request_id, answer) =
+                        (session_id.clone(), request_id.clone(), answer.clone());
+                    answerer.update(cx, |this, cx| {
+                        this.workspace.update(cx, |workspace, cx| {
+                            workspace.answer(&session_id, &request_id, answer, cx)
+                        })
                     })
                 })
-            })
-        });
+            });
     v_flex()
         .w_full()
         .px(px(12.))
@@ -173,16 +184,16 @@ mod tests {
     #[test]
     fn an_approval_offers_omps_own_choices_in_its_order() {
         let options = ["Approve", "Approve bash for this session", "Deny"];
-        let choices = choices(&request("select", &options));
+        let choices = choices(&request("select", &options), false);
         let labels: Vec<_> = choices.iter().map(|(label, _)| label.as_str()).collect();
         assert_eq!(labels, options);
         assert_eq!(choices[2].1, UiAnswer::Value("Deny".into()));
     }
 
     #[test]
-    fn a_teams_tool_approval_does_not_offer_the_session_grant() {
-        let labels = |request: &UiRequest| -> Vec<String> {
-            choices(request)
+    fn the_session_grant_is_withheld_for_teams_tools_and_in_a_pinned_session() {
+        let labels = |request: &UiRequest, pinned: bool| -> Vec<String> {
+            choices(request, pinned)
                 .into_iter()
                 .map(|(label, _)| label)
                 .collect()
@@ -196,23 +207,27 @@ mod tests {
             ],
         );
         teams.title = Some("Allow tool: mcp__teams_write_message".into());
-        assert_eq!(labels(&teams), ["Approve", "Deny"]);
+        assert_eq!(labels(&teams, false), ["Approve", "Deny"]);
         // A command line that runs a Teams tool is a Teams approval too.
         let options = ["Approve", "Approve bash for this session", "Deny"];
         let mut shell = request("select", &options);
         shell.title = Some("Allow tool: bash\nCommand: mcp__teams_ping".into());
-        assert_eq!(labels(&shell), ["Approve", "Deny"]);
-        // Any other tool keeps omp's choices.
+        assert_eq!(labels(&shell, false), ["Approve", "Deny"]);
+        // Any other tool keeps omp's choices, outside a pinned session.
         let mut other = request("select", &options);
         other.title = Some("Allow tool: bash\nCommand: ls".into());
-        assert_eq!(labels(&other), options);
+        assert_eq!(labels(&other, false), options);
+        // Pinned by the bridge: no session-wide grant on any tool (a later
+        // command could read the bridge's token unasked).
+        assert_eq!(labels(&other, true), ["Approve", "Deny"]);
     }
 
     #[test]
     fn a_confirm_answers_yes_or_no_and_an_empty_select_can_be_cancelled() {
-        let confirm = choices(&request("confirm", &[]));
+        let confirm = choices(&request("confirm", &[]), true);
         assert_eq!(confirm[0].1, UiAnswer::Confirmed(true));
         assert_eq!(confirm[1].1, UiAnswer::Confirmed(false));
-        assert_eq!(choices(&request("select", &[]))[0].1, UiAnswer::Cancelled);
+        let empty = choices(&request("select", &[]), true);
+        assert_eq!(empty[0].1, UiAnswer::Cancelled);
     }
 }

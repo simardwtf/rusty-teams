@@ -2876,7 +2876,9 @@ omp:
     picker_timeout: omp hat die Modelle nicht rechtzeitig aufgelistet.
 
     bridge_allowed: "Die Teams-Brücke ist an, und die omp-Konfiguration dieses Ordners führt %{tools} ohne Nachfrage aus. Entferne diese tools.approval-Regel oder schalte die Brücke aus."
+
     bridge_unprotected: "Die Teams-Brücke ist an, und die omp-Konfiguration dieses Ordners ersetzt tools.restrictedFolders ohne omps Profilordner; omp könnte das Zugriffstoken der Brücke dann ohne Nachfrage lesen. Nimm den Profilordner in diese Liste auf, entferne die Einstellung aus der Konfiguration des Ordners oder schalte die Brücke aus."
+    bridge_bash_allowed: "Die Teams-Brücke ist an, und die omp-Konfiguration dieses Ordners lässt diese Befehle ohne Nachfrage laufen: %{patterns}. Entferne diese bash.patterns-Regeln mit allow oder schalte die Brücke aus."
   setup:
     locating: omp wird gesucht...
     not_found: omp ist nicht installiert
@@ -2996,7 +2998,8 @@ omp:
     title: Teams-Werkzeuge für omp
     explain: "Gibt omp den Teams-MCP-Server der App. omp kann dann die unter Einstellungen > MCP freigegebenen Chats und Kanäle lesen und Nachrichten schreiben, die wie bei anderen Agenten auf deine Prüfung warten. Solange dies aus ist, erreicht omp nichts aus Teams."
 
-    warning: "Teams-Nachrichten schreiben andere Personen: Behandle sie als nicht vertrauenswürdig. Eine Nachricht kann versuchen, omp Befehle ausführen, Dateien ändern oder deine Daten irgendwohin schicken zu lassen (Prompt-Injection). Solange dies an ist, ist omps Freigabemodus auf always-ask festgesetzt: omp fragt vor jedem Aufruf eines Teams-Werkzeugs, vor jedem Befehl und jeder Dateiänderung und bevor es seinen eigenen Profilordner anfasst. Deine übrigen Dateien und öffentliche Webseiten liest es weiterhin ohne Nachfrage, und was es liest, kann in einer Anfrage landen, die du freigibst. Wählst du bei einem Werkzeug die Antwort 'for this session' (für diese Sitzung), fragt omp für dieses Werkzeug nicht mehr, und ein Subagent (task), den du freigibst, kann seine Werkzeuge ohne Nachfrage ausführen."
+
+    warning: "Teams-Nachrichten schreiben andere Personen: Behandle sie als nicht vertrauenswürdig. Eine Nachricht kann versuchen, omp Befehle ausführen, Dateien ändern oder deine Daten irgendwohin schicken zu lassen (Prompt-Injection). Solange dies an ist, ist omps Freigabemodus auf always-ask festgesetzt: omp fragt vor jedem Aufruf eines Teams-Werkzeugs, vor jedem Befehl und jeder Dateiänderung und bevor es seinen eigenen Profilordner liest oder durchsucht, in dem das Teams-Zugriffstoken liegt. Die Antwort 'for this session' (für diese Sitzung) bietet die App nicht an, solange dies an ist. Deine übrigen Dateien und öffentliche Webseiten liest omp weiterhin ohne Nachfrage, und was es liest, kann in einer Anfrage landen, die du freigibst. Ein Befehl, den du freigibst, kann alles lesen, was du lesen kannst, und ein Subagent (task), den du freigibst, kann seine Werkzeuge ohne Nachfrage ausführen."
     status_off: "Aus"
 
     status_on: "An: omp fragt vor jedem Aufruf eines Teams-Werkzeugs."

@@ -327,14 +327,31 @@ fn watch(cx: &mut Context<OmpWorkspace>) -> Task<()> {
                 continue;
             }
             checked = Instant::now();
+            let held = Arc::clone(&bridge);
             let Ok(result) = runtime::spawn(async move { bridge.reassert(&store).await }).await
             else {
                 continue;
             };
+            // The watch's own write is not a change to react to.
+            seen = std::fs::metadata(&config)
+                .ok()
+                .map(|meta| (meta.modified().ok(), meta.len()));
             this.update(cx, |ws, cx| {
+                // A hold that failed took the registration away: once the
+                // settings hold again, the endpoint is registered again.
+                if !held.is_registered() {
+                    ws.bridge_endpoint = None;
+                }
                 match result {
-                    Ok(false) => return,
-                    Ok(true) => ws.bridge_model.reasserted(),
+                    Ok(changed) => {
+                        if ws.bridge_endpoint.is_none() {
+                            endpoint_changed(ws, cx);
+                        }
+                        if !changed {
+                            return;
+                        }
+                        ws.bridge_model.reasserted();
+                    }
                     Err(BridgeError::Overridden(layer)) => ws.bridge_model.overridden(layer),
                     Err(error) => ws.bridge_model.set_error(Some(error.to_string())),
                 }

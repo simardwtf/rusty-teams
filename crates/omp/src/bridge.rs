@@ -43,6 +43,12 @@
 //!   takes the list as JSON. A project's `tools.restrictedFolders` replaces
 //!   the profile's list (`omp config get` in the project showed only the
 //!   project's entries).
+//! - `bash.patterns` (19.8.1): with a project rule `{match: "cat *",
+//!   approval: allow}`, `cat <profile>/agent/mcp.json` ran with no prompt
+//!   under `--approval-mode always-ask` and the token reached the model: a
+//!   command is matched to a restricted folder by the directory it runs in,
+//!   not by what it reads. The host starts no pinned session where such a
+//!   rule applies (`HostError::BashPatternsAllowed`).
 //! - `omp config get` takes about 130 ms once warm.
 //!
 //! # What the bridge does with that
@@ -230,7 +236,7 @@ enum Persisted {
     Off,
     /// `previous`: the approval mode to give back (`None`: not known).
     /// `folders`: `tools.restrictedFolders` from before the bridge (`None`:
-    /// not known; the bridge's entries then stay in the list).
+    /// not known; the bridge's own entries still leave the list).
     On {
         previous: Option<String>,
         #[serde(default)]
@@ -336,6 +342,13 @@ impl Bridge {
             .then_some(SAFE_APPROVAL_MODE)
     }
 
+    /// A `teams` server may be in the profile's `mcp.json`. False while the
+    /// bridge is on means the registration was taken away (the profile's
+    /// folders could not be held): [`Bridge::enable`] writes it again.
+    pub fn is_registered(&self) -> bool {
+        self.inner().registered
+    }
+
     /// The profile's MCP config file.
     pub fn registration_path(&self) -> PathBuf {
         self.profile.agent_dir().join(MCP_FILE)
@@ -387,8 +400,12 @@ impl Bridge {
         // Sessions get the asking mode on their command line as well, so an
         // overriding layer reported here changes nothing for them.
         store.set(APPROVAL_MODE_KEY, SAFE_APPROVAL_MODE).await?;
-        // Before the token is written: omp must ask before reading it.
-        self.hold_folders(store, listed).await?;
+        // Before the token is written: omp must ask before reading it. Not
+        // held: no token stays on disk (an earlier registration goes too).
+        if let Err(error) = self.hold_folders(store, listed).await {
+            let _ = self.register(None);
+            return Err(error);
+        }
         self.register(Some(&endpoint))
     }
 
@@ -437,7 +454,15 @@ impl Bridge {
             changed = true;
         }
         let listed = folders_of(&store.get(RESTRICTED_FOLDERS_KEY).await?);
-        changed |= self.hold_folders(store, listed).await?;
+        match self.hold_folders(store, listed).await {
+            Ok(held) => changed |= held,
+            // The profile is not protected: the token leaves the disk. The
+            // next [`Bridge::enable`] registers it again.
+            Err(error) => {
+                let _ = self.register(None);
+                return Err(error);
+            }
+        }
         match layer {
             Some(layer) => Err(BridgeError::Overridden(layer)),
             None => Ok(changed),
@@ -480,15 +505,13 @@ impl Bridge {
 
     /// Takes the profile's own folders back out of `tools.restrictedFolders`,
     /// except those `before` (the list from before the bridge) had. Not
-    /// known (`None`): they stay.
+    /// known (`None`): they all go; they are the app's own folders.
     async fn release_folders(
         &self,
         store: &ConfigStore,
         before: Option<Vec<String>>,
     ) -> Result<(), BridgeError> {
-        let Some(before) = before else {
-            return Ok(());
-        };
+        let before = before.unwrap_or_default();
         // A profile folder that is gone has nothing left to protect.
         let ours = protected_folders(&self.profile).unwrap_or_default();
         let listed = folders_of(&store.get(RESTRICTED_FOLDERS_KEY).await?);

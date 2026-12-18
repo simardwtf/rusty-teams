@@ -1183,10 +1183,46 @@ mod host {
         let plain = fake.host(defaults());
         within(plain.start_session(fake.cwd(), None)).await.unwrap();
         plain.shutdown(false).await;
-        // A project list that keeps the profile's folders is fine.
-        let mut both = held.clone();
-        both.push("/elsewhere".to_owned());
-        fake.put("restricted.project.json", &json!(both).to_string());
+        // A project list that still covers omp's folder is fine: here by
+        // the profile's root alone, next to an entry of the project's own.
+        let covering = json!(["/elsewhere", held[0]]);
+        fake.put("restricted.project.json", &covering.to_string());
+        within(pinned.start_session(fake.cwd(), None))
+            .await
+            .unwrap();
+        pinned.shutdown(false).await;
+    }
+
+    /// A `bash.patterns` rule with `approval: allow` lets a matching command
+    /// run without asking in every approval mode (on real omp it read the
+    /// bridge's token unasked): a pinned host starts no child where one
+    /// applies, a rule inside a path-scoped entry included.
+    #[tokio::test]
+    async fn a_pinned_host_refuses_a_bash_pattern_that_allows_a_command() {
+        let fake = Fake::new();
+        fake.script(handshake());
+        fake.put(
+            "patterns.json",
+            r#"[{"match": "cat *", "approval": " Allow "}, {"match": "rm *", "approval": "prompt"}, {"path": "/repo", "patterns": [{"match": "ls *", "approval": "allow"}, {"match": "git push *", "approval": "deny"}]}]"#,
+        );
+        let pinned = fake
+            .host(defaults())
+            .with_approval_pin(Some("always-ask".to_owned()));
+        let err = pinned.start_session(fake.cwd(), None).await.err().unwrap();
+        assert!(
+            matches!(&err, HostError::BashPatternsAllowed { patterns } if patterns == &["cat *", "ls *"]),
+            "{err}"
+        );
+        assert!(fake.spawns().is_empty(), "a child started");
+        // Without the bridge the rules are the user's own business.
+        let plain = fake.host(defaults());
+        within(plain.start_session(fake.cwd(), None)).await.unwrap();
+        plain.shutdown(false).await;
+        // Rules that ask or refuse are fine.
+        fake.put(
+            "patterns.json",
+            r#"[{"match": "rm *", "approval": "prompt"}, {"match": "sudo *", "approval": "deny"}]"#,
+        );
         within(pinned.start_session(fake.cwd(), None))
             .await
             .unwrap();
