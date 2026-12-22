@@ -19,6 +19,7 @@ use ::omp::{
     LiveSession, NoModelCause, OmpBinary, OmpHost, ProfileDir, RpcClient, RpcError, SessionHandle,
     SessionSummary, SpawnConfig, UiAnswer, UiRequest,
 };
+use app_widgets::views::app_hooks;
 use gpui_kit::*;
 use serde_json::{Value, json};
 use state::omp::{ApprovalQueue, BridgeModel, SessionActions, SessionListModel, TranscriptModel};
@@ -87,7 +88,18 @@ pub fn workspace_or_install(app: &Entity<AppState>, cx: &mut App) -> Entity<OmpW
     let demo = app.read(cx).mode.demo;
     let workspace = cx.new(|cx| OmpWorkspace::new(app.clone(), demo, cx));
     cx.set_global(OmpWorkspaceHandle(workspace.clone()));
+    // The rail is in a feature crate below the app: it gets the count through a global.
+    publish_pending(&workspace, cx);
+    cx.observe(&workspace, |workspace, cx| publish_pending(&workspace, cx))
+        .detach();
     workspace
+}
+
+fn publish_pending(workspace: &Entity<OmpWorkspace>, cx: &mut App) {
+    let pending = workspace.read(cx).pending_requests();
+    if pending != app_hooks::omp_pending(cx) {
+        cx.set_global(app_hooks::OmpPending(pending));
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1894,6 +1906,7 @@ pub fn unasked_banner(setting: &str, pinned: bool) -> String {
 
 #[cfg(test)]
 mod tests {
+    use app_widgets::views::app_hooks;
     use std::path::{Path, PathBuf};
     use std::time::Duration;
 
@@ -1944,6 +1957,30 @@ mod tests {
             &mut effects,
         );
         effects
+    }
+
+    #[gpui_kit::test]
+    fn the_rail_count_follows_the_waiting_dialogs(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::AppContext as _;
+
+        let store = std::sync::Arc::new(store::Store::open_in_memory().expect("in-memory store"));
+        let mode = crate::app_state::Mode {
+            demo: true,
+            ..Default::default()
+        };
+        let (workspace, before) = cx.update(|cx| {
+            let app = cx.new(|_| crate::app_state::AppState::new(store, mode));
+            let workspace = super::workspace_or_install(&app, cx);
+            (workspace, app_hooks::omp_pending(cx))
+        });
+        workspace.update(cx, |workspace, cx| {
+            let session = workspace.sessions.first_mut().expect("a demo session");
+            let approval = request("rail-1", "select", true, &["Approve", "Deny"]);
+            apply(session, Event::UiRequest(approval));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.update(|cx| app_hooks::omp_pending(cx)), before + 1);
     }
 
     #[test]

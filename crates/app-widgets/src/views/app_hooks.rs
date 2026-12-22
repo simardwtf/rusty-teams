@@ -78,3 +78,13 @@ impl Global for UserActive {}
 pub struct LiveChatListWidth(pub Option<ChatListWidth>);
 
 impl Global for LiveChatListWidth {}
+
+/// Dialogs the OMP workspace waits on in any session, for the rail's badge. The app sets it.
+#[derive(Default)]
+pub struct OmpPending(pub usize);
+
+impl Global for OmpPending {}
+
+pub fn omp_pending(cx: &App) -> usize {
+    cx.try_global::<OmpPending>().map_or(0, |pending| pending.0)
+}

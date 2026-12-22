@@ -3,6 +3,7 @@ use gpui_kit::component::{tooltip::Tooltip, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use super::app_hooks;
 use super::shortcuts::keys_for_label;
 use super::sidebar::{SidebarTab, SidebarView};
 use super::widgets::{RAIL_BADGE, badge_pill, filled_icon, icon};
@@ -205,9 +206,7 @@ impl RailView {
         if let Some(runs) = &runs {
             observations.push(cx.observe(runs, |_, _, cx| cx.notify()));
         }
-        if let Some(omp) = crate::omp::workspace(cx) {
-            observations.push(cx.observe(&omp, |_, _, cx| cx.notify()));
-        }
+        observations.push(cx.observe_global::<app_hooks::OmpPending>(|_, cx| cx.notify()));
         RailView {
             state,
             activity,
@@ -302,7 +301,7 @@ impl Render for RailView {
                 label: tr("omp.rail"),
                 shortcut_label: "Open OMP",
                 icon: IconName::Code,
-                badge: count_badge_for(crate::omp::pending_requests(cx)),
+                badge: count_badge_for(app_hooks::omp_pending(cx)),
             });
         }
         v_flex()

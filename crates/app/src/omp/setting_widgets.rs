@@ -120,7 +120,7 @@ pub fn switch(key: &str, on: bool, disabled: bool, toggle: Act) -> AnyElement {
                 toggle(window, cx)
             }
         })
-        .child(crate::settings::switch(on))
+        .child(app_widgets::views::settings_rows::switch(on))
         .into_any_element()
 }
 

@@ -22,8 +22,6 @@ mod subagents_view;
 mod transcript_view;
 mod workspace;
 
-use gpui_kit::App;
-
 pub use panel::OmpPanel;
 pub use quit_guard::{ask_before_quit, would_ask as quit_would_ask};
 pub use workspace::{OmpWorkspace, workspace};
@@ -58,8 +56,3 @@ pub const PROVIDERS_BUTTON_TAG: &str = "shell/islands/main/omp-sessions/provider
 pub use composer::COMPOSER_TAG;
 
 gpui_kit::actions!(omp, [OpenOmp]);
-
-/// Dialogs omp waits on in any session: the rail's badge.
-pub fn pending_requests(cx: &App) -> usize {
-    workspace(cx).map_or(0, |workspace| workspace.read(cx).pending_requests())
-}

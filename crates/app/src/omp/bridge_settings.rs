@@ -407,7 +407,7 @@ pub(super) fn card(workspace: &Entity<OmpWorkspace>, cx: &App) -> Div {
                 target.update(cx, |ws, cx| toggle(ws, !on, cx));
             }
         })
-        .child(crate::settings::switch(on));
+        .child(app_widgets::views::settings_rows::switch(on));
     let status = match model.phase() {
         BridgePhase::Off => tr("omp.bridge.status_off"),
         BridgePhase::TurningOn => tr("omp.bridge.turning_on"),
