@@ -31,6 +31,7 @@ pub use config::{
     windows_path_to_wsl,
 };
 pub use error::BrowserError;
+pub use host::in_flatpak;
 pub use launch::{
     ArgumentSpec, LaunchRequest, Launcher, Owner, SystemLauncher, chrome_arguments,
     firefox_arguments, firefox_port, own_port, own_port_with_fallbacks, user_agent,

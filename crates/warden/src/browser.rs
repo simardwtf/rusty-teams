@@ -24,7 +24,7 @@ use crate::input::InputState;
 const PAGE_SCRIPT: &str = include_str!("page_script.js");
 const BINDING: &str = "__wardenReport";
 const SETUP_TIMEOUT: Duration = Duration::from_secs(20);
-const EVENT_QUEUE: usize = 8;
+const EVENT_QUEUE: usize = 2;
 /// The most text a page may copy or list in one report.
 const MAX_COPY: usize = 4 * 1024 * 1024;
 const MAX_OPTIONS: usize = 2000;
@@ -49,6 +49,10 @@ pub struct Config {
 
 #[derive(Debug, thiserror::Error)]
 pub enum StartError {
+    #[error("the Warden tab is not supported in a Flatpak")]
+    Unsupported,
+    #[error("another session already uses this browser profile")]
+    InUse,
     #[error("no Chromium-family browser is installed")]
     NoBrowser,
     #[error("the browser profile cannot be prepared: {0}")]
@@ -77,12 +81,20 @@ impl Session {
     /// Starts the browser and loads the server address. Problems reaching the server arrive as
     /// [`Event::Gone`]. Must run inside a Tokio runtime.
     pub async fn start(config: Config) -> Result<(Session, mpsc::Receiver<Event>), StartError> {
+        // The host's desktop cannot be cleared from inside a Flatpak, and downloads are not
+        // shared with the host.
+        if browser::in_flatpak() {
+            return Err(StartError::Unsupported);
+        }
         // A path the caller names must be a file; one found on PATH is trusted as found.
         let executable = match &config.executable {
             Some(path) => Some(path.clone()).filter(|path| path.is_file()),
             None => browser::find_chromium(),
         }
         .ok_or(StartError::NoBrowser)?;
+        // Before anything is touched: a second session on the profile must not sweep the
+        // first one's downloads.
+        let lock = lock_profile(&config.profile)?;
         prepare_profile(&config.profile).map_err(StartError::Profile)?;
         let downloads = Downloads::create(&config.profile).map_err(StartError::Profile)?;
         let args = arguments(&config);
@@ -117,6 +129,7 @@ impl Session {
         let (internal, internal_receiver) = mpsc::unbounded_channel();
         let actor = Actor {
             running,
+            _lock: lock,
             control,
             address: config.address,
             session: page.session,
@@ -205,6 +218,37 @@ fn arguments(config: &Config) -> Vec<OsString> {
         args.push(format!("--ignore-certificate-errors-spki-list={spki}").into());
     }
     args
+}
+
+/// Takes the exclusive advisory lock of the profile, kept in a file next to it. Held until the
+/// returned file is dropped (or the process ends).
+fn lock_profile(profile: &Path) -> Result<std::fs::File, StartError> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut name = profile
+        .file_name()
+        .ok_or_else(|| {
+            StartError::Profile(std::io::Error::other("the profile folder has no name"))
+        })?
+        .to_owned();
+    name.push(".lock");
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(0o600)
+        .open(profile.with_file_name(name))
+        .map_err(StartError::Profile)?;
+    // SAFETY: flock(2) on a descriptor this function owns.
+    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        let error = std::io::Error::last_os_error();
+        return Err(if error.kind() == std::io::ErrorKind::WouldBlock {
+            StartError::InUse
+        } else {
+            StartError::Profile(error)
+        });
+    }
+    Ok(file)
 }
 
 /// Creates the profile folder private, and turns Chromium's password saving and autofill off in
@@ -554,6 +598,8 @@ fn spawn_pump(
         loop {
             tokio::select! {
                 biased;
+                // The consumer is gone: end, so the browser stops even on an idle page.
+                () = out.closed() => break,
                 event = control.recv() => {
                     let Some(event) = event else { break };
                     gone |= matches!(event, Event::Gone(_));
@@ -644,6 +690,8 @@ struct Context {
 
 struct Actor {
     running: Running,
+    /// Held while the session lives; the lock goes with the file.
+    _lock: std::fs::File,
     control: mpsc::UnboundedSender<Event>,
     address: ServerAddress,
     session: String,

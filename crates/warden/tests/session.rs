@@ -824,3 +824,65 @@ async fn an_explicit_browser_path_that_is_no_file_is_no_browser() {
         Err(StartError::NoBrowser)
     ));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_second_start_on_a_live_profile_is_refused_and_harms_nothing() {
+    let Some(h) = open("download.html").await else {
+        return;
+    };
+    h.pause(800).await;
+    let mut h = h;
+    h.click(100.0, 30.0);
+    let temp = h
+        .next(|event| match event {
+            Event::SaveFile { temp, .. } => Some(temp.clone()),
+            _ => None,
+        })
+        .await;
+    let mut second = config(
+        h._home.path(),
+        &format!("http://127.0.0.1:{}/typing.html", h.site.port),
+    );
+    second.profile = h.profile.clone();
+    assert!(matches!(
+        Session::start(second).await,
+        Err(StartError::InUse)
+    ));
+    assert!(
+        temp.exists(),
+        "the refused start swept the live session's download"
+    );
+    h.session.close().await;
+    // Once the first session is gone the profile is free again.
+    let again = config(
+        h._home.path(),
+        &format!("http://127.0.0.1:{}/typing.html", h.site.port),
+    );
+    let (session, _events) = Session::start(again).await.expect("the profile is free");
+    session.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dropping_the_receiver_stops_the_browser_on_an_idle_page() {
+    let Some(h) = open("keys.html").await else {
+        return;
+    };
+    let Harness {
+        session,
+        events,
+        profile,
+        _home,
+        ..
+    } = h;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(!processes_of(&profile).is_empty());
+    drop(events);
+    for _ in 0..200 {
+        if processes_of(&profile).is_empty() {
+            drop(session);
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the browser outlived its event receiver");
+}
