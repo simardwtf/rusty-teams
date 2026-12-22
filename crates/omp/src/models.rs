@@ -592,27 +592,6 @@ struct ProviderRef {
     auth: Option<String>,
 }
 
-/// Build one omp process environment, resolving the profile's custom
-/// provider references only when the caller has not set them. Do not copy
-/// credentials into the parent process (or into the filter's input).
-/// The reader runs synchronously; use the blocking pool for an OS keyring.
-pub fn child_env_with_provider_keys(
-    profile: &ProfileDir,
-    parent: impl Iterator<Item = (OsString, OsString)>,
-    load_key: impl FnMut(&str) -> Option<String>,
-) -> Vec<(OsString, OsString)> {
-    let mut env = profile.child_env(parent);
-    let mut keys = Vec::new();
-    add_provider_keys(
-        profile,
-        |name| env.iter().any(|(key, _)| same_env_name(key, name)),
-        &mut keys,
-        load_key,
-    );
-    env.extend(keys);
-    env
-}
-
 /// Profile-scoped keyring access, called from the blocking pool.
 pub type ProviderKeyLookup = fn(&ProfileDir, &str) -> Option<String>;
 
@@ -621,9 +600,12 @@ pub type ProviderKeyLookup = fn(&ProfileDir, &str) -> Option<String>;
 /// provider it may never use.
 pub const KEY_LOOKUP_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// Resolve keys for an already filtered child environment without blocking
-/// the caller while the OS keyring is locked: after [`KEY_LOOKUP_TIMEOUT`]
-/// the environment comes back without them, and the next start asks again.
+/// Adds the keys of the profile's custom providers to an omp child's
+/// environment, `env` being what [`ProfileDir::child_env`] left of the
+/// parent's: a variable the caller already set wins, and its key is not
+/// looked up. The lookup runs on the blocking pool, so a locked OS keyring
+/// does not block the caller: after [`KEY_LOOKUP_TIMEOUT`] the environment
+/// comes back without the keys, and the next start asks again.
 pub async fn inject_provider_keys(
     profile: ProfileDir,
     mut env: Vec<(OsString, OsString)>,

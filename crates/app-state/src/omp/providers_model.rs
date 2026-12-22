@@ -206,16 +206,6 @@ impl ProvidersModel {
     }
 }
 
-/// The strings of a setting's array value.
-pub fn string_list(value: Option<&Value>) -> Vec<String> {
-    value
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|v| v.as_str().map(str::to_owned))
-        .collect()
-}
-
 /// `modelRoles`: the model of each role as omp stores it (`provider/id`,
 /// optionally `:thinking`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

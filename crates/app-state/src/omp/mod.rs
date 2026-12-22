@@ -15,8 +15,8 @@ pub use approvals::ApprovalQueue;
 pub use bridge_model::{BridgeChange, BridgeModel, BridgeNotice, BridgePhase, OpenSession};
 pub use providers_model::{
     ConfigWrite, DISABLED_KEY, EngineRow, LOCAL_ENGINES, ListState, ProviderRow, ProvidersModel,
-    ROLES, ROLES_KEY, RoleAssignments, pattern, providers_without_answer, string_list,
-    thinking_index, thinking_level, thinking_steps,
+    ROLES, ROLES_KEY, RoleAssignments, pattern, providers_without_answer, thinking_index,
+    thinking_level, thinking_steps,
 };
 pub use session_actions::{
     Outcome, Picker, PickerRow, SESSION_BUSY, SessionAction, SessionActions, branch_rows, outcome,

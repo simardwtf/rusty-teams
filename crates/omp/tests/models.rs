@@ -200,51 +200,88 @@ fn write_custom_provider_preserves_existing_entries() {
     assert!(leftovers.is_empty(), "{leftovers:?}");
 }
 
-#[test]
-fn custom_provider_key_is_saved_outside_yaml_and_only_supplies_the_missing_child_variable() {
-    use std::collections::HashMap;
+/// The stand-in key store: one key, for provider `lab` of the profile whose
+/// root is named `work`. `READS` counts the lookups.
+static READS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+const STORED_KEY: &str = "synthetic-provider-key";
+
+fn key_store(profile: &ProfileDir, provider: &str) -> Option<String> {
+    READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    (profile.root().ends_with("work") && provider == "lab").then(|| STORED_KEY.into())
+}
+
+/// The environment an omp child of `profile` gets from `parent`.
+async fn child_env(
+    profile: &ProfileDir,
+    parent: &[(std::ffi::OsString, std::ffi::OsString)],
+) -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
+    let env = profile.child_env(parent.iter().cloned());
+    models::inject_provider_keys(profile.clone(), env, key_store).await
+}
+
+/// One test, so the lookups of `key_store` are counted without a second
+/// test running beside it.
+#[tokio::test]
+async fn custom_provider_key_is_saved_outside_yaml_and_only_supplies_the_missing_child_variable() {
     use std::ffi::OsString;
+    use std::sync::atomic::Ordering;
 
     let root = tempfile::tempdir().unwrap();
     let profile = ProfileDir::new(root.path().join("work"));
     let other = ProfileDir::new(root.path().join("personal"));
     let mut p = provider("lab");
     p.key_env = Some("SOME_NAME".into());
-    let secret = "synthetic-provider-key";
-    let mut stored = HashMap::new();
-    models::write_custom_provider_with_key(&profile, &p, secret, |key| {
-        stored.insert(
-            (profile.root().to_path_buf(), p.name.clone()),
-            key.to_owned(),
-        );
+    let mut stored = None;
+    models::write_custom_provider_with_key(&profile, &p, STORED_KEY, |key| {
+        stored = Some(key.to_owned());
         Ok(())
     })
     .unwrap();
+    assert_eq!(stored.as_deref(), Some(STORED_KEY));
     let yaml = read(&profile);
     assert!(yaml.contains("apiKey: SOME_NAME"));
-    assert!(!yaml.contains(secret));
+    assert!(!yaml.contains(STORED_KEY));
     models::write_custom_provider(&other, &p).unwrap();
 
-    let env_for = |profile: &ProfileDir| {
-        models::child_env_with_provider_keys(profile, std::iter::empty(), |name| {
-            stored
-                .get(&(profile.root().to_path_buf(), name.to_owned()))
-                .cloned()
-        })
-    };
-    assert!(env_for(&profile).contains(&("SOME_NAME".into(), secret.into())));
-    assert!(!env_for(&other).iter().any(|(name, _)| name == "SOME_NAME"));
+    assert!(
+        child_env(&profile, &[])
+            .await
+            .contains(&("SOME_NAME".into(), STORED_KEY.into()))
+    );
+    assert!(
+        !child_env(&other, &[])
+            .await
+            .iter()
+            .any(|(name, _)| name == "SOME_NAME")
+    );
 
+    // A variable the user set wins, and the key store is not read for it.
     let parent = [(OsString::from("SOME_NAME"), OsString::from("user-key"))];
-    let env = models::child_env_with_provider_keys(&profile, parent.clone().into_iter(), |_| {
-        panic!("a user-set key must not read the key store")
-    });
+    let before = READS.load(Ordering::Relaxed);
+    let env = child_env(&profile, &parent).await;
     assert_eq!(
         env.iter()
             .filter(|(name, _)| name == "SOME_NAME")
             .collect::<Vec<_>>(),
         [&parent[0]]
     );
+    assert_eq!(
+        READS.load(Ordering::Relaxed),
+        before,
+        "the key store was read"
+    );
+
+    // A key cannot bring back a variable the profile filters out of the
+    // parent's environment: the name is refused before the store is read.
+    for name in ["TEAMS_PROFILE_KEY", "OMP_PROFILE", "OMP_AUTH_BROKER_URL"] {
+        let mut p = provider("lab");
+        p.key_env = Some(name.into());
+        models::write_custom_provider(&profile, &p).unwrap();
+        let before = READS.load(Ordering::Relaxed);
+        let env = child_env(&profile, &[(name.into(), "inherited".into())]).await;
+        assert!(!env.iter().any(|(key, _)| key == name), "{name}");
+        assert_eq!(READS.load(Ordering::Relaxed), before, "{name}");
+    }
 }
 
 /// A key entered in the form goes into every omp child under the variable's
@@ -350,23 +387,6 @@ async fn a_key_store_that_does_not_answer_holds_a_start_only_briefly() {
     // The store answers now: a later start gets the key.
     let env = models::inject_provider_keys(profile, parent, locked).await;
     assert!(env.contains(&("SOME_NAME".into(), "synthetic-provider-key".into())));
-}
-
-#[test]
-fn custom_provider_key_cannot_restore_filtered_environment_variables() {
-    let root = tempfile::tempdir().unwrap();
-    let profile = ProfileDir::new(root.path());
-    for name in ["TEAMS_PROFILE_KEY", "OMP_PROFILE", "OMP_AUTH_BROKER_URL"] {
-        let mut p = provider("lab");
-        p.key_env = Some(name.into());
-        models::write_custom_provider(&profile, &p).unwrap();
-        let env = models::child_env_with_provider_keys(
-            &profile,
-            [(name.into(), "inherited".into())].into_iter(),
-            |_| panic!("the key store must not restore filtered variables"),
-        );
-        assert!(!env.iter().any(|(key, _)| key == name));
-    }
 }
 
 #[test]
