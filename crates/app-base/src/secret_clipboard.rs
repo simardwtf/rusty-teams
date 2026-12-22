@@ -65,8 +65,67 @@ pub fn copy_secret(_text: &str) -> Protection {
     Protection::Unavailable
 }
 
+/// Outcome of [`clear_secret_if_unchanged`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClearOutcome {
+    /// The clipboard still held the secret and was cleared.
+    Cleared,
+    /// The clipboard was empty or holds something else; untouched.
+    LeftAlone,
+    /// The clipboard could not be read or cleared.
+    Unavailable,
+}
+
+/// Read the clipboard text, and clear it only if it is still the secret.
+/// `read` gives `Ok(None)` for an empty clipboard.
+fn decide_clear(
+    timer: &ClearTimer,
+    read: impl FnOnce() -> Result<Option<String>, ()>,
+    clear: impl FnOnce() -> Result<(), ()>,
+) -> ClearOutcome {
+    match read() {
+        Err(()) => ClearOutcome::Unavailable,
+        Ok(current) if !timer.should_clear(current.as_deref()) => ClearOutcome::LeftAlone,
+        Ok(_) => match clear() {
+            Ok(()) => ClearOutcome::Cleared,
+            Err(()) => ClearOutcome::Unavailable,
+        },
+    }
+}
+
+/// Clear the clipboard if it still holds the secret `timer` was started for.
+/// Needs no window focus.
+#[cfg(target_os = "linux")]
+pub fn clear_secret_if_unchanged(timer: &ClearTimer) -> ClearOutcome {
+    use std::io::Read;
+    use wl_clipboard_rs::{copy, paste};
+
+    let read = || match paste::get_contents(
+        paste::ClipboardType::Regular,
+        paste::Seat::Unspecified,
+        paste::MimeType::Specific(TEXT_MIME),
+    ) {
+        Ok((mut pipe, _)) => {
+            let mut bytes = Vec::new();
+            pipe.read_to_end(&mut bytes).map_err(|_| ())?;
+            Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
+        }
+        Err(paste::Error::ClipboardEmpty | paste::Error::NoSeats | paste::Error::NoMimeType) => {
+            Ok(None)
+        }
+        Err(_) => Err(()),
+    };
+    let clear = || copy::clear(copy::ClipboardType::Regular, copy::Seat::All).map_err(|_| ());
+    decide_clear(timer, read, clear)
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn clear_secret_if_unchanged(_timer: &ClearTimer) -> ClearOutcome {
+    ClearOutcome::Unavailable
+}
+
 /// Decides when, and whether, to clear a copied secret.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct ClearTimer {
     digest: [u8; 32],
     started: Instant,
@@ -90,6 +149,12 @@ impl ClearTimer {
     /// (another copy, empty, non-text) is left alone.
     pub fn should_clear(&self, current: Option<&str>) -> bool {
         current.is_some_and(|text| text_digest(text) == self.digest)
+    }
+}
+
+impl std::fmt::Debug for ClearTimer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClearTimer").finish_non_exhaustive()
     }
 }
 
@@ -125,5 +190,51 @@ mod tests {
         let timer = ClearTimer::new(text_digest("hunter2"));
         assert_eq!(timer.digest, <[u8; 32]>::from(Sha256::digest(b"hunter2")));
         assert!(!format!("{timer:?}").contains("hunter2"));
+    }
+
+    fn timer() -> ClearTimer {
+        ClearTimer::new(text_digest("hunter2"))
+    }
+
+    #[test]
+    fn the_unchanged_secret_is_cleared() {
+        let mut cleared = false;
+        let outcome = decide_clear(
+            &timer(),
+            || Ok(Some("hunter2".to_owned())),
+            || {
+                cleared = true;
+                Ok(())
+            },
+        );
+        assert_eq!(outcome, ClearOutcome::Cleared);
+        assert!(cleared);
+    }
+
+    #[test]
+    fn a_changed_or_empty_clipboard_is_never_cleared() {
+        for read in [Some("other".to_owned()), None] {
+            let outcome = decide_clear(&timer(), || Ok(read.clone()), || panic!("must not clear"));
+            assert_eq!(outcome, ClearOutcome::LeftAlone);
+        }
+    }
+
+    #[test]
+    fn read_or_clear_errors_are_unavailable() {
+        assert_eq!(
+            decide_clear(&timer(), || Err(()), || panic!("must not clear")),
+            ClearOutcome::Unavailable
+        );
+        assert_eq!(
+            decide_clear(&timer(), || Ok(Some("hunter2".to_owned())), || Err(())),
+            ClearOutcome::Unavailable
+        );
+    }
+
+    #[test]
+    fn debug_shows_no_digest_bytes() {
+        let shown = format!("{:?}", timer());
+        assert!(!shown.contains("digest"));
+        assert!(!shown.contains(&format!("{:?}", text_digest("hunter2"))));
     }
 }
