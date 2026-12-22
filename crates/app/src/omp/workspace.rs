@@ -2459,6 +2459,8 @@ mod tests {
             "read -r line\n",
             "id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\"\\([^\"]*\\)\".*/\\1/p')\n",
             "printf '{\"id\":\"%s\",\"type\":\"response\",\"command\":\"negotiate_protocol\",\"success\":true,\"data\":{\"protocolVersion\":2}}\\n' \"$id\"\n",
+            // Fd 3 keeps the child's stdout open, as omp keeps its own.
+            "exec 3>&1\n",
             "exec cat > /dev/null\n",
         );
         std::fs::write(&path, script).unwrap();
