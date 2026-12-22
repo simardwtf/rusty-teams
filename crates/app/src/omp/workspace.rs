@@ -316,7 +316,8 @@ impl OmpSession {
                     stderr: info.stderr_tail.into_iter().skip(skip).collect(),
                 };
             }
-            // Parked or evicted children come back on the next prompt, unseen.
+            // Parked or evicted children come back on the next prompt, unseen:
+            // the host parks or evicts none that still runs a command.
             EndReason::Parked | EndReason::Evicted | EndReason::Shutdown => {}
         }
         effects.push(Effect::Rescan);

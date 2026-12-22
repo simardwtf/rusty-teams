@@ -537,6 +537,47 @@ async fn a_closed_session_leaves_no_command_running() {
     );
 }
 
+/// What keeps a session from being parked or evicted
+/// ([`RpcClient::runs_commands`]), measured on omp 19.8.9: a command the
+/// bash tool left in the background is a child of omp in a process group of
+/// its own and counts; a stdio MCP server is a child of omp's daemon and
+/// does not, or every idle session would hold its slot.
+#[tokio::test]
+async fn a_background_command_counts_as_running_and_a_daemon_helper_does_not() {
+    let bin = require_omp!();
+    let sb = Sandbox::new(&bin);
+    std::fs::write(
+        sb.profile.agent_dir().join("mcp.json"),
+        r#"{"mcpServers":{"probe":{"command":"/usr/bin/sleep","args":["301"]}}}"#,
+    )
+    .unwrap();
+    let (client, mut events, _stub) = run_sleep(&sb, &bin, "/usr/bin/sleep 300 &").await;
+    wait_prompt_done(&mut events).await;
+    let agent = sb.profile.agent_dir();
+    let command = processes_for(&agent, Some("300"));
+    let with_command = client.runs_commands().await;
+
+    for pid in &command {
+        let _ = Command::new("kill")
+            .args(["-KILL", &pid.to_string()])
+            .status();
+    }
+    let left = sleeps_left(&sb).await;
+    let helper = processes_for(&agent, Some("301"));
+    let with_helper_only = client.runs_commands().await;
+    client.close(Duration::from_secs(5)).await;
+    sb.end_processes();
+
+    assert_eq!(command.len(), 1, "the background command: {command:?}");
+    assert!(with_command, "the background command was not seen");
+    assert!(left.is_empty(), "the command survived SIGKILL: {left:?}");
+    assert_eq!(helper.len(), 1, "the MCP stand-in: {helper:?}");
+    assert!(
+        !with_helper_only,
+        "the daemon's helper counted as a command"
+    );
+}
+
 #[tokio::test]
 async fn a_killed_session_leaves_no_command_running() {
     let bin = require_omp!();

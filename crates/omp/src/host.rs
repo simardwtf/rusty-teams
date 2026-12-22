@@ -18,7 +18,11 @@
 //! One pump task per child reads its events. It keeps the table's `settled`
 //! and `last_activity` current (`agent_start` unsettles a session,
 //! `session_settled` settles it) and parks the child when it has been settled
-//! and quiet for [`HostLimits::idle_park`]. Until [`OmpHost::take_events`] is
+//! and quiet for [`HostLimits::idle_park`]. A child with a command still
+//! running ([`RpcClient::runs_commands`]: one the user approved and omp put
+//! in the background) is neither parked nor evicted, because closing a child
+//! kills what it started; it keeps its slot until its session is closed or
+//! the command ends. Until [`OmpHost::take_events`] is
 //! called the pump keeps nothing else: events are discarded (the transcript
 //! is available through `RpcClient::messages`). After it, events go through a
 //! bounded channel; while the consumer lags the pump queues them in the same
@@ -221,7 +225,8 @@ pub enum HostError {
     /// Another omp process holds the session.
     #[error("the session is in use by another omp")]
     InUse,
-    /// Every live child is busy, so none can make room.
+    /// Every live child is mid-turn or has a command running, so none can
+    /// make room.
     #[error("too many sessions are live and none is settled")]
     TooManyLive,
     /// The saved model is unavailable; retry with an explicit [`ModelRef`].
@@ -273,6 +278,9 @@ struct Entry {
     client: Arc<RpcClient>,
     settled: bool,
     last_activity: Instant,
+    /// When the idle timer last found a command of the session running and
+    /// so left the child alone; the next look is one `idle_park` later.
+    held_at: Option<Instant>,
     /// Counts the events seen, so a prompt's rollback can tell whether
     /// anything happened since.
     seq: u64,
@@ -399,6 +407,7 @@ impl Opening {
                 client,
                 settled: true,
                 last_activity: Instant::now(),
+                held_at: None,
                 seq: 0,
                 attach: Some(attach_tx),
             },
@@ -743,7 +752,7 @@ impl OmpHost {
         let pin = self.inner.approval_pin.read().await;
         self.preflight(&id, resume.is_some(), &cwd, pin.is_some())
             .await?;
-        if let Some(mut gone) = self.make_room(&mut opening)? {
+        if let Some(mut gone) = self.make_room(&mut opening).await? {
             // The victim is being closed by a detached task; wait for its
             // process to be gone (its closing gate drops).
             let _ = gone.changed().await;
@@ -851,36 +860,70 @@ impl OmpHost {
     }
 
     /// Reserves one of the `max_live` slots. When none is free, the oldest
-    /// settled child gives its up: it leaves the table at once and a detached
-    /// task closes it; the returned waiter wakes when its process is gone.
-    fn make_room(&self, opening: &mut Opening) -> Result<Option<GateWaiter>, HostError> {
-        let mut state = lock(&self.inner);
-        if state.shutting_down {
-            return Err(HostError::ShuttingDown);
-        }
-        let mut waiter = None;
-        if state.live.len() + state.reserved >= self.inner.limits.max_live {
-            let oldest = state
-                .live
-                .iter()
-                .filter(|(_, entry)| entry.settled)
-                .min_by_key(|(_, entry)| entry.last_activity)
-                .map(|(id, _)| id.clone());
-            let Some(oldest) = oldest else {
+    /// settled child without a running command gives its up: it leaves the
+    /// table at once and a detached task closes it; the returned waiter wakes
+    /// when its process is gone.
+    async fn make_room(&self, opening: &mut Opening) -> Result<Option<GateWaiter>, HostError> {
+        loop {
+            let mut settled: Vec<(Instant, String, u64, Arc<RpcClient>)> = {
+                let mut state = lock(&self.inner);
+                if state.shutting_down {
+                    return Err(HostError::ShuttingDown);
+                }
+                if state.live.len() + state.reserved < self.inner.limits.max_live {
+                    state.reserved += 1;
+                    opening.reserved = true;
+                    return Ok(None);
+                }
+                state
+                    .live
+                    .iter()
+                    .filter(|(_, entry)| entry.settled)
+                    .map(|(id, entry)| {
+                        (
+                            entry.last_activity,
+                            id.clone(),
+                            entry.serial,
+                            Arc::clone(&entry.client),
+                        )
+                    })
+                    .collect()
+            };
+            settled.sort_unstable_by_key(|(last_activity, ..)| *last_activity);
+            let mut victim = None;
+            for (last_activity, id, serial, client) in settled {
+                if !client.runs_commands().await {
+                    victim = Some((last_activity, id, serial));
+                    break;
+                }
+            }
+            let Some((last_activity, id, serial)) = victim else {
                 return Err(HostError::TooManyLive);
             };
-            let entry = state.live.remove(&oldest).expect("picked from the table");
+            let mut state = lock(&self.inner);
+            // The table was open while `/proc` was read: evict only the child
+            // that was looked at, untouched since, and only if still needed.
+            let unchanged = state.live.get(&id).is_some_and(|entry| {
+                entry.serial == serial && entry.settled && entry.last_activity == last_activity
+            });
+            if !unchanged
+                || state.shutting_down
+                || state.live.len() + state.reserved < self.inner.limits.max_live
+            {
+                continue;
+            }
+            let entry = state.live.remove(&id).expect("checked above");
             let gate = closing(EndReason::Evicted);
-            waiter = Some(gate.gate.subscribe());
-            state.closing.insert(oldest, gate);
+            let waiter = gate.gate.subscribe();
+            state.closing.insert(id, gate);
             let client = entry.client;
             tokio::spawn(async move {
                 client.close_shared(CLOSE_GRACE).await;
             });
+            state.reserved += 1;
+            opening.reserved = true;
+            return Ok(Some(waiter));
         }
-        state.reserved += 1;
-        opening.reserved = true;
-        Ok(waiter)
     }
 
     /// Checks everything that must hold before a child starts: the profile
@@ -1243,7 +1286,7 @@ async fn pump(
             event = events.recv() => event,
             () = sleep_until(deadline.unwrap_or_else(Instant::now)), if deadline.is_some() => {
                 if let Some(inner) = inner.upgrade() {
-                    park(&inner, &id, serial);
+                    park(&inner, &id, serial).await;
                 }
                 continue;
             }
@@ -1344,9 +1387,15 @@ fn approx_bytes(event: &Event) -> usize {
 fn park_deadline(inner: &Inner, id: &str, serial: u64) -> Option<Instant> {
     let state = lock(inner);
     let entry = state.live.get(id).filter(|e| e.serial == serial)?;
+    entry.settled.then(|| park_at(entry, inner))
+}
+
+/// When a settled child is next due for parking.
+fn park_at(entry: &Entry, inner: &Inner) -> Instant {
     entry
-        .settled
-        .then(|| entry.last_activity + inner.limits.idle_park)
+        .held_at
+        .map_or(entry.last_activity, |held| held.max(entry.last_activity))
+        + inner.limits.idle_park
 }
 
 fn observe(inner: &Inner, id: &str, serial: u64, event: &Event) {
@@ -1363,25 +1412,42 @@ fn observe(inner: &Inner, id: &str, serial: u64, event: &Event) {
     }
 }
 
-/// Parks the child if it is still settled and quiet: leaves the table behind
-/// a closing gate and closes stdin; the pump clears the gate at its exit.
-fn park(inner: &Inner, id: &str, serial: u64) {
+/// Parks the child if it is still settled and quiet and none of its commands
+/// runs: leaves the table behind a closing gate and closes stdin; the pump
+/// clears the gate at its exit. A child with a running command stays, and is
+/// looked at again one `idle_park` later.
+async fn park(inner: &Inner, id: &str, serial: u64) {
+    let due = |state: &State| {
+        state
+            .live
+            .get(id)
+            .is_some_and(|e| e.serial == serial && e.settled && Instant::now() >= park_at(e, inner))
+    };
     let client = {
-        let mut state = lock(inner);
-        let due = state.live.get(id).is_some_and(|e| {
-            e.serial == serial
-                && e.settled
-                && Instant::now() >= e.last_activity + inner.limits.idle_park
-        });
-        if !due {
+        let state = lock(inner);
+        if !due(&state) {
             return;
         }
-        let entry = state.live.remove(id).expect("checked above");
+        Arc::clone(&state.live[id].client)
+    };
+    let held = client.runs_commands().await;
+    {
+        let mut state = lock(inner);
+        // The table was open while `/proc` was read.
+        if !due(&state) {
+            return;
+        }
+        if held {
+            if let Some(entry) = state.live.get_mut(id) {
+                entry.held_at = Some(Instant::now());
+            }
+            return;
+        }
+        state.live.remove(id);
         state
             .closing
             .insert(id.to_owned(), closing(EndReason::Parked));
-        entry.client
-    };
+    }
     tokio::spawn(async move {
         client.close_shared(CLOSE_GRACE).await;
     });

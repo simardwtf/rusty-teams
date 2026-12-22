@@ -1416,21 +1416,41 @@ mod host {
         })
     }
 
+    /// A `sleep 300` the child starts: in a session of its own (as omp runs
+    /// each command of its bash tool) or, a helper, in the child's group.
     #[cfg(target_os = "linux")]
-    fn grandchild(fake: &Fake, name: &str) -> Value {
+    fn grandchild(fake: &Fake, name: &str, own_session: bool) -> Value {
         let file = fake.dir().join(name).display().to_string();
-        json!({"spawn_grandchild": {"seconds": 300, "own_session": true, "pid_file": file}})
+        json!({"spawn_grandchild": {"seconds": 300, "own_session": own_session, "pid_file": file}})
     }
 
-    /// What a child started in a session of its own (as omp runs each
-    /// command of its bash tool) ends when the host evicts the child, and
-    /// when it shuts down.
+    /// Whether `pid` still runs once it had 5 s to end.
+    #[cfg(target_os = "linux")]
+    async fn outlives(pid: u32) -> bool {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while alive(pid) && std::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        alive(pid)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn kill(pid: u32) {
+        let _ = std::process::Command::new("kill")
+            .args(["-KILL", &pid.to_string()])
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+
+    /// A helper that stayed in the child's process group ends when the host
+    /// evicts the child, and a command in a session of its own ends when the
+    /// host shuts down.
     #[cfg(target_os = "linux")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn evicted_and_closed_children_leave_none_of_their_processes() {
         let fake = Fake::new();
-        fake.script_n(0, steps(vec![grandchild(&fake, "pids.0")]));
-        fake.script_n(1, steps(vec![grandchild(&fake, "pids.1")]));
+        fake.script_n(0, steps(vec![grandchild(&fake, "pids.0", false)]));
+        fake.script_n(1, steps(vec![grandchild(&fake, "pids.1", true)]));
         let host = fake.host(HostLimits {
             max_live: 1,
             ..defaults()
@@ -1442,28 +1462,57 @@ mod host {
         within(host.start_session(fake.cwd(), None)).await.unwrap();
         until(|| pids(&fake, "pids.1").len() == 1).await;
         let second = pids(&fake, "pids.1")[0];
-        let evicted_left = {
-            let deadline = std::time::Instant::now() + Duration::from_secs(5);
-            while alive(first) && std::time::Instant::now() < deadline {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-            alive(first)
-        };
+        let evicted_left = outlives(first).await;
         host.shutdown(false).await;
-        let closed_left = {
-            let deadline = std::time::Instant::now() + Duration::from_secs(5);
-            while alive(second) && std::time::Instant::now() < deadline {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-            alive(second)
-        };
-        for pid in [first, second] {
-            let _ = std::process::Command::new("kill")
-                .args(["-KILL", &pid.to_string()])
-                .status();
-        }
-        assert!(!evicted_left, "the evicted child's process still runs");
-        assert!(!closed_left, "the closed child's process still runs");
+        let closed_left = outlives(second).await;
+        kill(first);
+        kill(second);
+        assert!(!evicted_left, "the evicted child's helper still runs");
+        assert!(!closed_left, "the closed child's command still runs");
+    }
+
+    /// A command the user approved and omp put in the background (a session
+    /// of its own) keeps its session's child: neither the idle timer nor a
+    /// new session that needs the slot ends it. Once the command is gone the
+    /// session is parked as any other.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_session_with_a_running_command_is_neither_parked_nor_evicted() {
+        let fake = Fake::new();
+        fake.script_n(0, steps(vec![grandchild(&fake, "pids.0", true)]));
+        fake.script(handshake());
+        let idle_park = Duration::from_millis(300);
+        let host = fake.host(HostLimits {
+            max_live: 1,
+            idle_park,
+            ..defaults()
+        });
+        let id = within(host.start_session(fake.cwd(), None))
+            .await
+            .unwrap()
+            .session_id;
+        until(|| pids(&fake, "pids.0").len() == 1).await;
+        let command = pids(&fake, "pids.0")[0];
+
+        tokio::time::sleep(idle_park * 4).await;
+        let parked = find(&host, &id).is_none();
+        let refused = within(host.start_session(fake.cwd(), None)).await;
+        let evicted = find(&host, &id).is_none();
+        let killed = !alive(command);
+        kill(command);
+        assert!(!parked, "parked while its command ran");
+        assert!(
+            matches!(refused, Err(HostError::TooManyLive)),
+            "the only slot runs a command: {:?}",
+            refused.map(|h| h.session_id)
+        );
+        assert!(!evicted, "evicted while its command ran");
+        assert!(!killed, "the command was killed");
+        assert_eq!(fake.spawns().len(), 1, "a second child started");
+
+        // The command is gone: the next look parks the session.
+        until(|| host.live().is_empty()).await;
+        host.shutdown(false).await;
     }
 
     /// The longest quit: a turn that never acknowledges `abort`, in a child

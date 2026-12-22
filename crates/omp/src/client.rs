@@ -168,6 +168,8 @@ fn exit_status(info: &ExitInfo) -> String {
 pub struct RpcClient {
     shared: Arc<Shared>,
     writer: mpsc::Sender<Outgoing>,
+    /// Shared with the supervisor, which ends it.
+    tree: Arc<Tree>,
 }
 
 enum Outgoing {
@@ -312,7 +314,13 @@ impl RpcClient {
 
         let (proc_tx, proc_rx) = watch::channel(Proc::Running);
         let shared = Arc::new(Shared::new(proc_rx));
-        tokio::spawn(supervise(child, Arc::clone(&shared), proc_tx, tree));
+        let tree = Arc::new(tree);
+        tokio::spawn(supervise(
+            child,
+            Arc::clone(&shared),
+            proc_tx,
+            Arc::clone(&tree),
+        ));
         let stderr_task = tokio::spawn(read_stderr(stderr, Arc::clone(&shared)));
         let (events, events_rx) = mpsc::channel(EVENT_CAPACITY);
         let (ready_tx, ready_rx) = oneshot::channel();
@@ -321,7 +329,11 @@ impl RpcClient {
         let (writer, queue) = mpsc::channel(WRITE_QUEUE);
         tokio::spawn(write_stdin(stdin, queue, Arc::clone(&shared)));
         // From here on, returning early drops the client, which kills the child.
-        let client = RpcClient { shared, writer };
+        let client = RpcClient {
+            shared,
+            writer,
+            tree,
+        };
 
         let startup = async {
             match ready_rx.await {
@@ -461,6 +473,18 @@ impl RpcClient {
         Ok(())
     }
 
+    /// Whether a command this child started still runs: one omp put in a
+    /// session of its own, as it does for each command of its bash tool and
+    /// so for one left in the background (module `tree`). Closing the child
+    /// kills it. Reads `/proc` off the async threads; Linux only, `false`
+    /// elsewhere.
+    pub async fn runs_commands(&self) -> bool {
+        let tree = Arc::clone(&self.tree);
+        tokio::task::spawn_blocking(move || tree.runs_commands())
+            .await
+            .unwrap_or(false)
+    }
+
     /// Closes stdin, gives the child `grace` to exit, then kills it. Takes a
     /// shared reference, so a client held in an `Arc` closes gracefully too;
     /// requests made meanwhile fail with [`RpcError::Exited`] once the child
@@ -539,9 +563,14 @@ fn is_json(bytes: &[u8]) -> bool {
     serde_json::from_slice::<serde::de::IgnoredAny>(bytes).is_ok()
 }
 
-async fn supervise(mut child: Child, shared: Arc<Shared>, proc: watch::Sender<Proc>, tree: Tree) {
+async fn supervise(
+    mut child: Child,
+    shared: Arc<Shared>,
+    proc: watch::Sender<Proc>,
+    tree: Arc<Tree>,
+) {
     // Ends the tree however this task ends, a runtime that drops it included.
-    let tree = TreeGuard(Some(Arc::new(tree)));
+    let tree = TreeGuard(Some(tree));
     let status = tokio::select! {
         status = child.wait() => status,
         () = shared.kill.notified() => {

@@ -17,6 +17,13 @@
 //! below it are left alone (the host stops it when it shuts down, see
 //! [`crate::stop_daemon`]). A process that clears its environment escapes the
 //! mark. Elsewhere (Windows) nothing is done here: the child alone is killed.
+//!
+//! The same two facts tell a command the user's work still needs from a
+//! helper ([`Tree::runs_commands`]). Measured on omp 19.8.9: a
+//! `/usr/bin/sleep 300 &` of the bash tool is a child of omp in a session and
+//! process group of its own, while a stdio MCP server and a language server
+//! are children of the daemon. So a marked process outside the child's
+//! process group, and not below the daemon, is a command.
 
 use std::ffi::OsString;
 
@@ -67,6 +74,20 @@ impl Tree {
         let _ = self.leader;
     }
 
+    /// Whether a command the child started still runs: a process that
+    /// carries the mark outside the child's own process group, the daemon
+    /// and what runs below it aside. Linux only (elsewhere: never). Blocks
+    /// while it reads `/proc`.
+    pub(crate) fn runs_commands(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        if let Some(leader) = self.leader {
+            return linux::marked(&self.mark)
+                .into_iter()
+                .any(|pid| linux::group(pid).is_some_and(|group| group != leader));
+        }
+        false
+    }
+
     /// Ends what is left of the tree once the child is gone: its process
     /// group, then (Linux) every process that carries the mark, outside the
     /// daemon. Blocks while it reads `/proc`.
@@ -110,7 +131,7 @@ mod linux {
     /// Running processes that carry `mark`, except the daemon and what runs
     /// below it. A zombie's environment reads empty, so a killed process is
     /// not found again.
-    fn marked(mark: &str) -> Vec<u32> {
+    pub(super) fn marked(mark: &str) -> Vec<u32> {
         let me = std::process::id();
         let Ok(entries) = std::fs::read_dir("/proc") else {
             return Vec::new();
@@ -153,8 +174,19 @@ mod linux {
     }
 
     fn parent(pid: u32) -> Option<u32> {
+        stat_field(pid, 1)
+    }
+
+    /// The id of `pid`'s process group.
+    pub(super) fn group(pid: u32) -> Option<u32> {
+        stat_field(pid, 2)
+    }
+
+    /// Field `index` of `/proc/<pid>/stat`, counted after the command name
+    /// (0 is the state, 1 the parent, 2 the process group).
+    fn stat_field(pid: u32, index: usize) -> Option<u32> {
         let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
         let (_, rest) = stat.rsplit_once(')')?;
-        rest.split_whitespace().nth(1)?.parse().ok()
+        rest.split_whitespace().nth(index)?.parse().ok()
     }
 }
