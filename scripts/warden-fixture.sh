@@ -13,6 +13,8 @@ log="${WARDEN_FIXTURE_LOG:-/tmp/warden-fixture.log}"
 cd "$dir"
 if [ -e .git ]; then echo "refusing: $dir contains .git; use a copy made without it (rsync --exclude .git --exclude target)" >&2; exit 1; fi
 command -v ss >/dev/null 2>&1 || { echo "ss (iproute2) is required" >&2; exit 1; }
+# Before the shim is touched: a fixture already running keeps its own.
+if ss -ltn | grep -q ':18787 '; then echo "port 18787 already in use" >&2; exit 1; fi
 # The fixture calls `python`, also after it answers; some distros only ship `python3`. The shim
 # lives beside the pid file as long as the fixture does; a failed start removes it.
 if ! command -v python >/dev/null 2>&1; then
@@ -20,7 +22,6 @@ if ! command -v python >/dev/null 2>&1; then
   shim="$pidfile.python"; rm -rf "$shim"; mkdir -m 700 "$shim"; trap 'rm -rf "$shim"' EXIT
   ln -s "$(command -v python3)" "$shim/python"; export PATH="$shim:$PATH"
 fi
-if ss -ltn | grep -q ':18787 '; then echo "port 18787 already in use" >&2; exit 1; fi
 # No remote call from Miniflare (the fixture needs no Cloudflare account).
 export CLOUDFLARE_CF_FETCH_ENABLED=false
 nohup node tests/org-worker.mjs >"$log" 2>&1 &
