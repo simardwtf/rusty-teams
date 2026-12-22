@@ -2,10 +2,10 @@
 //! clipboard, what a native list needs. The page only draws this and feeds it the window's events.
 
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use ::surface::{Button, Cursor, Event, Frame, Input, Modifiers, Size};
-use app_base::secret_clipboard::{ClearTimer, Protection, text_digest};
+use app_base::secret_clipboard::{ClearTimer, Protection, SECRET_CLIPBOARD_TTL, text_digest};
 use tokio::sync::mpsc::Receiver;
 
 use super::keys::{Keyboard, Press};
@@ -74,6 +74,37 @@ pub enum Notice {
     /// A copy could not be marked secret and was put on the clipboard as it is.
     UnmarkedCopy,
     SaveFailed,
+}
+
+/// The timer of the newest copied secret: a newer copy replaces the clipboard, so an older
+/// one has nothing left to clear. One of these and one thread serve every copy.
+#[derive(Default)]
+pub struct NewestTimer {
+    pending: Option<(ClearTimer, Instant)>,
+}
+
+impl NewestTimer {
+    pub fn offer(&mut self, timer: ClearTimer, now: Instant) {
+        self.pending = Some((timer, now + SECRET_CLIPBOARD_TTL));
+    }
+
+    /// How long until the timer is due; `None` without one.
+    pub fn wait(&self, now: Instant) -> Option<Duration> {
+        let (_, deadline) = self.pending.as_ref()?;
+        Some(deadline.saturating_duration_since(now))
+    }
+
+    pub fn take_due(&mut self, now: Instant) -> Option<ClearTimer> {
+        let due = self
+            .pending
+            .as_ref()
+            .is_some_and(|(_, deadline)| *deadline <= now);
+        if due {
+            self.pending.take().map(|(timer, _)| timer)
+        } else {
+            None
+        }
+    }
 }
 
 /// What a surface event needs from a window.
@@ -262,7 +293,7 @@ impl Core {
     }
 
     fn active(&self) -> bool {
-        self.source.is_some() && !self.picture_hidden()
+        self.source.is_some() && self.shown && !self.picture_hidden()
     }
 
     fn send(&mut self, input: Input) {
@@ -452,7 +483,11 @@ impl Core {
         self.active() && self.ime_area.is_some()
     }
 
-    pub fn files_picked(&mut self, id: u64, paths: Vec<PathBuf>) {
+    /// The dialog's answer; one for a surface that has been replaced since is dropped.
+    pub fn files_picked(&mut self, generation: u64, id: u64, paths: Vec<PathBuf>) {
+        if generation != self.generation {
+            return;
+        }
         if let Some(source) = &mut self.source {
             source.files_picked(id, paths);
         }
@@ -501,6 +536,10 @@ impl Core {
     pub fn on_event(&mut self, generation: u64, event: Event, host: &mut dyn Host) -> Option<Ui> {
         // An event of a surface that was replaced or dropped says nothing about this one.
         if generation != self.generation || self.source.is_none() {
+            // Its download is nobody's any more.
+            if let Event::SaveFile { temp, .. } = &event {
+                std::fs::remove_file(temp).ok();
+            }
             return None;
         }
         match event {
@@ -566,19 +605,29 @@ fn is_https(url: &str) -> bool {
     app_base::open_link::openable_url(url).is_some_and(|url| url.starts_with("https:"))
 }
 
-/// Moves a finished download to the path the user chose, and deletes it otherwise: it was made
-/// for nobody else. An error means the file did not get there.
+/// Moves a finished download to the path the user chose; with no path it is deleted: it was made
+/// for nobody else. A failed move keeps the download, the only good copy, and leaves an existing
+/// file at the path as it was: a copy across file systems goes to a name beside the target first.
 pub fn finish_save(temp: &Path, chosen: Option<&Path>) -> std::io::Result<()> {
-    let result = match chosen {
-        Some(path) => std::fs::rename(temp, path).or_else(|_| {
-            // Another file system: copy, and the original goes below.
-            std::fs::copy(temp, path).map(|_| ())
-        }),
-        None => Ok(()),
+    let Some(path) = chosen else {
+        return match std::fs::remove_file(temp) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        };
     };
-    // Whatever happened, the private copy does not stay.
+    if std::fs::rename(temp, path).is_ok() {
+        return Ok(());
+    }
+    let mut beside = path.as_os_str().to_owned();
+    beside.push(format!(".part-{}", std::process::id()));
+    let beside = PathBuf::from(beside);
+    let copied = std::fs::copy(temp, &beside).and_then(|_| std::fs::rename(&beside, path));
+    if copied.is_err() {
+        std::fs::remove_file(&beside).ok();
+        return copied;
+    }
     std::fs::remove_file(temp).ok();
-    result
+    Ok(())
 }
 
 #[cfg(test)]
@@ -955,7 +1004,7 @@ mod tests {
     }
 
     #[test]
-    fn a_download_is_moved_on_confirm_and_deleted_on_cancel_or_failure() {
+    fn a_download_is_moved_on_confirm_and_deleted_on_cancel() {
         let dir = tempfile::tempdir().unwrap();
         let temp = dir.path().join("download");
         std::fs::write(&temp, b"content").unwrap();
@@ -971,6 +1020,91 @@ mod tests {
         std::fs::write(&temp, b"content").unwrap();
         let missing = dir.path().join("no-such-folder").join("x");
         assert!(finish_save(&temp, Some(&missing)).is_err());
-        assert!(!temp.exists(), "a failed move leaves no private copy");
+        assert!(temp.exists(), "a failed move keeps the only good copy");
+    }
+
+    #[test]
+    fn a_page_that_is_not_shown_takes_no_input() {
+        let mut f = fixture();
+        f.core.set_shown(false);
+        f.seen.borrow_mut().inputs.clear();
+        f.core.set_focused(true);
+        assert!(!f.core.key_down(&typed("a"), false, || None));
+        f.core.mouse_down(1.0, 1.0, Button::Left);
+        f.core.mouse_move(2.0, 2.0, true);
+        f.core.commit("x");
+        assert_eq!(f.inputs(), []);
+    }
+
+    #[test]
+    fn a_stale_save_deletes_its_file_and_a_stale_file_answer_is_dropped() {
+        let mut f = fixture();
+        let mut host = FakeHost::default();
+        let dir = tempfile::tempdir().unwrap();
+        let temp = dir.path().join("old-download");
+        std::fs::write(&temp, b"x").unwrap();
+        let stale = f.generation;
+        f.event(Event::Gone("ended".into()), &mut host);
+        let ui = f.core.on_event(
+            stale,
+            Event::SaveFile {
+                id: 1,
+                name: "n".into(),
+                temp: temp.clone(),
+            },
+            &mut host,
+        );
+        assert_eq!(ui, None);
+        assert!(!temp.exists());
+        let (generation, _events) = f.core.retry().expect("restarts");
+        // The dialog of the first surface answers the second.
+        f.core.files_picked(stale, 7, vec!["/a".into()]);
+        assert!(f.seen.borrow().picked.is_empty());
+        f.core.files_picked(generation, 7, vec!["/a".into()]);
+        assert_eq!(f.seen.borrow().picked.len(), 1);
+    }
+
+    #[test]
+    fn a_failed_copy_keeps_the_download_and_never_touches_an_existing_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let temp = dir.path().join("download");
+        std::fs::write(&temp, b"new").unwrap();
+        // A destination that cannot be written: its folder is missing.
+        let missing = dir.path().join("none").join("x");
+        assert!(finish_save(&temp, Some(&missing)).is_err());
+        assert!(temp.exists(), "the only good copy stays");
+        // An existing destination survives a failure to replace it.
+        let kept = dir.path().join("kept");
+        std::fs::write(&kept, b"old").unwrap();
+        let gone = dir.path().join("gone");
+        assert!(finish_save(&gone, Some(&kept)).is_err());
+        assert_eq!(std::fs::read(&kept).unwrap(), b"old");
+        assert_eq!(
+            std::fs::read_dir(dir.path()).unwrap().count(),
+            2,
+            "no partial file is left"
+        );
+    }
+
+    #[test]
+    fn only_the_newest_copy_keeps_a_timer() {
+        let mut slot = NewestTimer::default();
+        let now = Instant::now();
+        slot.offer(ClearTimer::new(text_digest("first")), now);
+        slot.offer(
+            ClearTimer::new(text_digest("second")),
+            now + Duration::from_secs(5),
+        );
+        assert!(slot.take_due(now + Duration::from_secs(10)).is_none());
+        assert_eq!(
+            slot.wait(now + Duration::from_secs(10)),
+            Some(SECRET_CLIPBOARD_TTL - Duration::from_secs(5))
+        );
+        let due = slot
+            .take_due(now + Duration::from_secs(5) + SECRET_CLIPBOARD_TTL)
+            .expect("due");
+        assert!(due.should_clear(Some("second")));
+        assert!(!due.should_clear(Some("first")));
+        assert!(slot.wait(now).is_none());
     }
 }

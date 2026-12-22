@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use ::surface::{Button as SurfaceButton, Cursor, Event, Modifiers as SurfaceModifiers, Size};
 use app_base::secret_clipboard::{
-    ClearTimer, Protection, SECRET_CLIPBOARD_TTL, clear_secret_if_unchanged, copy_secret,
+    ClearOutcome, ClearTimer, Protection, clear_secret_if_unchanged, copy_secret,
 };
 use app_ui_kit::render::hooks::open_link;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -19,7 +19,7 @@ use image::{Frame, RgbaImage};
 use tokio::sync::mpsc::Receiver;
 
 use super::Cover;
-use super::core::{Core, Host, Notice, PlainClear, Started, Step, Ui, finish_save};
+use super::core::{Core, Host, NewestTimer, Notice, PlainClear, Started, Step, Ui, finish_save};
 use super::keys::Press;
 use crate::i18n::tr;
 use crate::theme;
@@ -65,6 +65,13 @@ impl SurfacePage {
                 cx.stop_propagation();
             }
         });
+        // The last picture goes with the page.
+        cx.on_release(|page, cx| {
+            if let Some(shown) = page.image.take() {
+                cx.drop_image(shown.image, None);
+            }
+        })
+        .detach();
         SurfacePage {
             core: Core::new(start),
             focus: cx.focus_handle(),
@@ -147,7 +154,9 @@ impl SurfacePage {
                 .core
                 .on_event(generation, event, &mut SystemHost { cx: &mut *cx });
             match ui {
-                Some(Ui::PickFiles { id, multiple }) => self.pick_files(id, multiple, cx),
+                Some(Ui::PickFiles { id, multiple }) => {
+                    self.pick_files(generation, id, multiple, cx)
+                }
                 Some(Ui::SaveFile { name, temp }) => self.save_file(&name, temp, cx),
                 None => {}
             }
@@ -175,7 +184,7 @@ impl SurfacePage {
                         height,
                     };
                     if let Some(previous) = self.image.replace(shown) {
-                        cx.drop_image(previous.image, None);
+                        drop_later(previous.image, cx);
                     }
                 }
                 None => log::warn!("a {width}x{height} surface picture of the wrong length"),
@@ -184,11 +193,11 @@ impl SurfacePage {
         if !self.core.is_running()
             && let Some(previous) = self.image.take()
         {
-            cx.drop_image(previous.image, None);
+            drop_later(previous.image, cx);
         }
     }
 
-    fn pick_files(&mut self, id: u64, multiple: bool, cx: &mut Context<Self>) {
+    fn pick_files(&mut self, generation: u64, id: u64, multiple: bool, cx: &mut Context<Self>) {
         let receiver = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -204,7 +213,7 @@ impl SurfacePage {
                 }
                 Err(_) => Vec::new(),
             };
-            this.update(cx, |page, _| page.core.files_picked(id, paths))
+            this.update(cx, |page, _| page.core.files_picked(generation, id, paths))
                 .ok();
         })
         .detach();
@@ -257,7 +266,7 @@ impl SurfacePage {
         );
         self.origin = point(px(left / scale), px(top / scale));
         self.scale = scale;
-        if width == 0 || height == 0 {
+        if width == 0 || height == 0 || !self.core.is_shown() {
             return;
         }
         self.core.resize(Size {
@@ -523,6 +532,8 @@ impl SurfacePage {
             .m_2()
             .p_2()
             .gap_2()
+            // Clicks on the bar are the bar's, not the page's below it.
+            .occlude()
             .items_center()
             .rounded(px(6.))
             .bg(theme::surface_raised())
@@ -736,6 +747,54 @@ fn teams_owns_action(name: &str) -> bool {
     rail || quit || name == <crate::omp::OpenOmp as Action>::name_for_type()
 }
 
+/// Frees a picture once the current update is over: inside a window update the window is not
+/// among the windows `drop_image` visits.
+fn drop_later(image: Arc<RenderImage>, cx: &mut App) {
+    cx.defer(move |cx| cx.drop_image(image, None));
+}
+
+/// The one thread that clears a copied secret. It keeps only the newest copy's timer, lives as
+/// long as the app and does not depend on any page: clearing blocks, and a copy is cleared whether
+/// the page is on screen or not, or still there.
+fn marked_clear_worker() -> &'static std::sync::mpsc::Sender<ClearTimer> {
+    static WORKER: std::sync::OnceLock<std::sync::mpsc::Sender<ClearTimer>> =
+        std::sync::OnceLock::new();
+    WORKER.get_or_init(|| {
+        let (sender, offers) = std::sync::mpsc::channel::<ClearTimer>();
+        let spawned = std::thread::Builder::new()
+            .name("surface-clipboard-clear".into())
+            .spawn(move || {
+                let mut newest = NewestTimer::default();
+                loop {
+                    let now = Instant::now();
+                    let offer = match newest.wait(now) {
+                        None => offers.recv().map_err(|_| false),
+                        Some(wait) => offers.recv_timeout(wait).map_err(|error| {
+                            matches!(error, std::sync::mpsc::RecvTimeoutError::Timeout)
+                        }),
+                    };
+                    match offer {
+                        Ok(timer) => newest.offer(timer, Instant::now()),
+                        Err(true) => {
+                            if let Some(timer) = newest.take_due(Instant::now())
+                                && clear_secret_if_unchanged(&timer) == ClearOutcome::Unavailable
+                            {
+                                log::warn!(
+                                    "a copied secret could not be cleared from the clipboard"
+                                );
+                            }
+                        }
+                        Err(false) => break,
+                    }
+                }
+            });
+        if let Err(error) = spawned {
+            log::warn!("the clipboard clearing thread did not start: {error}");
+        }
+        sender
+    })
+}
+
 /// The desktop behind the page.
 struct SystemHost<'a> {
     cx: &'a mut App,
@@ -752,21 +811,7 @@ impl Host for SystemHost<'_> {
     }
 
     fn clear_marked_later(&mut self, timer: ClearTimer) {
-        // A thread of its own: clearing blocks, and the copy is cleared whether the page is on
-        // screen or not, or still there.
-        let spawned = std::thread::Builder::new()
-            .name("surface-clipboard-clear".into())
-            .spawn(move || {
-                std::thread::sleep(SECRET_CLIPBOARD_TTL);
-                if clear_secret_if_unchanged(&timer)
-                    == app_base::secret_clipboard::ClearOutcome::Unavailable
-                {
-                    log::warn!("a copied secret could not be cleared from the clipboard");
-                }
-            });
-        if let Err(error) = spawned {
-            log::warn!("the clipboard clearing thread did not start: {error}");
-        }
+        marked_clear_worker().send(timer).ok();
     }
 
     fn clear_plain_when_focused(&mut self, clear: PlainClear) {
@@ -832,6 +877,7 @@ mod tests {
     struct Seen {
         starts: usize,
         sizes: Vec<::surface::Size>,
+        inputs: Vec<::surface::Input>,
         sender: Option<tokio::sync::mpsc::Sender<Event>>,
     }
 
@@ -841,7 +887,9 @@ mod tests {
         fn resize(&mut self, size: ::surface::Size) {
             self.0.borrow_mut().sizes.push(size);
         }
-        fn send(&mut self, _: ::surface::Input) {}
+        fn send(&mut self, input: ::surface::Input) {
+            self.0.borrow_mut().inputs.push(input);
+        }
         fn files_picked(&mut self, _: u64, _: Vec<PathBuf>) {}
         fn selected(&mut self, _: u64, _: Option<usize>) {}
     }
@@ -903,5 +951,59 @@ mod tests {
         });
         cx.run_until_parked();
         assert_eq!(seen.borrow().starts, 2);
+    }
+
+    #[gpui_kit::test]
+    fn a_click_on_the_notice_never_reaches_the_page(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(Seen::default()));
+        let shared = seen.clone();
+        let (page, cx) = cx.add_window_view(|_, cx| {
+            SurfacePage::new(
+                move || {
+                    let (sender, receiver) = tokio::sync::mpsc::channel(8);
+                    shared.borrow_mut().sender = Some(sender);
+                    Ok((
+                        Box::new(Recording(shared.clone())) as Box<dyn crate::surface::Source>,
+                        receiver,
+                    ))
+                },
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        page.update(cx, |page, cx| {
+            page.core.save_failed();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let view = cx.update(|window, _| window.viewport_size());
+        let on_notice = gpui_kit::point(view.width / 2., view.height - gpui_kit::px(24.));
+        seen.borrow_mut().inputs.clear();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_mouse_move(on_notice, None, gpui_kit::Modifiers::none());
+        cx.simulate_click(on_notice, gpui_kit::Modifiers::none());
+        assert!(
+            !seen
+                .borrow()
+                .inputs
+                .iter()
+                .any(|input| matches!(input, ::surface::Input::Button { .. })),
+            "{:?}",
+            seen.borrow().inputs
+        );
+        // The same click above the bar does reach it.
+        seen.borrow_mut().inputs.clear();
+        let above = gpui_kit::point(view.width / 2., view.height / 2.);
+        cx.simulate_mouse_move(above, None, gpui_kit::Modifiers::none());
+        cx.simulate_click(above, gpui_kit::Modifiers::none());
+        assert!(
+            seen.borrow()
+                .inputs
+                .iter()
+                .any(|input| matches!(input, ::surface::Input::Button { .. })),
+            "{:?} view {view:?}",
+            seen.borrow().inputs
+        );
     }
 }
