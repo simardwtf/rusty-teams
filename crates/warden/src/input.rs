@@ -190,6 +190,14 @@ impl InputState {
         }
     }
 
+    /// The modifier bits of the modifier keys held now, so a Shift-click is one.
+    fn held_modifiers(&self) -> u32 {
+        [("Alt", 1), ("Control", 2), ("Meta", 4), ("Shift", 8)]
+            .into_iter()
+            .filter(|(name, _)| self.held.contains_key(*name))
+            .fold(0, |bits, (_, bit)| bits | bit)
+    }
+
     fn mouse(&self, kind: &str, x: f32, y: f32, button: Option<Button>, click_count: u32) -> Call {
         let button = button.or_else(|| {
             [Button::Left, Button::Right, Button::Middle]
