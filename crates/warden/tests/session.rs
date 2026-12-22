@@ -423,6 +423,38 @@ async fn a_named_key_pressed_and_released_at_once_takes_effect() {
     h.session.close().await;
 }
 
+/// A tab out of sight draws no pictures, but its page goes on: typed text still arrives, and the
+/// picture comes back with the tab.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_surface_out_of_sight_sends_no_pictures_and_keeps_its_page() {
+    let Some(mut h) = typing_page().await else {
+        return;
+    };
+    h.session.set_visible(false);
+    // Pictures made before may still be on their way: read until none comes for a while. A
+    // focused field's caret blinks, so a screencast that still ran would never be quiet.
+    let quiet = tokio::time::timeout(WAIT, async {
+        while let Ok(Some(_)) =
+            tokio::time::timeout(Duration::from_millis(1500), h.events.recv()).await
+        {}
+    })
+    .await;
+    assert!(quiet.is_ok(), "pictures keep coming while out of sight");
+    h.session.send(Input::Text("hidden".into()));
+    h.wait_log("v:hidden").await;
+    h.pause(1000).await;
+    while let Ok(event) = h.events.try_recv() {
+        assert!(
+            !matches!(event, Event::Frame(_)),
+            "a picture while out of sight"
+        );
+    }
+    h.session.set_visible(true);
+    h.next(|event| matches!(event, Event::Frame(_)).then_some(()))
+        .await;
+    h.session.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_copy_on_the_page_arrives_as_copy() {
     let Some(mut h) = open("copy.html").await else {

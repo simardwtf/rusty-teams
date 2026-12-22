@@ -135,6 +135,8 @@ pub struct Core {
     shown: bool,
     cover: Option<Cover>,
     anyway: bool,
+    /// What the running surface was last told of [`Core::in_sight`]; it starts in sight.
+    told_in_sight: bool,
     focused: bool,
     keyboard: Keyboard,
     buttons: Vec<Button>,
@@ -160,6 +162,7 @@ impl Core {
             shown: true,
             cover: None,
             anyway: false,
+            told_in_sight: true,
             focused: false,
             keyboard: Keyboard::default(),
             buttons: Vec::new(),
@@ -187,6 +190,8 @@ impl Core {
                 }
                 self.source = Some(source);
                 self.frame_scale = self.size.map(|size| size.scale);
+                self.told_in_sight = true;
+                self.sync_in_sight();
                 self.generation += 1;
                 Some((self.generation, events))
             }
@@ -268,6 +273,7 @@ impl Core {
             self.pointer_gone();
         }
         self.shown = shown;
+        self.sync_in_sight();
     }
 
     pub fn is_shown(&self) -> bool {
@@ -286,11 +292,13 @@ impl Core {
             self.pointer_gone();
             self.list_dismiss();
         }
+        self.sync_in_sight();
     }
 
     pub fn show_anyway(&mut self) {
         if self.cover.is_some() {
             self.anyway = true;
+            self.sync_in_sight();
         }
     }
 
@@ -299,12 +307,29 @@ impl Core {
         self.cover.is_some() && !self.anyway
     }
 
+    /// The page is on screen and its picture is drawn: only then does the surface draw pictures.
+    fn in_sight(&self) -> bool {
+        self.shown && !self.picture_hidden()
+    }
+
+    /// Tells the surface when it goes out of sight or comes back, so a tab nobody sees costs
+    /// no pictures; its session goes on.
+    fn sync_in_sight(&mut self) {
+        let in_sight = self.in_sight();
+        if let Some(source) = &mut self.source
+            && in_sight != self.told_in_sight
+        {
+            self.told_in_sight = in_sight;
+            source.set_visible(in_sight);
+        }
+    }
+
     pub fn cover(&self) -> Option<Cover> {
         self.cover
     }
 
     fn active(&self) -> bool {
-        self.source.is_some() && self.shown && !self.picture_hidden()
+        self.source.is_some() && self.in_sight()
     }
 
     fn send(&mut self, input: Input) {
@@ -665,6 +690,7 @@ mod tests {
         picked: Vec<(u64, Vec<PathBuf>)>,
         selected: Vec<(u64, Option<usize>)>,
         starts: usize,
+        visible: Vec<bool>,
     }
 
     struct Recording(Rc<RefCell<Seen>>);
@@ -681,6 +707,9 @@ mod tests {
         }
         fn selected(&mut self, id: u64, index: Option<usize>) {
             self.0.borrow_mut().selected.push((id, index));
+        }
+        fn set_visible(&mut self, visible: bool) {
+            self.0.borrow_mut().visible.push(visible);
         }
     }
 
@@ -1017,6 +1046,34 @@ mod tests {
             inputs[5],
             Input::Scroll { dx, dy, .. } if dx == -1.0 && dy == -20.0
         ));
+    }
+
+    #[test]
+    fn a_page_out_of_sight_stops_the_pictures_but_keeps_its_surface() {
+        let mut f = fixture();
+        let visible = |f: &Fixture| f.seen.borrow().visible.clone();
+        f.core.set_shown(false);
+        assert_eq!(visible(&f), [false]);
+        assert!(f.core.is_running(), "a hidden tab keeps its session");
+        f.core.set_shown(true);
+        assert_eq!(visible(&f), [false, true]);
+        f.core.set_covered(Some(Cover::ScreenShare));
+        assert_eq!(visible(&f), [false, true, false]);
+        f.core.show_anyway();
+        assert_eq!(visible(&f), [false, true, false, true]);
+        f.core.set_covered(None);
+        assert_eq!(visible(&f), [false, true, false, true], "no change, nothing said");
+        // A surface started while covered is told at once; one started visible is not told.
+        f.core.set_covered(Some(Cover::ScreenShare));
+        f.core.stop();
+        f.seen.borrow_mut().visible.clear();
+        let _started = f.core.retry().expect("restarts");
+        assert_eq!(visible(&f), [false]);
+        f.core.set_covered(None);
+        f.core.stop();
+        f.seen.borrow_mut().visible.clear();
+        let _started = f.core.retry().expect("restarts");
+        assert_eq!(visible(&f), Vec::<bool>::new());
     }
 
     #[test]

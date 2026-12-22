@@ -937,6 +937,7 @@ mod tests {
         }
         fn files_picked(&mut self, _: u64, _: Vec<PathBuf>) {}
         fn selected(&mut self, _: u64, _: Option<usize>) {}
+        fn set_visible(&mut self, _: bool) {}
     }
 
     #[gpui_kit::test]

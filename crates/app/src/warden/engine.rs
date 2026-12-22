@@ -112,6 +112,10 @@ mod imp {
             self.0.selected(id, index);
         }
 
+        fn set_visible(&self, visible: bool) {
+            self.0.set_visible(visible);
+        }
+
         fn close(self: Box<Self>) -> BoxFuture<()> {
             Box::pin(async move { self.0.close().await })
         }

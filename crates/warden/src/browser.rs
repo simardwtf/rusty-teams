@@ -68,6 +68,7 @@ enum Command {
     Input(Input),
     FilesPicked(u64, Vec<PathBuf>),
     Selected(u64, Option<usize>),
+    Visible(bool),
     Close(oneshot::Sender<()>),
 }
 
@@ -149,6 +150,7 @@ impl Session {
             select: None,
             next_id: 1,
             gone: false,
+            visible: true,
             quiet,
             frames,
             calls,
@@ -199,6 +201,12 @@ impl Session {
     /// The answer to [`Event::Select`]: the chosen option, or `None` to close the list.
     pub fn selected(&self, id: u64, choice: Option<usize>) {
         let _ = self.commands.send(Command::Selected(id, choice));
+    }
+
+    /// Whether the surface is in sight. Out of sight no pictures are made; the page goes on, and
+    /// its current picture comes when it is back. It starts in sight.
+    pub fn set_visible(&self, visible: bool) {
+        let _ = self.commands.send(Command::Visible(visible));
     }
 
     /// Stops the browser and waits until its process has ended and the download folder is gone.
@@ -783,6 +791,8 @@ struct Actor {
     select: Option<u64>,
     next_id: u64,
     gone: bool,
+    /// Whether the screencast should run: the surface is in sight.
+    visible: bool,
     quiet: Arc<AtomicBool>,
     frames: mpsc::UnboundedSender<(i64, String)>,
     calls: mpsc::UnboundedSender<(&'static str, Value, bool)>,
@@ -852,22 +862,15 @@ impl Actor {
         });
     }
 
-    /// Stops and starts the screencast, in that order. Starting sends the page's current
-    /// picture even when nothing on it changes.
+    /// Stops and starts the screencast, in that order, behind the calls queued before. Starting
+    /// sends the page's current picture even when nothing on it changes. Out of sight nothing
+    /// starts.
     fn restart_screencast(&self) {
-        if self.gone {
+        if self.gone || !self.visible {
             return;
         }
-        let pipe = self.running.pipe.clone();
-        let session = self.session.clone();
-        tokio::spawn(async move {
-            let _ = pipe
-                .call("Page.stopScreencast", json!({}), Some(&session))
-                .await;
-            let _ = pipe
-                .call("Page.startScreencast", screencast(), Some(&session))
-                .await;
-        });
+        self.queue("Page.stopScreencast", json!({}));
+        self.queue("Page.startScreencast", screencast());
     }
 
     /// A later navigation; its failure is not the server being unreachable.
@@ -957,6 +960,16 @@ impl Actor {
                             json!({"expression": format!("window.__wardenPick({index})"),
                                    "userGesture": true}),
                         );
+                    }
+                }
+            }
+            Command::Visible(visible) => {
+                if self.visible != visible {
+                    self.visible = visible;
+                    if visible {
+                        self.restart_screencast();
+                    } else {
+                        self.queue("Page.stopScreencast", json!({}));
                     }
                 }
             }

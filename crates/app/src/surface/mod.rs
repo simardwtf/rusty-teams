@@ -25,6 +25,9 @@ pub trait Source {
     fn files_picked(&mut self, id: u64, paths: Vec<PathBuf>);
     /// The entry the user chose from the list of request `id`; `None` when dismissed.
     fn selected(&mut self, id: u64, index: Option<usize>);
+    /// Whether the page is in sight. Out of sight the surface draws no pictures but goes on
+    /// running; it starts in sight.
+    fn set_visible(&mut self, visible: bool);
 }
 
 /// Why the page does not show its picture.

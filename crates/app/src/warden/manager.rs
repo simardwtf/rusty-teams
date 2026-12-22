@@ -69,6 +69,7 @@ pub trait Running: Send {
     fn send(&self, input: Input);
     fn files_picked(&self, id: u64, paths: Vec<PathBuf>);
     fn selected(&self, id: u64, index: Option<usize>);
+    fn set_visible(&self, visible: bool);
     fn kill_handle(&self) -> KillHandle;
     /// Stops the browser and waits until it is gone.
     fn close(self: Box<Self>) -> BoxFuture<()>;
@@ -88,6 +89,7 @@ enum Command {
     Input(Input),
     FilesPicked(u64, Vec<PathBuf>),
     Selected(u64, Option<usize>),
+    Visible(bool),
 }
 
 /// What the page holds. Dropping it ends the session.
@@ -111,6 +113,10 @@ impl Source for Link {
 
     fn selected(&mut self, id: u64, index: Option<usize>) {
         let _ = self.commands.send(Command::Selected(id, index));
+    }
+
+    fn set_visible(&mut self, visible: bool) {
+        let _ = self.commands.send(Command::Visible(visible));
     }
 }
 
@@ -346,6 +352,7 @@ fn apply(running: &dyn Running, command: Command, resizes: bool) {
         Command::Input(input) => running.send(input),
         Command::FilesPicked(id, paths) => running.files_picked(id, paths),
         Command::Selected(id, index) => running.selected(id, index),
+        Command::Visible(visible) => running.set_visible(visible),
     }
 }
 
@@ -413,6 +420,11 @@ mod tests {
 
         fn selected(&self, id: u64, _: Option<usize>) {
             self.fake.calls.lock().unwrap().push(format!("select {id}"));
+        }
+
+        fn set_visible(&self, visible: bool) {
+            let call = format!("visible {visible}");
+            self.fake.calls.lock().unwrap().push(call);
         }
 
         fn kill_handle(&self) -> KillHandle {
@@ -682,6 +694,23 @@ mod tests {
         let calls = fake.calls.lock().unwrap().clone();
         assert_eq!(calls[0], "resize 1000x600");
         assert_eq!(calls[1..], ["a", "b", "c", "d", "e"]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn whether_the_page_is_in_sight_reaches_the_browser_in_order() {
+        let fake = Arc::new(Fake::default());
+        let manager = manager(&fake);
+        let dir = tempfile::tempdir().unwrap();
+        let (mut source, _events) = manager.open(launch(dir.path()), texts());
+        // Hidden before the browser is ready: it starts without pictures.
+        source.set_visible(false);
+        source.resize(size(800, 1.));
+        until("the browser", || fake.running.load(Ordering::SeqCst) == 1).await;
+        source.send(key("a"));
+        source.set_visible(true);
+        until("every call", || fake.calls.lock().unwrap().len() >= 4).await;
+        let calls = fake.calls.lock().unwrap().clone();
+        assert_eq!(calls, ["resize 800x600", "visible false", "a", "visible true"]);
     }
 
     #[tokio::test(flavor = "multi_thread")]
