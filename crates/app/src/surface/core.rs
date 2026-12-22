@@ -308,7 +308,7 @@ impl Core {
     }
 
     /// The page is on screen and its picture is drawn: only then does the surface draw pictures.
-    fn in_sight(&self) -> bool {
+    pub fn in_sight(&self) -> bool {
         self.shown && !self.picture_hidden()
     }
 
@@ -316,6 +316,11 @@ impl Core {
     /// no pictures; its session goes on.
     fn sync_in_sight(&mut self) {
         let in_sight = self.in_sight();
+        // A picture from before must not be shown when the page is back: the vault may have
+        // locked meanwhile. The restarted screencast sends the current one.
+        if !in_sight {
+            self.frame = None;
+        }
         if let Some(source) = &mut self.source
             && in_sight != self.told_in_sight
         {
@@ -584,8 +589,11 @@ impl Core {
             return None;
         }
         match event {
+            // A late picture of the stopped screencast is not kept.
             Event::Frame(frame) => {
-                self.frame = Some(frame);
+                if self.in_sight() {
+                    self.frame = Some(frame);
+                }
             }
             Event::Cursor(cursor) => self.cursor = cursor,
             Event::Copy(secret) => self.copy(secret.into_inner(), host),
@@ -1095,6 +1103,41 @@ mod tests {
             inputs[5],
             Input::Scroll { dx, dy, .. } if dx == -1.0 && dy == -20.0
         ));
+    }
+
+    #[test]
+    fn no_picture_is_kept_while_the_page_is_out_of_sight() {
+        let mut f = fixture();
+        let mut host = FakeHost::default();
+        let frame = || {
+            Event::Frame(Frame {
+                width: 1,
+                height: 1,
+                bgra: vec![0; 4],
+            })
+        };
+        for hide in [
+            |core: &mut Core| core.set_shown(false),
+            |core: &mut Core| core.set_covered(Some(Cover::ScreenShare)),
+        ] {
+            f.event(frame(), &mut host);
+            hide(&mut f.core);
+            assert!(f.core.take_frame().is_none(), "a picture from before");
+            // A late picture of the old screencast: the vault may have locked since.
+            f.event(frame(), &mut host);
+            assert!(
+                f.core.take_frame().is_none(),
+                "a picture while out of sight"
+            );
+            f.core.set_shown(true);
+            f.core.set_covered(None);
+            assert!(f.core.take_frame().is_none());
+            f.event(frame(), &mut host);
+            assert!(
+                f.core.take_frame().is_some(),
+                "the restarted screencast's picture"
+            );
+        }
     }
 
     #[test]

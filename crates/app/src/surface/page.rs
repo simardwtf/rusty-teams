@@ -99,6 +99,7 @@ impl SurfacePage {
     pub fn set_covered(&mut self, cover: Option<Cover>, cx: &mut Context<Self>) {
         if self.core.cover() != cover {
             self.core.set_covered(cover);
+            self.sync_image(cx);
             cx.notify();
         }
     }
@@ -177,9 +178,10 @@ impl SurfacePage {
         cx.notify();
     }
 
-    /// Takes the newest picture while the page is on screen, and drops what nothing shows.
+    /// Takes the newest picture while the page is in sight, and drops what nothing shows: out of
+    /// sight the last picture goes too, so a stale one (the vault may have locked) never comes back.
     fn sync_image(&mut self, cx: &mut Context<Self>) {
-        if self.core.is_shown()
+        if self.core.in_sight()
             && let Some(frame) = self.core.take_frame()
         {
             let (width, height) = (frame.width, frame.height);
@@ -198,7 +200,7 @@ impl SurfacePage {
                 None => log::warn!("a {width}x{height} surface picture of the wrong length"),
             }
         }
-        if !self.core.is_running()
+        if !(self.core.is_running() && self.core.in_sight())
             && let Some(previous) = self.image.take()
         {
             drop_later(previous.image, cx);
@@ -1141,5 +1143,43 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(page.read_with(cx, |page, _| drawn(page)), css(started));
         assert_eq!(css(now), css(started), "the same CSS area");
+    }
+
+    #[gpui_kit::test]
+    fn a_page_out_of_sight_drops_its_picture_and_takes_no_late_one(cx: &mut TestAppContext) {
+        let (seen, page, cx) = recorded_page(cx);
+        let sender = seen.borrow().sender.clone().unwrap();
+        let frame = || {
+            Event::Frame(::surface::Frame {
+                width: 2,
+                height: 2,
+                bgra: vec![0; 16],
+            })
+        };
+        let hides: [fn(&mut SurfacePage, &mut gpui_kit::Context<SurfacePage>); 2] = [
+            |page, cx| page.set_shown(false, cx),
+            |page, cx| page.set_covered(Some(crate::surface::Cover::ScreenShare), cx),
+        ];
+        for hide in hides {
+            sender.try_send(frame()).unwrap();
+            cx.run_until_parked();
+            page.read_with(cx, |page, _| assert!(page.image.is_some()));
+            page.update(cx, hide);
+            cx.run_until_parked();
+            page.read_with(cx, |page, _| {
+                assert!(page.image.is_none(), "a stale picture")
+            });
+            // A late picture of the old screencast does not come back with the page.
+            sender.try_send(frame()).unwrap();
+            cx.run_until_parked();
+            page.update(cx, |page, cx| {
+                page.set_covered(None, cx);
+                page.set_shown(true, cx);
+            });
+            cx.run_until_parked();
+            page.read_with(cx, |page, _| {
+                assert!(page.image.is_none(), "a late picture")
+            });
+        }
     }
 }
