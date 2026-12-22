@@ -848,6 +848,24 @@ mod tests {
         }
     }
 
+    /// The web vault keeps its own session in its own browser profile; signing out of Teams does
+    /// not touch it (Settings → Warden → Forget this device does).
+    #[test]
+    fn signing_out_keeps_the_warden_profile() {
+        let root = tempfile::tempdir().unwrap();
+        let profile = crate::warden::PROFILE_FOLDER;
+        std::fs::create_dir_all(root.path().join(profile).join("Default")).unwrap();
+        std::fs::create_dir(root.path().join(format!("{profile}.downloads"))).unwrap();
+        std::fs::write(root.path().join(format!("{profile}.lock")), b"").unwrap();
+        std::fs::write(root.path().join("cache.sqlite3"), b"x").unwrap();
+        let names: Vec<String> = account_paths(root.path())
+            .iter()
+            .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["cache.sqlite3"]);
+        assert!(!is_account_entry(profile));
+    }
+
     #[test]
     fn lists_only_the_account_entries_of_the_folder() {
         let root = tempfile::tempdir().unwrap();

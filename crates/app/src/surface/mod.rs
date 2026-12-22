@@ -13,7 +13,8 @@ use std::path::PathBuf;
 
 use ::surface::{Input, Size};
 
-#[allow(unused_imports, reason = "no tab shows a surface yet")]
+#[cfg(test)]
+pub use page::COVERED_TAG;
 pub use page::SurfacePage;
 
 /// The part of a surface that takes what the user does. Dropping it ends the surface.

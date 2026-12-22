@@ -322,7 +322,9 @@ dependencies = [
  "teams-core",
  "tempfile",
  "tokio",
+ "url",
  "uuid",
+ "warden",
  "webview",
 ]
 

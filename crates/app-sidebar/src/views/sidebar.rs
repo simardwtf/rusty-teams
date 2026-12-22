@@ -17,6 +17,7 @@ use store::{
 use teams_core::{ChatSection, team_avatar_key};
 
 use super::activity_panel::ActivityPanel;
+use super::app_hooks;
 use super::avatar::{spec_avatar, team_avatar, with_presence};
 use super::channel_menu::channel_menu;
 use super::chat_menu::{ChatMenuTarget, MenuContext, chat_menu};
@@ -119,6 +120,7 @@ pub enum SidebarTab {
     Agents,
     Omp,
     Phone,
+    Warden,
 }
 
 impl SidebarTab {
@@ -132,6 +134,7 @@ impl SidebarTab {
             SidebarTab::Agents => tr("rail.agents"),
             SidebarTab::Omp => tr("omp.rail"),
             SidebarTab::Phone => tr("rail.phone"),
+            SidebarTab::Warden => tr("warden.rail"),
         }
     }
 
@@ -146,6 +149,7 @@ impl SidebarTab {
             SidebarTab::Agents => "agents",
             SidebarTab::Omp => "omp",
             SidebarTab::Phone => "phone",
+            SidebarTab::Warden => "warden",
         }
     }
 
@@ -159,6 +163,7 @@ impl SidebarTab {
             SidebarTab::Agents,
             SidebarTab::Omp,
             SidebarTab::Phone,
+            SidebarTab::Warden,
         ]
         .into_iter()
         .find(|tab| tab.key() == key)
@@ -625,6 +630,7 @@ impl SidebarView {
             SidebarTab::Agents => crate::agents::agents_enabled(cx),
             SidebarTab::Omp => state.mode.capabilities().mcp_agents,
             SidebarTab::Phone => true,
+            SidebarTab::Warden => app_hooks::warden_configured(cx),
             SidebarTab::Calendar => state.calendar_available(),
             SidebarTab::Channels => state.mode.capabilities().teams_and_channels,
             SidebarTab::Calls => state.mode.capabilities().calls(),
@@ -723,7 +729,8 @@ impl SidebarView {
             | SidebarTab::Calls
             | SidebarTab::Agents
             | SidebarTab::Omp
-            | SidebarTab::Phone => None,
+            | SidebarTab::Phone
+            | SidebarTab::Warden => None,
         };
         if let Some(selection) = selection {
             self.state
@@ -2677,7 +2684,7 @@ impl Render for SidebarView {
             SidebarTab::Activity => self.activity_panel.clone().into_any_element(),
             SidebarTab::Chats => self.chats_body(window_height, cx),
             SidebarTab::Channels => self.channels_body(window_height, cx),
-            SidebarTab::Phone => div().into_any_element(),
+            SidebarTab::Phone | SidebarTab::Warden => div().into_any_element(),
             SidebarTab::Agents => match &self.agents_panel {
                 Some(panel) => panel.clone().into_any_element(),
                 None => div().into_any_element(),
@@ -2712,7 +2719,8 @@ impl Render for SidebarView {
             | SidebarTab::Calls
             | SidebarTab::Calendar
             | SidebarTab::Omp
-            | SidebarTab::Phone => None,
+            | SidebarTab::Phone
+            | SidebarTab::Warden => None,
         };
         v_flex()
             .debug_selector(|| "shell/islands/sidebar".into())

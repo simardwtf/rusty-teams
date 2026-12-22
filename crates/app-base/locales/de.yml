@@ -3283,3 +3283,23 @@ surface:
   dismiss: "Schliessen"
   save_failed: "Die Datei konnte nicht gespeichert werden."
   ended: "Die Verbindung zur Seite wurde beendet."
+warden:
+  rail: Warden
+  settings_title: Warden
+  setup_title: Web-Tresor verbinden
+  setup_body: "Tragen Sie in den Einstellungen die Adresse Ihres Warden-Servers ein. Ihr Tresor öffnet sich dann hier, in einem privaten Browser, der nur mit diesem Server spricht."
+  open_settings: Warden-Einstellungen öffnen
+  address_label: Serveradresse
+  address_detail: "Die Adresse Ihres Web-Tresors, zum Beispiel https://vault.example.com. Nur dieser Server wird im Tab angezeigt."
+  address_invalid: Das ist keine Webadresse.
+  address_https: Verwenden Sie eine https-Adresse. Eine einfache http-Adresse funktioniert nur auf diesem Computer.
+  address_demo: Die Demo akzeptiert nur eine Adresse auf diesem Computer.
+  forget: Dieses Gerät vergessen
+  forget_detail: "Beendet den Browser des Tresors und löscht die Sitzung und die Daten, die er auf diesem Gerät gespeichert hat."
+  forget_confirm: Vergessen
+  forget_working: Browser wird beendet ...
+  forget_done: Dieses Gerät wurde vergessen.
+  forget_failed: Einige Dateien konnten nicht entfernt werden.
+  no_browser: Warden braucht Chromium oder Google Chrome. Installieren Sie einen der beiden und versuchen Sie es erneut.
+  in_use: Der Tresor-Browser läuft bereits an anderer Stelle. Beenden Sie ihn und versuchen Sie es erneut.
+  could_not_start: Der Tresor konnte nicht gestartet werden. Versuchen Sie es erneut.

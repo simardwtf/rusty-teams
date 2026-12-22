@@ -338,10 +338,6 @@ impl Core {
         self.notice = None;
     }
 
-    pub fn is_composing(&self) -> bool {
-        self.keyboard.is_composing()
-    }
-
     pub fn marked(&self) -> Option<&str> {
         self.keyboard.marked()
     }

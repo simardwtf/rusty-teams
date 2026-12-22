@@ -25,10 +25,9 @@ pub mod omp;
 pub mod phone;
 mod quit;
 mod sign_out;
-// The Warden tab (a later task) is its first user.
-#[allow(dead_code, reason = "no tab shows a surface yet")]
 mod surface;
 mod views;
+mod warden;
 mod window_placement;
 
 pub use app_agents::agents;
@@ -425,6 +424,7 @@ fn main() {
             views::shell::install_globals(&state, user_input, cx);
             phone::install(arguments.demo, cx);
             mailcraft::install(&state, cx);
+            warden::install(&state, cx);
             #[cfg(target_os = "macos")]
             mac_terminate::attach(&state, cx);
             #[cfg(target_os = "macos")]

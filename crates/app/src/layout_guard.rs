@@ -1132,6 +1132,151 @@ pub(crate) mod frames {
         );
     }
 
+    const WARDEN_ADDRESS: &str = "https://127.0.0.1:18790/";
+
+    fn warden_installed(address: Option<&'static str>) -> impl FnOnce(&Entity<AppState>, &mut App) {
+        move |state, cx| {
+            crate::warden::install_for_test(state, address, cx);
+        }
+    }
+
+    fn set_warden_address(visual: &mut VisualTestContext, address: &str) {
+        visual.update(|_, cx| {
+            let warden = crate::warden::Warden::get(cx).expect("the Warden tab is installed");
+            warden
+                .update(cx, |warden, cx| warden.set_address(address, cx))
+                .expect("a valid address");
+        });
+    }
+
+    fn local_share_call() -> ActiveCall {
+        let mut call = gallery_call();
+        call.model
+            .apply(CallUpdate::LocalShare(Some(calling::ShareSource {
+                id: 1,
+                kind: calling::ShareKind::Screen,
+                title: String::new(),
+            })));
+        call
+    }
+
+    #[gpui_kit::test]
+    fn the_rail_shows_warden_only_with_an_address(cx: &mut TestAppContext) {
+        let (handle, _) = mount_prepared(cx, false, warden_installed(None));
+        let mut visual = VisualTestContext::from_window(handle, cx);
+        visual.simulate_resize(size(px(1280.), px(800.)));
+        collect(&mut visual, Some("rail/phone"));
+        assert!(visual.debug_bounds("rail/warden").is_none());
+        set_warden_address(&mut visual, WARDEN_ADDRESS);
+        collect(&mut visual, Some("rail/warden"));
+        set_warden_address(&mut visual, "");
+        collect(&mut visual, None);
+        assert!(visual.debug_bounds("rail/warden").is_none());
+        // A build without the tab (no browser engine, not Linux) shows no item either.
+        let (handle, _) = mount(cx);
+        let mut visual = VisualTestContext::from_window(handle, cx);
+        visual.simulate_resize(size(px(1280.), px(800.)));
+        collect(&mut visual, Some("rail/phone"));
+        assert!(visual.debug_bounds("rail/warden").is_none());
+    }
+
+    #[gpui_kit::test]
+    fn the_tab_covers_the_conversation(cx: &mut TestAppContext) {
+        let (handle, _) = mount_prepared(cx, false, warden_installed(Some(WARDEN_ADDRESS)));
+        let mut visual = VisualTestContext::from_window(handle, cx);
+        visual.simulate_resize(size(px(1280.), px(800.)));
+        collect(&mut visual, Some("rail/warden"));
+        assert!(visual.debug_bounds(SIDEBAR).is_some());
+        let warden = visual.debug_bounds("rail/warden").unwrap();
+        visual.simulate_click(warden.center(), Default::default());
+        for (width, height) in SIZES {
+            visual.simulate_resize(size(px(width), px(height)));
+            let mut tags = collect(&mut visual, Some(crate::warden::PAGE_TAG));
+            tags.extend(
+                [crate::warden::PAGE_TAG]
+                    .iter()
+                    .filter_map(|path| visual.debug_bounds(path).map(|bounds| (*path, bounds))),
+            );
+            let errors = violations(
+                &tags,
+                rectangle(0., 0., width, height),
+                &[MAIN, RAIL_TAG, crate::warden::PAGE_TAG],
+            );
+            assert!(errors.is_empty(), "{width}x{height}: {errors:?}");
+            assert!(visual.debug_bounds(SIDEBAR).is_none(), "{width}x{height}");
+        }
+    }
+
+    #[gpui_kit::test]
+    fn the_tab_is_covered_while_teams_shares_the_screen(cx: &mut TestAppContext) {
+        let (handle, state) = mount_prepared(cx, false, warden_installed(Some(WARDEN_ADDRESS)));
+        let mut visual = VisualTestContext::from_window(handle, cx);
+        visual.simulate_resize(size(px(1280.), px(800.)));
+        collect(&mut visual, Some("rail/warden"));
+        let warden = visual.debug_bounds("rail/warden").unwrap();
+        visual.simulate_click(warden.center(), Default::default());
+        collect(&mut visual, Some(crate::warden::PAGE_TAG));
+        assert!(visual.debug_bounds(crate::surface::COVERED_TAG).is_none());
+        visual.update(|_, cx| {
+            state.update(cx, |state, cx| {
+                state.call = Some(local_share_call());
+                cx.notify();
+            })
+        });
+        collect(&mut visual, Some(crate::surface::COVERED_TAG));
+        // The share ends: the picture is back. A held call that shares covers it as well.
+        visual.update(|_, cx| {
+            state.update(cx, |state, cx| {
+                state.call = None;
+                cx.notify();
+            })
+        });
+        collect(&mut visual, None);
+        assert!(visual.debug_bounds(crate::surface::COVERED_TAG).is_none());
+        visual.update(|_, cx| {
+            state.update(cx, |state, cx| {
+                state.held_call = Some(local_share_call());
+                cx.notify();
+            })
+        });
+        collect(&mut visual, Some(crate::surface::COVERED_TAG));
+    }
+
+    #[gpui_kit::test]
+    fn the_warden_setup_card_fits_the_window(cx: &mut TestAppContext) {
+        let (handle, _) = mount_prepared(cx, false, warden_installed(Some(WARDEN_ADDRESS)));
+        let mut visual = VisualTestContext::from_window(handle, cx);
+        visual.simulate_resize(size(px(1280.), px(800.)));
+        collect(&mut visual, Some("rail/warden"));
+        let warden = visual.debug_bounds("rail/warden").unwrap();
+        visual.simulate_click(warden.center(), Default::default());
+        // The address goes while the tab is open: the card takes its place.
+        set_warden_address(&mut visual, "");
+        for (width, height) in SIZES {
+            visual.simulate_resize(size(px(width), px(height)));
+            let paths = [crate::warden::SETUP_TAG, crate::warden::SETUP_BUTTON_TAG];
+            let mut tags = collect(&mut visual, Some(paths[1]));
+            tags.extend(
+                paths
+                    .iter()
+                    .filter_map(|path| visual.debug_bounds(path).map(|bounds| (*path, bounds))),
+            );
+            let mut expected = vec![MAIN, RAIL_TAG];
+            expected.extend(paths);
+            let errors = violations(&tags, rectangle(0., 0., width, height), &expected);
+            assert!(errors.is_empty(), "{width}x{height}: {errors:?}");
+        }
+    }
+
+    #[gpui_kit::test]
+    fn the_warden_settings_page_keeps_its_inset_at_every_size(cx: &mut TestAppContext) {
+        check_settings_dialog_prepared(
+            cx,
+            &[SettingsSection::Warden],
+            warden_installed(Some(WARDEN_ADDRESS)),
+        );
+    }
+
     /// The demo rings: the ringing row and the dial pad, then the in-call bar with its keypad.
     #[gpui_kit::test]
     fn phone_dial_pad_ringing_row_and_call_bar_fit_the_window(cx: &mut TestAppContext) {
@@ -4366,7 +4511,15 @@ pub(crate) mod frames {
     }
 
     fn check_settings_dialog(cx: &mut TestAppContext, sections: &[SettingsSection]) {
-        let (handle, state) = mount_with(cx, true);
+        check_settings_dialog_prepared(cx, sections, |_, _| {});
+    }
+
+    fn check_settings_dialog_prepared(
+        cx: &mut TestAppContext,
+        sections: &[SettingsSection],
+        prepare: impl FnOnce(&Entity<AppState>, &mut App),
+    ) {
+        let (handle, state) = mount_prepared(cx, true, prepare);
         let mut visual = VisualTestContext::from_window(handle, cx);
         for (width, height) in SIZES.into_iter().chain([(960., 640.)]) {
             visual.simulate_resize(size(px(width), px(height)));

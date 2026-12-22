@@ -336,6 +336,8 @@ pub struct AppShell {
     _agents_subscription: Option<Subscription>,
     phone_panel: Entity<crate::phone::PhonePanel>,
     _phone_subscription: Subscription,
+    warden_panel: Entity<crate::warden::WardenPanel>,
+    _warden_subscription: Subscription,
     _agent_subscription: Option<Subscription>,
     _escape_observation: Subscription,
     _activation_observation: Subscription,
@@ -345,7 +347,11 @@ pub struct AppShell {
 fn covers_conversation(tab: SidebarTab) -> bool {
     matches!(
         tab,
-        SidebarTab::Calendar | SidebarTab::Calls | SidebarTab::Omp | SidebarTab::Phone
+        SidebarTab::Calendar
+            | SidebarTab::Calls
+            | SidebarTab::Omp
+            | SidebarTab::Phone
+            | SidebarTab::Warden
     )
 }
 
@@ -471,6 +477,16 @@ impl AppShell {
             |this, _, event: &crate::phone::PhonePanelEvent, window, cx| match event {
                 crate::phone::PhonePanelEvent::OpenSettings => {
                     this.open_settings(SettingsSection::Phone, window, cx)
+                }
+            },
+        );
+        let warden_panel = cx.new(|cx| crate::warden::WardenPanel::new(state.clone(), cx));
+        let warden_subscription = cx.subscribe_in(
+            &warden_panel,
+            window,
+            |this, _, event: &crate::warden::WardenPanelEvent, window, cx| match event {
+                crate::warden::WardenPanelEvent::OpenSettings => {
+                    this.open_settings(SettingsSection::Warden, window, cx)
                 }
             },
         );
@@ -722,6 +738,8 @@ impl AppShell {
             _sidebar_subscription: sidebar_subscription,
             _agents_subscription: agents_subscription,
             phone_panel,
+            warden_panel,
+            _warden_subscription: warden_subscription,
             _phone_subscription: phone_subscription,
             _agent_subscription: agent_subscription,
             _escape_observation: escape_observation,
@@ -1567,6 +1585,11 @@ impl AppShell {
                     .clone()
                     .cached(StyleRefinement::default().flex_1().min_w_0().h_full())
                     .into_any_element(),
+                _ if self.sidebar.read(cx).tab() == SidebarTab::Warden => self
+                    .warden_panel
+                    .clone()
+                    .cached(StyleRefinement::default().flex_1().min_w_0().h_full())
+                    .into_any_element(),
                 _ if calls_open => self
                     .calls_page
                     .clone()
@@ -1678,7 +1701,9 @@ impl Render for AppShell {
         let calls_open = calls_tab;
         let omp_open = self.sidebar.read(cx).tab() == SidebarTab::Omp;
         let phone_open = self.sidebar.read(cx).tab() == SidebarTab::Phone;
-        let show_sidebar = !calendar_open && !calls_open && !omp_open && !phone_open;
+        let warden_open = self.sidebar.read(cx).tab() == SidebarTab::Warden;
+        let show_sidebar =
+            !calendar_open && !calls_open && !omp_open && !phone_open && !warden_open;
         let quick_view_open = chats_tab && self.state.read(cx).quick_view.is_some();
         let manage_team_open =
             !calendar_tab && !calls_tab && self.state.read(cx).manage_team.is_some();
@@ -1689,12 +1714,15 @@ impl Render for AppShell {
                 || calls_open
                 || omp_open
                 || phone_open
+                || warden_open
                 || quick_view_open
                 || manage_team_open,
             cx,
         );
         self.phone_panel
             .update(cx, |panel, cx| panel.set_shown(phone_open, cx));
+        self.warden_panel
+            .update(cx, |panel, cx| panel.set_shown(warden_open, cx));
         let show_apps = rail_folded.then(|| self.show_apps_button(cx));
         let downloads = downloads_button(&self.state, window, cx);
         let settings_more = settings_more_button(&self.state, window, cx);
@@ -2036,5 +2064,31 @@ mod opening_link_tests {
         );
         assert_eq!(opening_link_text("mailto:"), "Opening mailto:...");
         assert_eq!(opening_link_text(""), "Opening link...");
+    }
+}
+
+#[cfg(test)]
+mod covering_tab_tests {
+    use super::{SidebarTab, covers_conversation};
+
+    #[test]
+    fn app_tabs_cover_the_conversation_and_the_chat_tabs_do_not() {
+        for tab in [
+            SidebarTab::Calendar,
+            SidebarTab::Calls,
+            SidebarTab::Omp,
+            SidebarTab::Phone,
+            SidebarTab::Warden,
+        ] {
+            assert!(covers_conversation(tab), "{tab:?}");
+        }
+        for tab in [
+            SidebarTab::Activity,
+            SidebarTab::Chats,
+            SidebarTab::Channels,
+            SidebarTab::Agents,
+        ] {
+            assert!(!covers_conversation(tab), "{tab:?}");
+        }
     }
 }

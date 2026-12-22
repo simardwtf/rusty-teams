@@ -34,6 +34,7 @@ const KEYS: &[&str] = &[
     "ui.locale",
     "ui.reopen_last_view",
     "updates.enabled",
+    "warden.address",
 ];
 const PREFIX: &str = "call_";
 /// People of the org's own directory.

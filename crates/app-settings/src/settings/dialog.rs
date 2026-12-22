@@ -56,8 +56,14 @@ pub fn metrics(window_width: f32, window_height: f32) -> DialogMetrics {
     }
 }
 
-pub fn available(section: SettingsSection, agents_available: bool) -> SettingsSection {
-    if section == SettingsSection::Agents && !agents_available {
+pub fn available(
+    section: SettingsSection,
+    agents_available: bool,
+    warden_offered: bool,
+) -> SettingsSection {
+    if (section == SettingsSection::Agents && !agents_available)
+        || (section == SettingsSection::Warden && !warden_offered)
+    {
         SettingsSection::General
     } else {
         section
@@ -72,6 +78,7 @@ pub struct SettingsDialog {
     help: Option<Entity<HelpView>>,
     mcp: Option<Entity<McpView>>,
     phone: Option<AnyView>,
+    warden: Option<AnyView>,
     agents: Option<Entity<AgentsSettings>>,
     google_client: Option<Entity<GoogleClientForm>>,
     caldav: Option<Entity<CalDavForm>>,
@@ -117,6 +124,7 @@ impl SettingsDialog {
             help: None,
             mcp: None,
             phone: None,
+            warden: None,
             agents: None,
             google_client: None,
             caldav: None,
@@ -131,7 +139,11 @@ impl SettingsDialog {
     }
 
     pub fn show(&mut self, section: SettingsSection, window: &mut Window, cx: &mut Context<Self>) {
-        let section = available(section, crate::agents::runs_handle(cx).is_some());
+        let section = available(
+            section,
+            crate::agents::runs_handle(cx).is_some(),
+            app_hooks::warden_offered(cx),
+        );
         if section != self.section {
             self.body_scroll = ScrollHandle::new();
         }
@@ -168,6 +180,13 @@ impl SettingsDialog {
         } else {
             self.phone = None;
         }
+        if section == SettingsSection::Warden {
+            if self.warden.is_none() {
+                self.warden = app_hooks::warden_settings(window, cx);
+            }
+        } else {
+            self.warden = None;
+        }
         if section == SettingsSection::Agents && self.agents.is_none() {
             self.agents = crate::agents::runs_handle(cx)
                 .map(|runs| cx.new(|cx| AgentsSettings::new(runs, cx)));
@@ -193,7 +212,9 @@ impl SettingsDialog {
         let query = self.search.read(cx).value().to_string();
         if !matches(self.section, &query) {
             let agents_available = crate::agents::runs_handle(cx).is_some();
-            if let Some(section) = first_match(&query, agents_available) {
+            if let Some(section) =
+                first_match(&query, agents_available, app_hooks::warden_offered(cx))
+            {
                 self.show(section, window, cx);
             }
         }
@@ -265,6 +286,10 @@ impl SettingsDialog {
             SettingsSection::MailCraft => {
                 app_hooks::mailcraft_settings(cx).unwrap_or_else(|| div().into_any_element())
             }
+            SettingsSection::Warden => self
+                .warden
+                .clone()
+                .map_or_else(|| div().into_any_element(), |view| view.into_any_element()),
             SettingsSection::Help => self
                 .help
                 .clone()
@@ -321,6 +346,7 @@ impl Render for SettingsDialog {
         let nav = render_nav(
             self.section,
             crate::agents::runs_handle(cx).is_some(),
+            app_hooks::warden_offered(cx),
             NavLayout {
                 width: metrics.nav_width,
                 padding_y: metrics.padding,
@@ -456,15 +482,30 @@ mod tests {
     }
 
     #[test]
-    fn agents_falls_back_to_general_without_agent_runs() {
+    fn warden_falls_back_to_general_where_the_tab_is_not_offered() {
         assert_eq!(
-            available(SettingsSection::Agents, false),
+            available(SettingsSection::Warden, true, false),
             SettingsSection::General
         );
         assert_eq!(
-            available(SettingsSection::Agents, true),
+            available(SettingsSection::Warden, true, true),
+            SettingsSection::Warden
+        );
+    }
+
+    #[test]
+    fn agents_falls_back_to_general_without_agent_runs() {
+        assert_eq!(
+            available(SettingsSection::Agents, false, true),
+            SettingsSection::General
+        );
+        assert_eq!(
+            available(SettingsSection::Agents, true, true),
             SettingsSection::Agents
         );
-        assert_eq!(available(SettingsSection::Mcp, false), SettingsSection::Mcp);
+        assert_eq!(
+            available(SettingsSection::Mcp, false, true),
+            SettingsSection::Mcp
+        );
     }
 }

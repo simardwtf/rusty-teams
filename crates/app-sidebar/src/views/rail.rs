@@ -217,6 +217,7 @@ impl RailView {
             observations.push(cx.observe(runs, |_, _, cx| cx.notify()));
         }
         observations.push(cx.observe_global::<app_hooks::OmpPending>(|_, cx| cx.notify()));
+        observations.push(cx.observe_global::<app_hooks::WardenHooks>(|_, cx| cx.notify()));
         RailView {
             state,
             activity,
@@ -295,6 +296,17 @@ fn badge(badge: RailBadge) -> Option<Div> {
     })
 }
 
+/// The Warden tab, after the other apps, once a server address is saved.
+fn warden_item() -> RailItem {
+    RailItem {
+        tab: SidebarTab::Warden,
+        label: tr("warden.rail"),
+        shortcut_label: "",
+        icon: IconName::Lock,
+        badge: RailBadge::None,
+    }
+}
+
 impl Render for RailView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let active = self.sidebar.read(cx).tab();
@@ -342,6 +354,9 @@ impl Render for RailView {
             icon: IconName::Smartphone,
             badge: count_badge_for(app_hooks::phone_status(cx).unread),
         });
+        if app_hooks::warden_configured(cx) {
+            items.push(warden_item());
+        }
         // Also an app a shortcut opens comes into view.
         if self.revealed != Some(active) {
             self.revealed = Some(active);

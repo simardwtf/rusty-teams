@@ -25,6 +25,8 @@ use crate::i18n::tr;
 use crate::theme;
 use crate::views::app_hooks::UserInputHandle;
 
+/// The text and button that replace the picture while it is covered.
+pub const COVERED_TAG: &str = "surface/covered";
 const CORNER_RADIUS: f32 = 10.;
 /// GPUI reports three lines for one notch of a wheel.
 const SCROLL_LINE: f32 = 20.;
@@ -461,6 +463,7 @@ impl SurfacePage {
 
     fn covered_view(&self, cx: &mut Context<Self>) -> Div {
         v_flex()
+            .debug_selector(|| COVERED_TAG.into())
             .absolute()
             .inset_0()
             .items_center()

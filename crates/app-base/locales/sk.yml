@@ -3286,3 +3286,23 @@ surface:
   dismiss: "Zavrieť"
   save_failed: "Súbor sa nepodarilo uložiť."
   ended: "Spojenie so stránkou sa skončilo."
+warden:
+  rail: Warden
+  settings_title: Warden
+  setup_title: Connect your web vault
+  setup_body: "Enter the address of your Warden server in Settings. Your vault then opens here, in a private browser that only talks to that server."
+  open_settings: Open Warden settings
+  address_label: Server address
+  address_detail: "The address of your web vault, for example https://vault.example.com. Only this server is shown in the tab."
+  address_invalid: This is not a web address.
+  address_https: Use an https address. A plain http address works only on this computer.
+  address_demo: The demo accepts only an address on this computer.
+  forget: Forget this device
+  forget_detail: "Stops the vault's browser and deletes the session and data it saved on this device."
+  forget_confirm: Forget
+  forget_working: Stopping the browser...
+  forget_done: This device was forgotten.
+  forget_failed: Some files could not be removed.
+  no_browser: Warden needs Chromium or Google Chrome. Install one and try again.
+  in_use: The vault browser is already running somewhere else. Close it and try again.
+  could_not_start: The vault could not be started. Try again.
