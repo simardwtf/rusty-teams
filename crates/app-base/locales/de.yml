@@ -3237,3 +3237,40 @@ phone:
       no_sip_user: Keine Nummer dieses Kontos hat ein SIP-Unterkonto
       servers: Die Serverliste konnte nicht geladen werden
       audio_module: "Das Audiomodul ist ein Modulname aus Buchstaben, Ziffern, - und _, etwa pulse oder alsa. Gespeichert wird erst, wenn er gültig ist."
+mailcraft:
+  rail_label: MailCraft
+  tooltip_open: MailCraft öffnen
+  tooltip_unread: "MailCraft öffnen · %{count} ungelesen"
+  tooltip_no_count: MailCraft öffnen (ungelesene Mails nur, wenn MailCraft aus Teams gestartet wurde)
+  tooltip_missing: MailCraft ist nicht installiert
+  tooltip_too_old: Teams benötigt eine neuere MailCraft-Version
+  unavailable_flatpak_teams: MailCraft kann aus der Flatpak-Version von Teams nicht verwendet werden
+  setup_title: MailCraft ist ein eigenes Programm
+  setup_body: Teams installiert MailCraft nicht. Laden Sie es von der Release-Seite oder über den ArtCraft Launcher und wählen Sie dann „Erneut prüfen“.
+  setup_too_old: "MailCraft %{found} ist installiert; Teams benötigt %{need} oder neuer."
+  setup_control_hint: "Um Dateien aus Teams anzuhängen, starten Sie MailCraft aus Teams oder setzen Sie MAILCRAFT_CONTROL_PORT=%{port} in Ihrer Desktop-Sitzung."
+  check_again: Erneut prüfen
+  open_releases: Release-Seite öffnen
+  settings_title: MailCraft
+  path_label: Programmpfad (leer = automatisch suchen)
+  port_label: Steuerungsport
+  launch_with_control: MailCraft mit Steuerungskanal starten
+  show_badge: Anzahl ungelesener Mails anzeigen
+  show_in_rail: In der Leiste anzeigen
+  rail_auto: Wenn installiert
+  rail_always: Immer
+  rail_never: Nie
+  status_connected: Verbunden; Dateien können angehängt werden
+  status_connected_no_attach: Verbunden; Dateien können nicht angehängt werden
+  status_no_control: Läuft ohne Steuerungskanal; Dateien können nicht angehängt werden
+  status_port_taken: "Port %{port} wird von einem anderen Programm verwendet"
+  email_this_file: Datei per E-Mail senden
+  preparing: "%{name} wird für MailCraft vorbereitet …"
+  draft_opened: Entwurf in MailCraft geöffnet
+  fallback_no_attach: "MailCraft kann gerade keine Dateien aus Teams übernehmen. Die Nachricht wurde ohne Anhang geöffnet. Die Datei liegt in %{folder}."
+  show_in_folder: Im Ordner anzeigen
+  too_large: Diese Datei ist grösser als 64 MB und zu gross für eine E-Mail. Teilen Sie sie stattdessen in Teams.
+  still_opening: MailCraft wird noch geöffnet. Versuchen Sie es gleich noch einmal.
+  attach_failed: "Der Entwurf ist in MailCraft geöffnet, aber die Datei konnte nicht angehängt werden: %{detail}"
+  start_failed: "MailCraft wurde nicht gestartet: %{detail}"
+  hand_off_failed: "MailCraft hat keine neue Nachricht geöffnet (%{detail}). %{name} liegt in %{folder}."

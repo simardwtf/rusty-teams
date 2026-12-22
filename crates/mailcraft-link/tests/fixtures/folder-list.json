@@ -1,0 +1,115 @@
+{
+  "id": 3,
+  "ok": true,
+  "result": {
+    "accounts": [
+      {
+        "email": "avery@lumen.example",
+        "favoritesFrom": "mailbox",
+        "folders": [
+          {
+            "favorite": true,
+            "folders": [
+              {
+                "favorite": false,
+                "folders": [
+                  {
+                    "favorite": true,
+                    "folders": [],
+                    "id": 11,
+                    "kind": "custom",
+                    "messages": 2,
+                    "name": "Atlas",
+                    "unread": 0
+                  }
+                ],
+                "id": 10,
+                "kind": "custom",
+                "messages": 0,
+                "name": "Projects",
+                "unread": 0
+              }
+            ],
+            "id": 2,
+            "kind": "inbox",
+            "messages": 13,
+            "name": "Inbox",
+            "unread": 4
+          },
+          {
+            "favorite": false,
+            "folders": [],
+            "id": 3,
+            "kind": "drafts",
+            "messages": 1,
+            "name": "Drafts",
+            "unread": 0
+          },
+          {
+            "favorite": false,
+            "folders": [],
+            "id": 4,
+            "kind": "sent",
+            "messages": 3,
+            "name": "Sent Items",
+            "unread": 0
+          },
+          {
+            "favorite": false,
+            "folders": [],
+            "id": 5,
+            "kind": "deleted",
+            "messages": 1,
+            "name": "Deleted Items",
+            "unread": 0
+          },
+          {
+            "favorite": false,
+            "folders": [],
+            "id": 6,
+            "kind": "archive",
+            "messages": 2,
+            "name": "Archive",
+            "unread": 0
+          },
+          {
+            "favorite": false,
+            "folders": [],
+            "id": 7,
+            "kind": "junk",
+            "messages": 1,
+            "name": "Junk Email",
+            "unread": 1
+          },
+          {
+            "favorite": false,
+            "folders": [],
+            "id": 8,
+            "kind": "outbox",
+            "messages": 0,
+            "name": "Outbox",
+            "unread": 0
+          },
+          {
+            "favorite": false,
+            "folders": [],
+            "id": 12,
+            "kind": "custom",
+            "messages": 2,
+            "name": "Receipts",
+            "unread": 0
+          }
+        ],
+        "id": 1,
+        "kind": "local",
+        "name": "avery@lumen.example",
+        "unread": 5
+      }
+    ],
+    "current": 2,
+    "favorites": [
+      2,
+      11
+    ]
+  }
+}

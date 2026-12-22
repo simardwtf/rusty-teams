@@ -1,0 +1,16 @@
+{
+  "attached": {
+    "id": 7,
+    "ok": true,
+    "result": {
+      "attachments": 1,
+      "name": "probe.txt",
+      "size": 10
+    }
+  },
+  "tooLarge": {
+    "error": "/tmp/mc-scratch/big.bin is larger than 64 MB",
+    "id": 11,
+    "ok": false
+  }
+}

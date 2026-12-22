@@ -262,6 +262,9 @@ impl SettingsDialog {
                 .phone
                 .clone()
                 .map_or_else(|| div().into_any_element(), |view| view.into_any_element()),
+            SettingsSection::MailCraft => {
+                app_hooks::mailcraft_settings(cx).unwrap_or_else(|| div().into_any_element())
+            }
             SettingsSection::Help => self
                 .help
                 .clone()

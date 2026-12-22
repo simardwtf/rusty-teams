@@ -126,6 +126,7 @@ Expect dropped audio or video, failed joins and crashes. For an important call, 
 - Automatic updates on Windows, opt-in on Linux
 - Guest orgs: switch between your home and guest tenants, with unread counts
 - Single instance, tray icon
+- MailCraft (separate install): rail launcher, unread badge and "Email this file" on chat files, tested with MailCraft 0.18.0 on Linux; not available in the Flatpak build of Teams, whose sandbox cannot reach the host's MailCraft
 
 </details>
 

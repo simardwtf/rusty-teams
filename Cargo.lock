@@ -302,7 +302,9 @@ dependencies = [
  "gpui-kit",
  "gpui-pre-reqwest-client",
  "image",
+ "libc",
  "log",
+ "mailcraft-link",
  "objc2 0.6.5",
  "omp",
  "phone-core",
@@ -623,6 +625,7 @@ dependencies = [
  "image",
  "keyring",
  "log",
+ "mailcraft-link",
  "mcp",
  "omp",
  "phone-core",
@@ -5890,6 +5893,24 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6a1b95cd5421ec55b445b5ae102f5ea0e768de1f82bd3001e11f426c269c3aea"
 dependencies = [
  "libc",
+]
+
+[[package]]
+name = "mailcraft-link"
+version = "0.11.0"
+dependencies = [
+ "agents",
+ "hmac",
+ "log",
+ "rand 0.9.5",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "subtle",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]

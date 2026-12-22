@@ -7,6 +7,7 @@ use gpui_kit::*;
 use crate::activity::ActivityCenter;
 use crate::app_state::AppState;
 use crate::chat_list_width::ChatListWidth;
+use crate::mailcraft::EmailFile;
 use crate::user_activity::UserInput;
 
 /// Installed by the shell. Without it, as in a test of one feature, the actions do nothing.
@@ -108,4 +109,41 @@ impl Global for PhoneStatus {}
 
 pub fn phone_status(cx: &App) -> PhoneStatus {
     cx.try_global::<PhoneStatus>().copied().unwrap_or_default()
+}
+
+/// What MailCraft's part of the shell offers to the features. Without it, as in a test of one
+/// feature, there is no launcher, no settings page and no "Email this file".
+#[derive(Clone, Copy)]
+pub struct MailCraftHooks {
+    /// The launcher under the rail's apps.
+    pub rail_launcher: fn(&App) -> AnyElement,
+    /// Settings → MailCraft.
+    pub settings_page: fn() -> AnyElement,
+    pub email_offered: fn(&App) -> bool,
+    pub email_file: fn(EmailFile, &mut Window, &mut App),
+}
+
+impl Global for MailCraftHooks {}
+
+pub fn mailcraft_launcher(cx: &App) -> Option<AnyElement> {
+    cx.try_global::<MailCraftHooks>()
+        .map(|hooks| (hooks.rail_launcher)(cx))
+}
+
+pub fn mailcraft_settings(cx: &App) -> Option<AnyElement> {
+    cx.try_global::<MailCraftHooks>()
+        .map(|hooks| (hooks.settings_page)())
+}
+
+/// Whether a chat file card offers "Email this file" now.
+pub fn email_offered(cx: &App) -> bool {
+    cx.try_global::<MailCraftHooks>()
+        .is_some_and(|hooks| (hooks.email_offered)(cx))
+}
+
+/// "Email this file": the file in a MailCraft draft.
+pub fn email_file(request: EmailFile, window: &mut Window, cx: &mut App) {
+    if let Some(hooks) = cx.try_global::<MailCraftHooks>().copied() {
+        (hooks.email_file)(request, window, cx);
+    }
 }

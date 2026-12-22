@@ -25,6 +25,9 @@ gpui-kit = { workspace = true, features = ["test-support"] }
 # Names the map type of gpui's `PlatformKeyboardMapper` in a test mapper.
 rustc-hash = "2"
 
+[target.'cfg(unix)'.dev-dependencies]
+libc = "0.2"
+
 [dependencies]
 app-agents.workspace = true
 app-base.workspace = true
@@ -58,6 +61,7 @@ phone-core = { path = "../phone-core" }
 phone-sip = { path = "../phone-sip" }
 phone-store = { path = "../phone-store" }
 phone-voipms = { path = "../phone-voipms" }
+mailcraft-link = { path = "../mailcraft-link" }
 serde_json.workspace = true
 session.workspace = true
 store.workspace = true

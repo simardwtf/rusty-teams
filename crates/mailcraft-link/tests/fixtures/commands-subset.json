@@ -1,0 +1,56 @@
+[
+  {
+    "agent": "safe",
+    "id": "mail.new",
+    "label": "New Email",
+    "location": "Home › New",
+    "mutates": false,
+    "params": "{\"to\"?: string, \"cc\"?: string, \"bcc\"?: string, \"subject\"?: string, \"body\"?: string, \"account\"?: number, \"from\"?: string (one of the account's sender addresses, account.senderAddresses; default: its own), \"mailto\"?: string (a mailto: link: its recipients, subject and body start the message, and nothing else in it is used)}",
+    "shortcut": "Mod+N"
+  },
+  {
+    "agent": "safe",
+    "id": "compose.attach",
+    "label": "Attach File",
+    "location": "Message › Include",
+    "mutates": false,
+    "params": "{\"path\": string} | {\"name\": string, \"data\": base64}, \"mime\"?: string",
+    "shortcut": ""
+  },
+  {
+    "agent": "safe",
+    "id": "compose.popOut",
+    "label": "Pop Out",
+    "location": "Message",
+    "mutates": false,
+    "params": "{\"compose\"?: number} (default: the current one, the reading pane's) — the message being written goes into a window of its own, as it is: nothing of it changes, and the reading pane is free again. The window does it (answered as `window`); a host without windows (the command line, headless MCP) leaves it where it is. Its id is answered as `compose`",
+    "shortcut": ""
+  },
+  {
+    "agent": "safe",
+    "id": "folder.list",
+    "label": "List Folders",
+    "location": "Folder",
+    "mutates": false,
+    "params": "{} — every account's folder tree with each folder's messages and unread, and for each account its own \"unread\" (a shared mailbox's are on its own entry, with \"sharedOf\": the account it is opened through, and never added to that account's), \"favoritesFrom\", and \"favorites\": what the pane lists under Favorites, in its order",
+    "shortcut": ""
+  },
+  {
+    "agent": "safe",
+    "id": "account.list",
+    "label": "List Accounts",
+    "location": "File › Info",
+    "mutates": false,
+    "params": "{}",
+    "shortcut": ""
+  },
+  {
+    "agent": "safe",
+    "id": "sync.progress",
+    "label": "Show Progress",
+    "location": "Send / Receive",
+    "mutates": false,
+    "params": "{} — answers {\"running\": bool, \"accounts\": [{\"id\", \"name\", \"state\": \"waiting\"|\"running\"|\"done\"|\"stopped\"|\"skipped\", \"phase\": \"inbox\"|\"sending\"|\"folders\"|\"newMail\"|\"renaming\"|\"calendarAndContacts\"|null, \"folder\", \"done\", \"total\", \"new\", \"sent\", \"problems\": [string], \"kept\": bool, \"timings\": {\"millis\", \"requests\", \"skipped\", \"phases\": [{\"phase\", \"millis\", \"requests\"}]}, \"fullMessages\": {\"done\", \"total\", \"paused\"}|null}]}; opens nothing",
+    "shortcut": ""
+  }
+]

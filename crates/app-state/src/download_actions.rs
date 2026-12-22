@@ -1,10 +1,11 @@
+use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use app_base::channel_files::DownloadSource;
 use app_base::downloads::{self, DownloadKey, PartFile, Replacement};
 use app_base::ui_locale::tr;
-use gpui_kit::Context;
+use gpui_kit::{App, AppContext as _, Context, Task};
 use teams_core::FileCard;
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -118,6 +119,30 @@ impl AppState {
             file.cached_url = None;
         }
         Some(request)
+    }
+
+    /// Downloads a chat file to `target` without an entry in Downloads, for a file that goes on
+    /// to another program.
+    pub fn fetch_shared_file(
+        &self,
+        card: FileCard,
+        target: PathBuf,
+        cx: &App,
+    ) -> Task<Result<PathBuf, String>> {
+        let Some(engine) = self.engine.clone() else {
+            return Task::ready(Err(tr("conversation.notice.not_connected")));
+        };
+        // The caller says the file is being prepared; the percentages go nowhere.
+        let (events, _) = tokio::sync::mpsc::unbounded_channel::<DownloadEvent>();
+        let source = DownloadSource::Share;
+        let saved = runtime::spawn(async move {
+            save_file(&engine, &card, &target, &source, None, &events).await
+        });
+        cx.background_spawn(async move {
+            saved
+                .await
+                .unwrap_or_else(|_| Err(io::Error::from(io::ErrorKind::Interrupted).to_string()))
+        })
     }
 
     pub fn start_download(

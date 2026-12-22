@@ -15,6 +15,7 @@ pub enum SettingsSection {
     Agents,
     Mcp,
     Phone,
+    MailCraft,
     Help,
     About,
 }

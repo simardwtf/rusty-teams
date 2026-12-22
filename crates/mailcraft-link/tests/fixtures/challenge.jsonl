@@ -1,0 +1,6 @@
+{"id":0,"method":"auth.challenge","params":{"nonce":"NONCE"}}
+{"id":0,"ok":true,"result":{"proof":"PROOF"}}
+{"id":1,"method":"auth","key":"KEY"}
+{"id":1,"ok":true,"result":{}}
+{"id":2,"method":"app.status"}
+{"id":2,"ok":true,"result":{"mailbox":"open","opening":null}}

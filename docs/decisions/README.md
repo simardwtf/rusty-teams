@@ -75,5 +75,6 @@ Statuses: `proposed`, `accepted`, `superseded`.
 | [0059](0059-linux-macos-sleep-the-idle-browser.md) | Linux and macOS stop the idle managed browser |
 | [0060](0060-omp-workspace-sidecar.md) | The OMP workspace runs omp as a sidecar with its own profile |
 | [0061](0061-phone-rail-voipms-and-baresip.md) | The Phone rail uses VoIP.ms and a baresip sidecar |
+| [0062](0062-mailcraft-as-external-program.md) | MailCraft stays a separate program that Teams drives |
 
 Records `0001` to `0021` are the decisions already shipped. `0024` to `0031` and `0033` are proposed. `0027` supersedes `0006`. `0041` is proposed to supersede `0017`. `0032` replaces the "no rename" line of `0013`. `0042` extends `0022` to macOS. `0059` stops the idle managed browser after parking. `0045` changes how `0003` talks to a Chromium browser. `0046` replaces the device track processing of `0027`. `0053` is proposed to supersede `0036`. `0001` follows Daniel's call-window note in `GUARDRAILS.md`. `0025` and `0031` are proposed for [#169](https://github.com/danieldaeschle/rusty-teams/issues/169).

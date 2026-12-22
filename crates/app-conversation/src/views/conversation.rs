@@ -31,6 +31,7 @@ pub mod chat_header_actions;
 mod copilot;
 mod deletes;
 mod detached;
+mod email_file;
 mod feed;
 mod forward_select;
 #[cfg(any(test, feature = "test-support"))]
@@ -62,6 +63,7 @@ use super::attachments::FileActions;
 use super::avatar::{bot_tile, member_stack, person_avatar};
 use super::channel_tabs::ChannelPane;
 use super::composer::{Composer, ComposerEvent, Outgoing};
+use super::file_card_menu::FileCardMenuActions;
 use super::find_panel::{FIND_PANEL_WIDTH, FindPanel};
 use super::group_name::GroupNameSlot;
 use super::message_actions::{Action, DelegateEntry, MessageMenu};
@@ -605,6 +607,9 @@ impl ConversationView {
                         this.preview_file(card, DownloadSource::Share, &preview_key, window, cx)
                     })
                     .unwrap_or(false)
+            }),
+            menu: Some(FileCardMenuActions {
+                email: self.email_action(files),
             }),
         }
     }

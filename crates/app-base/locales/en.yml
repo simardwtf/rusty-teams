@@ -3237,3 +3237,40 @@ phone:
       no_sip_user: None of this account's numbers has a SIP sub account
       servers: The server list could not be loaded
       audio_module: "The audio module is a module name of letters, digits, - and _, such as pulse or alsa. Nothing is saved until it is valid."
+mailcraft:
+  rail_label: MailCraft
+  tooltip_open: Open MailCraft
+  tooltip_unread: "Open MailCraft · %{count} unread"
+  tooltip_no_count: Open MailCraft (unread count needs MailCraft started from Teams)
+  tooltip_missing: MailCraft is not installed
+  tooltip_too_old: Teams needs a newer MailCraft
+  unavailable_flatpak_teams: MailCraft cannot be used from the Flatpak build of Teams
+  setup_title: MailCraft is a separate program
+  setup_body: Teams does not install MailCraft. Get it from its release page or the ArtCraft Launcher, then choose Check again.
+  setup_too_old: "MailCraft %{found} is installed; Teams needs %{need} or newer."
+  setup_control_hint: "To attach files from Teams, start MailCraft from Teams or set MAILCRAFT_CONTROL_PORT=%{port} in your desktop session."
+  check_again: Check again
+  open_releases: Open release page
+  settings_title: MailCraft
+  path_label: Program path (empty = find automatically)
+  port_label: Control port
+  launch_with_control: Start MailCraft with its control channel
+  show_badge: Show unread count
+  show_in_rail: Show in rail
+  rail_auto: When installed
+  rail_always: Always
+  rail_never: Never
+  status_connected: Connected; files can be attached
+  status_connected_no_attach: Connected; files cannot be attached
+  status_no_control: Running without its control channel; files cannot be attached
+  status_port_taken: "Port %{port} is used by another program"
+  email_this_file: Email this file
+  preparing: "Preparing %{name} for MailCraft…"
+  draft_opened: Draft opened in MailCraft
+  fallback_no_attach: "MailCraft can't take files from Teams right now, so the message was opened without the attachment. The file is in %{folder}."
+  show_in_folder: Show in folder
+  too_large: This file is larger than 64 MB and too large to email. Share it in Teams instead.
+  still_opening: MailCraft is still opening. Try again in a moment.
+  attach_failed: "The draft is open in MailCraft, but the file could not be attached: %{detail}"
+  start_failed: "MailCraft did not start: %{detail}"
+  hand_off_failed: "MailCraft did not open a new message (%{detail}). %{name} is in %{folder}."

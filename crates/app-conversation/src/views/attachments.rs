@@ -9,6 +9,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use teams_core::{FileCard, FileKind, ImageRef, external_image_url};
 
+use super::file_card_menu::{FileCardMenuActions, with_file_card_menu};
 use super::image_menu::{ImageShare, with_image_menu};
 use super::widgets::{icon, symbol};
 use crate::data::Directory;
@@ -52,6 +53,8 @@ pub struct FileActions {
     pub states: Vec<Option<DownloadState>>,
     pub activate: FileActivate,
     pub preview: FilePreview,
+    /// The cards' right-click menu.
+    pub menu: Option<FileCardMenuActions>,
 }
 
 pub fn fit_image(size: Option<(u32, u32)>) -> (f32, f32) {
@@ -332,6 +335,7 @@ fn file_view(
     let badge = file_badge(card.kind, FILE_BADGE_SIZE);
     let url = card.open_url.clone();
     let preview_file = actions.map(|actions| actions.preview.clone());
+    let menu = actions.and_then(|actions| actions.menu.clone());
     let state = actions
         .and_then(|actions| actions.states.get(index))
         .and_then(Option::as_ref);
@@ -368,7 +372,7 @@ fn file_view(
         )
         .child(icon(IconName::ExternalLink, 14., theme::text_muted()))
         .children(button);
-    v_flex()
+    let card_view = v_flex()
         .id(ElementId::Name(id.into()))
         .relative()
         .overflow_hidden()
@@ -403,8 +407,11 @@ fn file_view(
             {
                 app_base::open_link::open_url(cx, &url)
             }
-        })
-        .into_any_element()
+        });
+    match menu {
+        Some(menu) => with_file_card_menu(card_view, card, index, menu),
+        None => card_view.into_any_element(),
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
