@@ -100,6 +100,8 @@ pub struct ProvidersModel {
     /// The profile layer's `disabledProviders`, objects included.
     disabled: Vec<Value>,
     state: ListState,
+    /// The profile's settings could not be read: nothing here writes them.
+    unread_settings: bool,
 }
 
 fn engine_name(id: &str) -> Option<&'static str> {
@@ -147,6 +149,7 @@ impl ProvidersModel {
             engines,
             disabled: disabled.to_vec(),
             state: ListState::Listed,
+            unread_settings: false,
         }
     }
 
@@ -160,6 +163,20 @@ impl ProvidersModel {
         self.state
     }
 
+    /// The profile's settings could not be read (`omp config list` failed).
+    /// A toggle or a role would replace a value the page never saw, so the
+    /// page offers neither; providers, engines and models are still listed.
+    pub fn with_unread_settings(mut self) -> Self {
+        self.unread_settings = true;
+        self
+    }
+
+    /// Whether the page knows the profile's `disabledProviders` and
+    /// `modelRoles`, and so may write them.
+    pub fn settings_read(&self) -> bool {
+        !self.unread_settings
+    }
+
     pub fn providers(&self) -> &[ProviderRow] {
         &self.providers
     }
@@ -169,8 +186,12 @@ impl ProvidersModel {
     }
 
     /// Flips `id` in `disabledProviders` and returns what to write. `None`
-    /// for a provider the page does not list. Path-scoped entries stay.
+    /// for a provider the page does not list, and while the settings are
+    /// unread. Path-scoped entries stay.
     pub fn toggle_disabled(&mut self, id: &str) -> Option<ConfigWrite> {
+        if self.unread_settings {
+            return None;
+        }
         let engine = self.engines.iter_mut().find(|e| e.id == id)?;
         engine.disabled = !engine.disabled;
         if engine.disabled {

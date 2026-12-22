@@ -2999,7 +2999,7 @@ omp:
     custom_key_env: Environment variable with the key (optional)
     custom_key_env_placeholder: MY_GATEWAY_KEY
     custom_key: API key (optional)
-    custom_key_hint: If you enter a key, the app stores it in the OS keyring. omp and every command, tool and server it starts can read this key from its environment. Leave the variable name blank to generate one. If the variable is already set in your environment, that value takes priority. New omp sessions use these settings.
+    custom_key_hint: If you enter a key, the app stores it in the OS keyring. omp and every command, tool and server it starts can read this key from its environment. Leave the variable name blank to generate one. Leave both fields empty for a server that needs no key. If the variable is already set in your environment, that value takes priority. New omp sessions use these settings.
     custom_keyring_unavailable: The OS keyring is unavailable. The provider and key were not saved.
     custom_save: Save provider
     custom_saved: Provider saved to models.yml.

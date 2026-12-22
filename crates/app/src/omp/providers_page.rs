@@ -102,7 +102,9 @@ pub struct OmpProvidersPage {
     /// Where the providers came from: omp, or the recorded table while omp
     /// has no model and cannot be asked.
     list_state: ListState,
-    disabled: Vec<serde_json::Value>,
+    /// Why the profile's settings could not be read; see
+    /// [`ProvidersModel::with_unread_settings`].
+    settings_error: Option<String>,
     model: ProvidersModel,
     roles: RoleAssignments,
     picker: Entity<OmpModelPicker>,
@@ -192,7 +194,7 @@ impl OmpProvidersPage {
             loading: false,
             infos: Vec::new(),
             list_state: ListState::Listed,
-            disabled: Vec::new(),
+            settings_error: None,
             model: ProvidersModel::default(),
             roles: RoleAssignments::default(),
             picker,
@@ -231,19 +233,28 @@ impl OmpProvidersPage {
         Rc::new(move |window, cx| page.update(cx, |this, cx| run(this, window, cx)))
     }
 
+    /// `settings`: the profile's `disabledProviders` and `modelRoles`, or
+    /// why they could not be read. The page loads either way.
     fn adopt(
         &mut self,
         infos: Vec<ProviderInfo>,
         rows: Vec<ModelRow>,
-        disabled: Vec<serde_json::Value>,
-        roles: RoleAssignments,
+        settings: Result<(Vec<serde_json::Value>, RoleAssignments), String>,
         cx: &mut Context<Self>,
     ) {
         let offering: Vec<String> = rows.iter().map(|row| row.provider.clone()).collect();
-        self.model =
-            ProvidersModel::build(&infos, &disabled, &offering).with_state(self.list_state);
+        let (disabled, roles, error) = match settings {
+            Ok((disabled, roles)) => (disabled, roles, None),
+            Err(error) => (Vec::new(), RoleAssignments::default(), Some(error)),
+        };
+        let model = ProvidersModel::build(&infos, &disabled, &offering).with_state(self.list_state);
+        self.model = if error.is_some() {
+            model.with_unread_settings()
+        } else {
+            model
+        };
+        self.settings_error = error;
         self.infos = infos;
-        self.disabled = disabled;
         self.roles = roles.clone();
         self.picker
             .update(cx, |picker, cx| picker.set_rows(rows, roles, cx));
@@ -264,8 +275,7 @@ impl OmpProvidersPage {
             self.adopt(
                 demo_infos(),
                 rows,
-                vec![serde_json::json!("ollama")],
-                roles,
+                Ok((vec![serde_json::json!("ollama")], roles)),
                 cx,
             );
             return;
@@ -308,39 +318,37 @@ impl OmpProvidersPage {
             };
             // The profile layer only. The effective value drops path-scoped
             // entries and can copy another layer into the profile on write.
-            let global = store
+            // A failed read does not take the page down: see `adopt`.
+            let settings = store
                 .list_global()
                 .await
-                .map_err(|error| error.to_string())?;
-            let value = |key| {
-                global
-                    .iter()
-                    .find(|entry| entry.key == key)
-                    .and_then(|entry| entry.value.clone())
-            };
-            let disabled = value(DISABLED_KEY)
-                .and_then(|value| value.as_array().cloned())
-                .unwrap_or_default();
-            let roles = value(ROLES_KEY);
-            Ok::<_, String>((infos, rows, disabled, roles, state))
+                .map(|global| {
+                    let value = |key| {
+                        global
+                            .iter()
+                            .find(|entry| entry.key == key)
+                            .and_then(|entry| entry.value.clone())
+                    };
+                    let disabled = value(DISABLED_KEY)
+                        .and_then(|value| value.as_array().cloned())
+                        .unwrap_or_default();
+                    let roles = RoleAssignments::from_value(value(ROLES_KEY).as_ref());
+                    (disabled, roles)
+                })
+                .map_err(|error| error.to_string());
+            Ok::<_, String>((infos, rows, settings, state))
         });
         cx.spawn(async move |this, cx| {
             let listed = listed.await;
             this.update(cx, |this, cx| {
                 this.loading = false;
                 match listed {
-                    Ok(Ok((infos, rows, disabled, roles, state))) => {
+                    Ok(Ok((infos, rows, settings, state))) => {
                         this.list_state = state;
                         this.workspace.update(cx, |workspace, cx| {
                             workspace.set_no_model(state.cause(), cx)
                         });
-                        this.adopt(
-                            infos,
-                            rows,
-                            disabled,
-                            RoleAssignments::from_value(roles.as_ref()),
-                            cx,
-                        )
+                        this.adopt(infos, rows, settings, cx)
                     }
                     Ok(Err(error)) => {
                         this.load = Load::Failed(error);
@@ -418,6 +426,12 @@ impl OmpProvidersPage {
         thinking: Option<&str>,
         cx: &mut Context<Self>,
     ) {
+        if let Some(error) = &self.settings_error {
+            // The other roles are unknown: writing one would drop them.
+            let notice = Notice::Failed(tr_with("omp.settings.failed", &[("error", error)]));
+            self.say(notice, cx);
+            return;
+        }
         if let Some(write) = self.roles.assign(role, row, thinking) {
             let roles = self.roles.clone();
             self.picker
@@ -740,9 +754,6 @@ impl OmpProvidersPage {
                 .update(cx, |input, cx| input.set_value(name.clone(), window, cx));
             provider.key_env = Some(name);
         }
-        self.form
-            .key
-            .update(cx, |input, cx| input.set_value("", window, cx));
         self.form.notice = None;
         self.busy = true;
         cx.notify();
@@ -750,38 +761,51 @@ impl OmpProvidersPage {
             tokio::task::spawn_blocking(move || omp_provider_keys::save(&profile, &provider, key))
                 .await
         });
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let done = done.await.ok().and_then(Result::ok);
-            this.update(cx, |this, cx| {
-                this.busy = false;
-                match done {
-                    Some(Ok(())) => {
-                        this.say_custom(Notice::Done(tr("omp.providers.custom_saved")), cx);
-                        let (backend, store) = {
-                            let workspace = this.workspace.read(cx);
-                            (workspace.backend(), workspace.config_store())
-                        };
-                        if let (Some(backend), Some(store)) = (backend, store) {
-                            this.reload(backend.without_live_client(), store, cx);
-                        }
-                    }
-                    Some(Err(error))
-                        if error
-                            .get_ref()
-                            .is_some_and(|source| source.is::<KeyringUnavailable>()) =>
-                    {
-                        this.say_custom(
-                            Notice::Failed(tr("omp.providers.custom_keyring_unavailable")),
-                            cx,
-                        );
-                    }
-                    Some(Err(error)) => this.say_custom(Notice::Failed(error.to_string()), cx),
-                    None => this.say_custom(Notice::Failed(tr("omp.error.not_ready")), cx),
-                }
-            })
-            .ok();
+            this.update_in(cx, |this, window, cx| this.custom_saved(done, window, cx))
+                .ok();
         })
         .detach();
+    }
+
+    /// The save ended (`None`: it never ran). The typed key leaves its field
+    /// only once it is stored: after a refused name or URL the user corrects
+    /// that and saves again.
+    fn custom_saved(
+        &mut self,
+        done: Option<std::io::Result<()>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.busy = false;
+        match done {
+            Some(Ok(())) => {
+                self.form
+                    .key
+                    .update(cx, |input, cx| input.set_value("", window, cx));
+                self.say_custom(Notice::Done(tr("omp.providers.custom_saved")), cx);
+                let (backend, store) = {
+                    let workspace = self.workspace.read(cx);
+                    (workspace.backend(), workspace.config_store())
+                };
+                if let (Some(backend), Some(store)) = (backend, store) {
+                    self.reload(backend.without_live_client(), store, cx);
+                }
+            }
+            Some(Err(error))
+                if error
+                    .get_ref()
+                    .is_some_and(|source| source.is::<KeyringUnavailable>()) =>
+            {
+                self.say_custom(
+                    Notice::Failed(tr("omp.providers.custom_keyring_unavailable")),
+                    cx,
+                );
+            }
+            Some(Err(error)) => self.say_custom(Notice::Failed(error.to_string()), cx),
+            None => self.say_custom(Notice::Failed(tr("omp.error.not_ready")), cx),
+        }
     }
 
     fn profile(&self, cx: &App) -> Option<ProfileDir> {
@@ -1002,7 +1026,16 @@ impl OmpProvidersPage {
                 theme::text_muted(),
             ));
         }
-        let mut list = v_flex().w_full().gap(px(6.));
+        let writable = self.model.settings_read();
+        let mut list = v_flex()
+            .w_full()
+            .gap(px(6.))
+            .children(self.settings_error.as_ref().map(|error| {
+                widgets::note(
+                    tr_with("omp.settings.failed", &[("error", error)]),
+                    theme::red_soft(),
+                )
+            }));
         for engine in engines {
             let id = engine.id.clone();
             let toggle = self.act(cx, move |this, _, cx| this.toggle_engine(&id, cx));
@@ -1030,16 +1063,18 @@ impl OmpProvidersPage {
                                 theme::text_faint(),
                             )),
                     )
-                    .child(widgets::note(
-                        tr("omp.providers.engine_use"),
-                        theme::text_muted(),
-                    ))
-                    .child(widgets::switch(
-                        &format!("engine-{}", engine.id),
-                        !engine.disabled,
-                        false,
-                        toggle,
-                    )),
+                    .when(writable, |row| {
+                        row.child(widgets::note(
+                            tr("omp.providers.engine_use"),
+                            theme::text_muted(),
+                        ))
+                        .child(widgets::switch(
+                            &format!("engine-{}", engine.id),
+                            !engine.disabled,
+                            false,
+                            toggle,
+                        ))
+                    }),
             );
         }
         list
@@ -1255,4 +1290,109 @@ fn centered(text: String) -> Div {
         .text_size(px(13.))
         .text_color(theme::text_muted())
         .child(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use gpui_kit::{AppContext as _, TestAppContext};
+    use store::Store;
+
+    use ::omp::{ModelRow, ProviderInfo};
+
+    use super::{Notice, OmpProvidersPage};
+    use crate::app_state::{AppState, Mode};
+    use crate::omp::workspace::{OmpWorkspace, SetupProblem, Status};
+
+    fn page(
+        cx: &mut TestAppContext,
+    ) -> (
+        gpui_kit::Entity<OmpProvidersPage>,
+        &mut gpui_kit::VisualTestContext,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::apply(cx);
+        });
+        let store = Arc::new(Store::open_in_memory().expect("in-memory store"));
+        cx.add_window_view(|window, cx| {
+            let app = cx.new(|_| AppState::new(store, Mode::default()));
+            // omp was looked for and not found: the page starts nothing.
+            let workspace = cx.new(|cx| {
+                let mut workspace = OmpWorkspace::new(app, false, cx);
+                workspace.status = Status::Setup(SetupProblem::NotFound);
+                workspace
+            });
+            OmpProvidersPage::new(workspace, window, cx)
+        })
+    }
+
+    /// `omp config list` failed. The page still lists what omp answered;
+    /// the engine toggle and the roles, which would replace settings the
+    /// page never read, write nothing and say why.
+    #[gpui_kit::test]
+    fn a_failed_settings_read_loads_the_page_without_its_writes(cx: &mut TestAppContext) {
+        let (page, cx) = page(cx);
+        let row = ModelRow {
+            provider: "ollama".into(),
+            id: "local".into(),
+            name: "local".into(),
+            ..ModelRow::default()
+        };
+        let info = ProviderInfo {
+            id: "anthropic".into(),
+            name: "Anthropic".into(),
+            available: true,
+            authenticated: true,
+        };
+        cx.update(|_, cx| {
+            page.update(cx, |page, cx| {
+                page.adopt(vec![info], vec![row.clone()], Err("config broke".into()), cx);
+                assert!(matches!(page.load, super::Load::Ready));
+                assert_eq!(page.model.providers().len(), 1);
+                assert_eq!(page.model.engines().len(), 1);
+
+                page.toggle_engine("ollama", cx);
+                assert!(!page.model.engines()[0].disabled);
+                page.assign_role("default", &row, None, cx);
+                assert_eq!(page.roles.get("default"), None);
+                assert!(
+                    matches!(&page.notice, Some(Notice::Failed(text)) if text.contains("config broke")),
+                    "the page does not say why"
+                );
+            });
+        });
+    }
+
+    /// A save that was refused (a bad URL, a reserved variable name, a
+    /// locked keyring) leaves the typed key in its field for the next try.
+    #[gpui_kit::test]
+    fn the_typed_key_stays_until_the_provider_is_saved(cx: &mut TestAppContext) {
+        let (page, cx) = page(cx);
+        cx.update(|window, cx| {
+            let key = page.read(cx).form.key.clone();
+            key.update(cx, |input, cx| input.set_value("synthetic-key", window, cx));
+        });
+        let typed = |cx: &mut gpui_kit::VisualTestContext| {
+            cx.update(|_, cx| page.read(cx).form.key.read(cx).value().to_string())
+        };
+
+        cx.update(|window, cx| {
+            page.update(cx, |page, cx| {
+                let refused = std::io::Error::new(std::io::ErrorKind::InvalidInput, "refused");
+                page.custom_saved(Some(Err(refused)), window, cx);
+                assert!(matches!(page.form.notice, Some(Notice::Failed(_))));
+            });
+        });
+        assert_eq!(typed(cx), "synthetic-key");
+
+        cx.update(|window, cx| {
+            page.update(cx, |page, cx| {
+                page.custom_saved(Some(Ok(())), window, cx);
+                assert!(matches!(page.form.notice, Some(Notice::Done(_))));
+            });
+        });
+        assert_eq!(typed(cx), "");
+    }
 }

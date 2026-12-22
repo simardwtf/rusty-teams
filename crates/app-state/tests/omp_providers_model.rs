@@ -160,3 +160,16 @@ fn toggling_a_global_engine_preserves_path_scoped_provider_entries() {
         json!([scoped])
     );
 }
+
+/// `omp config list` failed, so the profile's `disabledProviders` is not
+/// known. The engines omp offers are still listed; a toggle would replace a
+/// list the page never read, so there is none.
+#[test]
+fn an_engine_is_listed_but_not_toggled_while_the_profile_settings_are_unread() {
+    let mut model = ProvidersModel::build(&[], &[], &["ollama".to_owned()]).with_unread_settings();
+    assert!(!model.settings_read());
+    assert_eq!(model.engines().len(), 1);
+    assert!(model.toggle_disabled("ollama").is_none());
+    assert!(!model.engines()[0].disabled, "the row did not flip either");
+    assert!(ProvidersModel::build(&[], &[], &[]).settings_read());
+}
