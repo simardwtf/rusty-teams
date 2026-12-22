@@ -648,6 +648,75 @@ mod client {
         );
     }
 
+    /// What omp reads from an answered form and an answered ask dialog: the
+    /// values by control name under `data`, and one answer per question
+    /// under `answers`, in camelCase and without `customInput` when nothing
+    /// was typed.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn form_and_ask_answers_go_out_as_data_and_answers() {
+        let form = fixture("form.jsonl").remove(0);
+        let form_id = form["id"].as_str().unwrap().to_owned();
+        let ask = json!({"type": "extension_ui_request", "id": "ask-1", "method": "ask", "questions": [
+            {"id": "color", "question": "Which colour?", "options": [{"label": "Green"}, {"label": "Blue"}]},
+            {"id": "why", "question": "Why?", "options": [{"label": "Taste"}], "multi": true},
+        ]});
+        let mut steps = handshake();
+        steps.extend([
+            json!({"send": form}),
+            json!({"send": ask}),
+            json!({"expect": {"type": "extension_ui_response", "id": form_id}}),
+            json!({"expect": {"type": "extension_ui_response", "id": "ask-1"}}),
+            json!({"expect": {"type": "get_state"}}),
+            json!({"reply": "get_state", "data": {}}),
+        ]);
+        let fake = Fake::new(steps);
+        let (client, mut rx) = spawn(&fake).await;
+        for _ in 0..2 {
+            match next(&mut rx).await {
+                Event::UiRequest(req) => assert!(req.expects_answer(), "{}", req.method),
+                other => panic!("{other:?}"),
+            }
+        }
+        let data = json!({"project": "demo", "checks": ["lint", "test"], "replicas": 3});
+        within(client.answer_ui(&form_id, UiAnswer::Data(data.as_object().unwrap().clone())))
+            .await
+            .unwrap();
+        let answers = vec![
+            omp::AskAnswer {
+                id: "color".into(),
+                selected_options: vec!["Green".into()],
+                custom_input: None,
+            },
+            omp::AskAnswer {
+                id: "why".into(),
+                selected_options: Vec::new(),
+                custom_input: Some("It was asked for".into()),
+            },
+        ];
+        within(client.answer_ui("ask-1", UiAnswer::Ask(answers)))
+            .await
+            .unwrap();
+        within(client.request("get_state", json!({})))
+            .await
+            .unwrap();
+
+        let sent: Vec<Value> = fake
+            .commands()
+            .into_iter()
+            .filter(|c| c["type"] == "extension_ui_response")
+            .collect();
+        assert_eq!(
+            sent,
+            [
+                json!({"type": "extension_ui_response", "id": form_id, "data": data}),
+                json!({"type": "extension_ui_response", "id": "ask-1", "answers": [
+                    {"id": "color", "selectedOptions": ["Green"]},
+                    {"id": "why", "selectedOptions": [], "customInput": "It was asked for"},
+                ]}),
+            ]
+        );
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn unknown_frame_becomes_unknown_event() {
         let mut turn = fixture("turn.jsonl");

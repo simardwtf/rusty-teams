@@ -1450,12 +1450,7 @@ impl OmpWorkspace {
     /// running child (measured), so the bridge watch calls this when the
     /// profile would skip asking.
     pub(super) fn stop_pinned_sessions(&mut self, cx: &mut Context<Self>) -> usize {
-        let ids: Vec<String> = self
-            .sessions
-            .iter()
-            .filter(|session| session.live() && session.pinned() && !session.closing())
-            .map(|session| session.id.clone())
-            .collect();
+        let ids = running_pinned(&self.sessions);
         let count = ids.len();
         for id in ids {
             self.close(&id, cx);
@@ -1870,6 +1865,16 @@ pub fn describe(error: &HostError) -> (String, Option<String>) {
     (message, None)
 }
 
+/// The sessions whose child runs pinned and is not on its way out: what the
+/// bridge watch stops when a profile rule would skip asking.
+fn running_pinned(sessions: &[OmpSession]) -> Vec<String> {
+    sessions
+        .iter()
+        .filter(|session| session.live() && session.pinned() && !session.closing())
+        .map(|session| session.id.clone())
+        .collect()
+}
+
 /// The red banner's text for an unsafe approval mode.
 pub fn unsafe_banner(mode: &str) -> String {
     tr_with("omp.banner.unsafe", &[("mode", mode)])
@@ -1901,7 +1906,7 @@ mod tests {
     use super::{
         AskError, Effect, OmpSession, Phase, ProbeSet, QuitPhase, QuitStep, SESSION_NAME_CHARS,
         close_probes, describe, name_from_prompt, no_model, picker_rows, probe_models,
-        probes_in_flight, probes_lock, shows, unasked_banner, unsafe_banner,
+        probes_in_flight, probes_lock, running_pinned, shows, unasked_banner, unsafe_banner,
     };
 
     fn session() -> OmpSession {
@@ -2434,13 +2439,21 @@ mod tests {
     }
 
     /// A stand-in for omp that starts, negotiates protocol v2 and then never
-    /// answers: writes its pid next to itself.
+    /// answers: writes its pid next to itself. `omp config get` answers the
+    /// asking mode and no other setting.
     #[cfg(unix)]
     fn silent_omp(dir: &Path) -> (OmpBinary, PathBuf) {
         use std::os::unix::fs::PermissionsExt;
         let path = dir.join("omp");
         let script = concat!(
             "#!/bin/sh\n",
+            "if [ \"$1\" = config ]; then\n",
+            "  case \"$3\" in\n",
+            "    tools.approvalMode) echo '{\"value\":\"always-ask\"}' ;;\n",
+            "    *) echo '{\"value\":null}' ;;\n",
+            "  esac\n",
+            "  exit 0\n",
+            "fi\n",
             "echo $$ > \"$0.pid\"\n",
             "echo '{\"type\":\"ready\",\"protocolVersion\":1,\"supportedProtocolVersions\":[1,2]}'\n",
             "read -r line\n",
@@ -2459,6 +2472,48 @@ mod tests {
             },
         };
         (binary, path.with_extension("pid"))
+    }
+
+    /// A profile allow rule takes effect in a running pinned child, so the
+    /// bridge watch stops those. It stops no session that runs without the
+    /// pin (it has no Teams tools), none already closing and none without a
+    /// child.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_bridge_watch_stops_the_running_pinned_sessions_and_no_other() {
+        use ::omp::{HostLimits, OmpHost};
+
+        let dir = tempfile::tempdir().unwrap();
+        let (binary, _) = silent_omp(dir.path());
+        let profile = ProfileDir::new(dir.path().join("profile"));
+        let host = |pin: Option<&str>| {
+            OmpHost::new(binary.clone(), profile.clone(), HostLimits::default())
+                .with_approval_pin(pin.map(str::to_owned))
+        };
+        let (pinned_host, plain_host) = (host(Some("always-ask")), host(None));
+        let cwd = dir.path().to_path_buf();
+        let pinned = pinned_host.start_session(cwd.clone(), None).await.unwrap();
+        let plain = plain_host.start_session(cwd.clone(), None).await.unwrap();
+        let open = |id: &str, handle: Option<&::omp::SessionHandle>| {
+            let mut session = OmpSession::new(id.into(), cwd.clone(), Phase::Ready);
+            session.handle = handle.cloned();
+            session
+        };
+        let mut closing = open("closing", Some(&pinned));
+        closing.closing = true;
+        let sessions = [
+            open("pinned", Some(&pinned)),
+            open("plain", Some(&plain)),
+            closing,
+            open("parked", None),
+        ];
+
+        let stopped = running_pinned(&sessions);
+
+        drop(sessions);
+        pinned_host.shutdown(false).await;
+        plain_host.shutdown(false).await;
+        assert_eq!(stopped, ["pinned"]);
     }
 
     #[cfg(unix)]
