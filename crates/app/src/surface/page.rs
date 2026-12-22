@@ -984,11 +984,11 @@ mod tests {
         page.read_with(cx, |page, _| assert!(page.image.is_some()));
 
         sender
-            .try_send(Event::Gone("the browser ended".into()))
+            .try_send(Event::Gone(::surface::Ended::Crashed))
             .unwrap();
         cx.run_until_parked();
         page.read_with(cx, |page, _| {
-            assert_eq!(page.core.error(), Some("the browser ended"));
+            assert_eq!(page.core.error(), Some(crate::i18n::tr("surface.gone_crashed").as_str()));
             assert!(page.image.is_none(), "the last picture is dropped");
         });
         page.update(cx, |page, cx| {

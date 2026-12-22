@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use surface::{Button, Cursor, Event, Input, Modifiers, Size};
+use surface::{Button, Cursor, Ended, Event, Input, Modifiers, Size};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc::Receiver;
@@ -795,7 +795,7 @@ async fn an_unreachable_server_is_gone_not_a_browser_error_page() {
     })
     .await
     .expect("no Gone");
-    assert!(!reason.contains(&closed.to_string()), "{reason}");
+    assert_eq!(reason, Ended::Unreachable);
     // No picture of the browser's own error page follows.
     let after = tokio::time::timeout(Duration::from_millis(800), events.recv()).await;
     assert!(!matches!(after, Ok(Some(Event::Frame(_)))), "{after:?}");

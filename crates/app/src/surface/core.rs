@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use ::surface::{Button, Cursor, Event, Frame, Input, Modifiers, Size};
+use ::surface::{Button, Cursor, Ended, Event, Frame, Input, Modifiers, Size};
 use app_base::secret_clipboard::{ClearTimer, Protection, SECRET_CLIPBOARD_TTL, text_digest};
 use tokio::sync::mpsc::Receiver;
 
@@ -597,7 +597,7 @@ impl Core {
             Event::PickFiles { id, multiple } => return Some(Ui::PickFiles { id, multiple }),
             Event::SaveFile { name, temp, .. } => return Some(Ui::SaveFile { name, temp }),
             Event::ImeArea(area) => self.ime_area = area,
-            Event::Gone(reason) => self.gone(reason),
+            Event::Gone(reason) => self.gone(ended_text(reason)),
             Event::Select {
                 id,
                 options,
@@ -642,6 +642,20 @@ impl Core {
     }
 }
 
+/// What the page says when its surface ended, in the user's language.
+fn ended_text(ended: Ended) -> String {
+    let key = match ended {
+        Ended::NotStarted(text) => return text,
+        Ended::Unreachable => "surface.gone_unreachable",
+        Ended::Certificate => "surface.gone_certificate",
+        Ended::LoadFailed => "surface.gone_load_failed",
+        Ended::Crashed => "surface.gone_crashed",
+        Ended::Closed => "surface.gone_closed",
+        Ended::Stopped => "surface.gone_stopped",
+    };
+    crate::i18n::tr(key)
+}
+
 fn is_https(url: &str) -> bool {
     app_base::open_link::openable_url(url).is_some_and(|url| url.starts_with("https:"))
 }
@@ -677,7 +691,7 @@ mod tests {
     use std::rc::Rc;
     use std::time::Duration;
 
-    use ::surface::{Event, Secret};
+    use ::surface::{Ended, Event, Secret};
     use app_base::secret_clipboard::SECRET_CLIPBOARD_TTL;
     use tokio::sync::mpsc::Sender;
 
@@ -830,10 +844,38 @@ mod tests {
     }
 
     #[test]
+    fn a_gone_surface_says_why_in_the_users_language() {
+        let _locale = crate::i18n::locale_test_lock();
+        for (ended, key) in [
+            (Ended::Unreachable, "surface.gone_unreachable"),
+            (Ended::Certificate, "surface.gone_certificate"),
+            (Ended::LoadFailed, "surface.gone_load_failed"),
+            (Ended::Crashed, "surface.gone_crashed"),
+            (Ended::Closed, "surface.gone_closed"),
+            (Ended::Stopped, "surface.gone_stopped"),
+        ] {
+            let mut f = fixture();
+            f.event(Event::Gone(ended), &mut FakeHost::default());
+            let text = crate::i18n::tr(key);
+            assert_ne!(text, key, "{key} has no text");
+            assert_eq!(f.core.error(), Some(text.as_str()));
+        }
+        // In German, German.
+        app_base::ui_locale::apply_locale("de");
+        let mut f = fixture();
+        f.event(Event::Gone(Ended::Unreachable), &mut FakeHost::default());
+        let german = f.core.error().map(str::to_owned);
+        let in_german = crate::i18n::tr("surface.gone_unreachable");
+        app_base::ui_locale::apply_locale("en");
+        assert_eq!(german.as_deref(), Some(in_german.as_str()));
+        assert_ne!(german, Some(crate::i18n::tr("surface.gone_unreachable")));
+    }
+
+    #[test]
     fn a_gone_source_shows_retry_and_restarts() {
         let mut f = fixture();
         let mut host = FakeHost::default();
-        f.event(Event::Gone("The browser ended.".into()), &mut host);
+        f.event(Event::Gone(Ended::NotStarted("The browser ended.".into())), &mut host);
         assert_eq!(f.core.error(), Some("The browser ended."));
         assert!(!f.core.is_running());
         assert_eq!(f.seen.borrow().starts, 1);
@@ -1162,7 +1204,7 @@ mod tests {
         let temp = dir.path().join("old-download");
         std::fs::write(&temp, b"x").unwrap();
         let stale = f.generation;
-        f.event(Event::Gone("ended".into()), &mut host);
+        f.event(Event::Gone(Ended::Closed), &mut host);
         let ui = f.core.on_event(
             stale,
             Event::SaveFile {

@@ -153,6 +153,25 @@ pub enum Cursor {
     None,
 }
 
+/// Why a surface ended. The page says it in the user's language.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Ended {
+    /// The program behind the surface did not start; the text says why, already in the user's
+    /// language.
+    NotStarted(String),
+    /// The server could not be reached.
+    Unreachable,
+    /// The server's certificate is not trusted.
+    Certificate,
+    /// The page could not be loaded.
+    LoadFailed,
+    Crashed,
+    /// The page was closed.
+    Closed,
+    /// The program behind the surface stopped.
+    Stopped,
+}
+
 /// What the surface asks of the page that shows it.
 #[derive(Clone, PartialEq)]
 pub enum Event {
@@ -175,8 +194,8 @@ pub enum Event {
     },
     /// Where the text caret is, so the input method can place its window; `None` without one.
     ImeArea(Option<[f32; 4]>),
-    /// The surface ended and cannot continue; the text says why, without addresses.
-    Gone(String),
+    /// The surface ended and cannot continue.
+    Gone(Ended),
     /// A native list (a drop-down) wants drawing at `rect` (x, y, width, height); answer with
     /// `selected(id, ..)`.
     Select {

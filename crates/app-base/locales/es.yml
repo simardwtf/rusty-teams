@@ -856,6 +856,12 @@ surface:
   dismiss: "Descartar"
   save_failed: "No se pudo guardar el archivo."
   ended: "Se cerró la conexión con la página."
+  gone_unreachable: "The server could not be reached. Check the address and your connection, then try again."
+  gone_certificate: "The server's certificate is not trusted, so no connection was made."
+  gone_load_failed: "The page could not be loaded."
+  gone_crashed: "The page crashed."
+  gone_closed: "The page was closed."
+  gone_stopped: "The browser behind the page stopped."
 warden:
   rail: Warden
   settings_title: Warden

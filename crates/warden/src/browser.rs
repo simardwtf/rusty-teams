@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 use browser::PipeConnection;
 use serde_json::{Value, json};
-use surface::{Cursor as Pointer, Event, Frame, Input, Secret, Size};
+use surface::{Cursor as Pointer, Ended, Event, Frame, Input, Secret, Size};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
@@ -825,14 +825,14 @@ impl Actor {
                 event = page.recv() => match event {
                     Some(event) => self.page_event(event).await,
                     None => {
-                        self.gone("the browser stopped").await;
+                        self.gone(Ended::Stopped).await;
                         break;
                     }
                 },
                 event = browser.recv() => match event {
                     Some(event) => self.browser_event(event).await,
                     None => {
-                        self.gone("the browser stopped").await;
+                        self.gone(Ended::Stopped).await;
                         break;
                     }
                 },
@@ -899,11 +899,10 @@ impl Actor {
         match result {
             Ok(value) => {
                 if let Some(error) = value["errorText"].as_str() {
-                    let reason = format!("the server could not be reached ({error})");
-                    self.gone(&reason).await;
+                    self.gone(navigation_failed(error)).await;
                 }
             }
-            Err(_) => self.gone("the browser could not load the page").await,
+            Err(_) => self.gone(Ended::LoadFailed).await,
         }
     }
 
@@ -912,14 +911,14 @@ impl Actor {
         let _ = self.control.send(event);
     }
 
-    async fn gone(&mut self, reason: &str) {
+    async fn gone(&mut self, reason: Ended) {
         if self.gone {
             return;
         }
         self.gone = true;
         self.quiet.store(true, Ordering::Relaxed);
         self.queue("Page.stopScreencast", json!({}));
-        self.emit(Event::Gone(reason.to_owned()));
+        self.emit(Event::Gone(reason));
     }
 
     fn command(&mut self, command: Command) {
@@ -1021,7 +1020,7 @@ impl Actor {
                 if frame["id"].as_str() == Some(&self.target) && frame.get("parentId").is_none() {
                     let url = frame["url"].as_str().unwrap_or_default();
                     if url.starts_with("chrome-error:") {
-                        self.gone("the server could not be reached").await;
+                        self.gone(Ended::Unreachable).await;
                     } else if url != "about:blank" && !self.address.allows(url) {
                         self.navigate(self.address.start_url().to_owned());
                     }
@@ -1044,7 +1043,7 @@ impl Actor {
             "Page.javascriptDialogOpening" => {
                 self.now("Page.handleJavaScriptDialog", json!({"accept": false}));
             }
-            "Inspector.targetCrashed" => self.gone("the page crashed").await,
+            "Inspector.targetCrashed" => self.gone(Ended::Crashed).await,
             _ => {}
         }
     }
@@ -1072,12 +1071,12 @@ impl Actor {
             "Target.attachedToTarget" => self.attached(params),
             "Target.targetCrashed" => {
                 if params["targetId"].as_str() == Some(&self.target) {
-                    self.gone("the page crashed").await;
+                    self.gone(Ended::Crashed).await;
                 }
             }
             "Target.detachedFromTarget" => {
                 if params["sessionId"].as_str() == Some(&self.session) {
-                    self.gone("the page was closed").await;
+                    self.gone(Ended::Closed).await;
                 }
             }
             "Browser.downloadWillBegin" => {
@@ -1265,6 +1264,16 @@ fn download_allowed(address: &ServerAddress, url: &str) -> bool {
             .is_some_and(|inner| address.allows(inner))
 }
 
+/// Why the first load failed, from the browser's error text (`net::ERR_...`): an untrusted
+/// certificate, or a server that cannot be reached.
+fn navigation_failed(error: &str) -> Ended {
+    if error.starts_with("net::ERR_CERT_") {
+        Ended::Certificate
+    } else {
+        Ended::Unreachable
+    }
+}
+
 fn rect(value: &Value) -> Option<[f32; 4]> {
     let numbers = value.as_array()?;
     if numbers.len() != 4 {
@@ -1412,6 +1421,25 @@ mod tests {
         assert_eq!(clean_file_name(""), "download");
         assert_eq!(clean_file_name("att-up.bin"), "att-up.bin");
         assert_eq!(clean_file_name(".bashrc"), "bashrc");
+    }
+
+    #[test]
+    fn a_failed_first_load_says_whether_the_certificate_or_the_server_is_at_fault() {
+        for error in [
+            "net::ERR_CERT_AUTHORITY_INVALID",
+            "net::ERR_CERT_COMMON_NAME_INVALID",
+            "net::ERR_CERT_DATE_INVALID",
+        ] {
+            assert_eq!(navigation_failed(error), Ended::Certificate, "{error}");
+        }
+        for error in [
+            "net::ERR_CONNECTION_REFUSED",
+            "net::ERR_NAME_NOT_RESOLVED",
+            "net::ERR_CONNECTION_TIMED_OUT",
+            "",
+        ] {
+            assert_eq!(navigation_failed(error), Ended::Unreachable, "{error}");
+        }
     }
 }
 

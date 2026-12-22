@@ -3283,6 +3283,12 @@ surface:
   dismiss: "Schliessen"
   save_failed: "Die Datei konnte nicht gespeichert werden."
   ended: "Die Verbindung zur Seite wurde beendet."
+  gone_unreachable: "Der Server ist nicht erreichbar. Prüfen Sie die Adresse und Ihre Verbindung und versuchen Sie es erneut."
+  gone_certificate: "Dem Zertifikat des Servers wird nicht vertraut, daher wurde keine Verbindung hergestellt."
+  gone_load_failed: "Die Seite konnte nicht geladen werden."
+  gone_crashed: "Die Seite ist abgestürzt."
+  gone_closed: "Die Seite wurde geschlossen."
+  gone_stopped: "Der Browser hinter der Seite wurde beendet."
 warden:
   rail: Warden
   settings_title: Warden

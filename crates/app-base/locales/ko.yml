@@ -3290,6 +3290,12 @@ surface:
   dismiss: "닫기"
   save_failed: "파일을 저장할 수 없습니다."
   ended: "페이지와의 연결이 끝났습니다."
+  gone_unreachable: "The server could not be reached. Check the address and your connection, then try again."
+  gone_certificate: "The server's certificate is not trusted, so no connection was made."
+  gone_load_failed: "The page could not be loaded."
+  gone_crashed: "The page crashed."
+  gone_closed: "The page was closed."
+  gone_stopped: "The browser behind the page stopped."
 warden:
   rail: Warden
   settings_title: Warden
