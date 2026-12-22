@@ -202,9 +202,8 @@ fn card(
                 .small()
                 .label(tr("omp.approval.submit"))
                 .on_click(move |_, _, cx| {
-                    if let Some(answer) = submit_fields.update(cx, |fields, cx| fields.submit(cx)) {
-                        submit_key.answer(&submit_panel, answer, cx);
-                    }
+                    let answer = submit_fields.read(cx).submit(cx);
+                    submit_key.answer(&submit_panel, answer, cx);
                 }),
             Button::new(button_id(&request_id, "cancel"))
                 .small()

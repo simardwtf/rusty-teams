@@ -2839,7 +2839,6 @@ omp:
     submit: Absenden
     ask_text: Eigene Antwort (optional)
     ask_instead: Eigene Antwort statt einer Auswahl (optional)
-    required: "Bitte füllen Sie dieses Feld aus: %{field}"
     title: omp möchte ein Werkzeug ausführen
     question: omp fragt
     confirm: Ja

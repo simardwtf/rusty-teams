@@ -630,6 +630,73 @@ async fn a_killed_session_leaves_no_command_running() {
     );
 }
 
+/// The first example form of omp's `ask` tool prompt (omp 19.8.9).
+const ASK_EXAMPLE: &str = r#"<form>
+  <p>Sessions live in memory and are lost on restart.</p>
+  <fieldset>
+    <legend>Session store</legend>
+    <label><input type="radio" name="store" value="sqlite" checked> SQLite: one file, no new service</label>
+    <label><input type="radio" name="store" value="redis"> Redis: shared across instances, needs ops</label>
+  </fieldset>
+  <label>Session lifetime (days) <input type="number" name="ttl_days" value="30" min="1"></label>
+</form>"#;
+
+/// The `ask` tool's form reaches the host as it was written, and omp takes
+/// the answer the card builds for it (`dialog_fields.rs` in the app): the
+/// typed "Other" text as the radio group's value and the number as a JSON
+/// number. What the model then reads names both.
+#[tokio::test]
+async fn the_ask_tools_form_arrives_whole_and_takes_other_text_and_a_number() {
+    let bin = require_omp!();
+    let sb = Sandbox::new(&bin);
+    let stub = StubProvider::start_tool("ask", serde_json::json!({ "html": ASK_EXAMPLE }));
+    sb.write_stub_models(&stub.base_url());
+    let (client, mut events) = RpcClient::spawn(sb.config(&bin, &["--model", "stub/stub-model"]))
+        .await
+        .unwrap();
+    client.prompt("ask me", None).await.unwrap();
+    let deadline = Instant::now() + Duration::from_secs(90);
+    let form = loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match next_event(&mut events, left).await {
+            Event::UiRequest(req) if req.method == "form" => break req,
+            Event::UiRequest(req) if req.approval => panic!("ask needed an approval: {req:?}"),
+            Event::PromptResult { status, error, .. } => {
+                panic!("prompt ended ({status:?}, {error:?}) before the form")
+            }
+            Event::Exited(info) => panic!("omp exited: {info:?}"),
+            _ => {}
+        }
+    };
+    assert_eq!(form.raw["html"], ASK_EXAMPLE);
+    assert!(form.title.is_none(), "the question is in the form only");
+
+    let answer = serde_json::json!({ "store": "Postgres", "ttl_days": 14 });
+    client
+        .answer_ui(
+            &form.id,
+            UiAnswer::Data(answer.as_object().unwrap().clone()),
+        )
+        .await
+        .unwrap();
+    wait_prompt_done(&mut events).await;
+    client.close(Duration::from_secs(2)).await;
+
+    let told: Vec<String> = stub
+        .bodies()
+        .iter()
+        .filter_map(|body| serde_json::from_str::<Value>(body).ok())
+        .flat_map(|body| body["messages"].as_array().cloned().unwrap_or_default())
+        .filter(|message| message["role"] == "tool")
+        .map(|message| message["content"].to_string())
+        .collect();
+    let result = told.last().expect("omp sent the model no tool result");
+    assert!(
+        result.contains("Postgres") && result.contains(r#"\"ttl_days\": 14"#),
+        "{result}"
+    );
+}
+
 /// Strace lines whose first quoted path is `home` or below it, minus lines
 /// naming exactly one of the `allowed` paths.
 fn real_home_accesses<'a>(trace: &'a [String], home: &str, allowed: &[&str]) -> Vec<&'a str> {
