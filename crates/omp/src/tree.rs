@@ -28,7 +28,7 @@
 use std::ffi::OsString;
 
 /// The variable that marks a child's processes.
-const MARK_VAR: &str = "RUSTY_TEAMS_OMP_TREE";
+pub(crate) const MARK_VAR: &str = "RUSTY_TEAMS_OMP_TREE";
 
 /// One child's processes.
 pub(crate) struct Tree {

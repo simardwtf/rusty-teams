@@ -162,6 +162,141 @@ pub fn env_reference(text: &str) -> Option<&str> {
     (ok && name.len() <= 64).then_some(name)
 }
 
+/// Variables the system's loader, shells and common runtimes read. A
+/// provider key under one of these names would be taken for a path, a
+/// script or an option.
+const RUNTIME_VARIABLES: &[&str] = &[
+    "PATH",
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "SHELL",
+    "PWD",
+    "OLDPWD",
+    "TMPDIR",
+    "TMP",
+    "TEMP",
+    "LANG",
+    "LANGUAGE",
+    "TERM",
+    "DISPLAY",
+    "WAYLAND_DISPLAY",
+    "IFS",
+    "ENV",
+    "CDPATH",
+    "EDITOR",
+    "VISUAL",
+    "PAGER",
+    "BROWSER",
+    "PYTHONPATH",
+    "PYTHONSTARTUP",
+    "PYTHONHOME",
+    "PERL5LIB",
+    "PERL5OPT",
+    "RUBYOPT",
+    "RUBYLIB",
+    "JAVA_TOOL_OPTIONS",
+    "CLASSPATH",
+    "SSH_AUTH_SOCK",
+    "SSH_ASKPASS",
+    "SUDO_ASKPASS",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "COMSPEC",
+    "PATHEXT",
+    "SYSTEMROOT",
+    "WINDIR",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "USERPROFILE",
+];
+/// The same, by prefix: the dynamic loader, shell functions and startup
+/// files, the desktop's folders and locale, and the tools omp starts.
+const RUNTIME_PREFIXES: &[&str] = &[
+    "LD_", "DYLD_", "BASH_", "ZSH_", "XDG_", "LC_", "GIT_", "NODE_", "BUN_", "NPM_", "DENO_",
+    "CARGO_", "RUSTUP_", "DOCKER_", "KUBE",
+];
+/// What omp reads itself: the "Environment Variables" of `omp --help`,
+/// recorded from omp 19.8.9 (`real_omp.rs` checks it against the installed
+/// omp). A custom provider's key under one of these names would be offered
+/// to that provider or tool.
+const OMP_VARIABLES: &[&str] = &[
+    "FOUNDRY_BASE_URL",
+    "OPENAI_API_KEY",
+    "GEMINI_API_KEY",
+    "COPILOT_GITHUB_TOKEN",
+    "AZURE_OPENAI_API_KEY",
+    "GROQ_API_KEY",
+    "CEREBRAS_API_KEY",
+    "XAI_API_KEY",
+    "OPENROUTER_API_KEY",
+    "KILO_API_KEY",
+    "MISTRAL_API_KEY",
+    "ZAI_API_KEY",
+    "UMANS_AI_CODING_PLAN_API_KEY",
+    "UMANS_WEBSEARCH_PROVIDER",
+    "ABLITERATION_API_KEY",
+    "KIRO_API_KEY",
+    "MINIMAX_API_KEY",
+    "OPENCODE_API_KEY",
+    "CURSOR_ACCESS_TOKEN",
+    "CLINE_API_KEY",
+    "COMMAND_CODE_API_KEY",
+    "CHARM_HYPER_API_KEY",
+    "AI_GATEWAY_API_KEY",
+    "STEPFUN_API_KEY",
+    "HELMCODE_API_KEY",
+    "WAFER_SERVERLESS_API_KEY",
+    "YOLO_AUTO_API_KEY",
+    "SINGULARITYAPI_DEV_API_KEY",
+    "SINGULARITYAPI_TECH_API_KEY",
+    "ARKANECLOUD_API_KEY",
+    "SCW_SECRET_KEY",
+    "OTARI_API_KEY",
+    "OTARI_BASE_URL",
+    "VERDA_INFERENCE_API_KEY",
+    "SARVAM_API_KEY",
+    "EXA_API_KEY",
+    "BRAVE_API_KEY",
+    "PERPLEXITY_API_KEY",
+    "PERPLEXITY_COOKIES",
+    "TAVILY_API_KEY",
+    "TINYFISH_API_KEY",
+    "KEENABLE_API_KEY",
+    "SOFYA_API_KEY",
+    "FIRECRAWL_API_KEY",
+    "TYPESAFE_API_KEY",
+];
+/// omp's own settings and the vendor namespaces its providers read more of
+/// than `omp --help` lists (`ANTHROPIC_BASE_URL`, `AWS_ACCESS_KEY_ID`,
+/// `GOOGLE_CLOUD_LOCATION`).
+const OMP_PREFIXES: &[&str] = &[
+    "OMP_",
+    "PI_",
+    "ANTHROPIC_",
+    "CLAUDE_CODE_",
+    "AWS_",
+    "GOOGLE_",
+];
+
+/// Whether `name` is a variable omp, the system or a common runtime already
+/// reads. The app puts a custom provider's key into omp's environment under
+/// the provider's variable, and never under one of these.
+pub fn reserved_variable(name: &str) -> bool {
+    let name = name.to_ascii_uppercase();
+    let listed = |names: &[&str]| names.contains(&name.as_str());
+    let starts = |prefixes: &[&str]| prefixes.iter().any(|prefix| name.starts_with(prefix));
+    name == crate::tree::MARK_VAR
+        || listed(RUNTIME_VARIABLES)
+        || starts(RUNTIME_PREFIXES)
+        || listed(OMP_VARIABLES)
+        || starts(OMP_PREFIXES)
+}
+
 fn validate(p: &CustomProvider) -> io::Result<Option<&str>> {
     let name_ok = !p.name.is_empty()
         && p.name.len() <= 64
@@ -390,15 +525,20 @@ pub fn write_custom_provider_with_key(
     key: &str,
     store: impl FnOnce(&str) -> io::Result<()>,
 ) -> io::Result<()> {
-    let allowed = p
+    let Some(name) = p
         .key_env
         .as_deref()
         .and_then(env_reference)
-        .is_some_and(|name| name != key && inheritable_variable(name));
-    if !allowed {
+        .filter(|name| *name != key && inheritable_variable(name))
+    else {
         return Err(invalid(
             "choose an environment variable name that omp can inherit",
         ));
+    };
+    if reserved_variable(name) {
+        return Err(invalid(format!(
+            "omp or the system already reads {name}: choose another variable name for this key"
+        )));
     }
     if key.is_empty() || key.contains('\0') {
         return Err(invalid("the provider key is not a valid environment value"));
@@ -529,7 +669,7 @@ fn add_provider_keys(
             .api_key
             .as_deref()
             .and_then(env_reference)
-            .filter(|name| inheritable_variable(name))
+            .filter(|name| inheritable_variable(name) && !reserved_variable(name))
         else {
             continue;
         };

@@ -243,6 +243,41 @@ async fn real_ready_state_and_providers() {
     );
 }
 
+/// A custom provider's key is refused under a variable omp reads itself
+/// (`models::reserved_variable`). The table is a recording of the
+/// "Environment Variables" of `omp --help`: a variable a newer omp lists and
+/// the table lacks fails this.
+#[test]
+fn every_variable_omp_documents_is_reserved_for_custom_keys() {
+    let bin = require_omp!();
+    let sb = Sandbox::new(&bin);
+    let out = sb.omp(&bin, &["--help"]);
+    let help = String::from_utf8_lossy(&out.stdout);
+    let names: Vec<&str> = help
+        .lines()
+        .filter_map(|line| {
+            let (name, rest) = line.strip_prefix("  ")?.split_once(' ')?;
+            let named = name.len() > 3
+                && name
+                    .chars()
+                    .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_');
+            (named && rest.trim_start().starts_with("- ")).then_some(name)
+        })
+        .collect();
+    assert!(
+        names.contains(&"OPENAI_API_KEY") && names.len() > 20,
+        "omp --help no longer lists its variables this way: {names:?}"
+    );
+    let free: Vec<&&str> = names
+        .iter()
+        .filter(|name| !omp::models::reserved_variable(name))
+        .collect();
+    assert!(
+        free.is_empty(),
+        "add to the table of omp's variables: {free:?}"
+    );
+}
+
 /// Pids of the processes whose environment names `agent_dir`; with `arg`,
 /// only those with that argument on their command line.
 fn processes_for(agent_dir: &Path, arg: Option<&str>) -> Vec<u32> {

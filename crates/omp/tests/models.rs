@@ -247,6 +247,76 @@ fn custom_provider_key_is_saved_outside_yaml_and_only_supplies_the_missing_child
     );
 }
 
+/// A key entered in the form goes into every omp child under the variable's
+/// name. Under a name omp or the runtime already reads it would reach the
+/// wrong reader: another provider's endpoint (`OPENAI_API_KEY`), the dynamic
+/// loader, the shell. Such a name is refused when a key comes with it, and
+/// stays allowed for a variable the user sets themselves.
+#[test]
+fn a_custom_key_is_refused_under_a_name_omp_or_the_runtime_already_reads() {
+    let root = tempfile::tempdir().unwrap();
+    let profile = ProfileDir::new(root.path());
+    profile.ensure().unwrap();
+    std::fs::write(profile.agent_dir().join("models.yml"), EXISTING).unwrap();
+    for name in [
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "AWS_SECRET_ACCESS_KEY",
+        "LD_PRELOAD",
+        "BASH_ENV",
+        "PATH",
+        "NODE_OPTIONS",
+        "PI_SMOL_MODEL",
+        "RUSTY_TEAMS_OMP_TREE",
+    ] {
+        assert!(models::reserved_variable(name), "{name}");
+        let mut p = provider("lab");
+        p.key_env = Some(name.into());
+        let error = models::write_custom_provider_with_key(&profile, &p, "synthetic-key", |_| {
+            panic!("a refused name must not reach the key store")
+        })
+        .unwrap_err();
+        assert!(error.to_string().contains(name), "{error}");
+        assert_eq!(read(&profile), EXISTING, "{name}");
+    }
+    for name in [
+        "SOME_NAME",
+        "MY_GATEWAY_API_KEY",
+        "RUSTY_TEAMS_OMP_KEY_0A1B",
+    ] {
+        assert!(!models::reserved_variable(name), "{name}");
+        let mut p = provider("lab");
+        p.key_env = Some(name.into());
+        models::write_custom_provider_with_key(&profile, &p, "synthetic-key", |_| Ok(())).unwrap();
+    }
+    // Without a key the app injects nothing: the variable is the user's own.
+    let mut p = provider("lab");
+    p.key_env = Some("OPENAI_API_KEY".into());
+    models::write_custom_provider(&profile, &p).unwrap();
+}
+
+/// A `models.yml` written before that check, or by hand, may still name
+/// such a variable: no stored key is put under it.
+#[tokio::test]
+async fn a_stored_key_is_never_injected_under_a_reserved_name() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static READ: AtomicBool = AtomicBool::new(false);
+    fn store(_: &ProfileDir, _: &str) -> Option<String> {
+        READ.store(true, Ordering::Relaxed);
+        Some("synthetic-provider-key".into())
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let profile = ProfileDir::new(root.path());
+    let mut p = provider("lab");
+    p.key_env = Some("OPENAI_API_KEY".into());
+    models::write_custom_provider(&profile, &p).unwrap();
+    let parent = vec![("PATH".into(), "/usr/bin".into())];
+    let env = models::inject_provider_keys(profile, parent.clone(), store).await;
+    assert_eq!(env, parent);
+    assert!(!READ.load(Ordering::Relaxed), "the key store was read");
+}
+
 /// A locked OS keyring answers only once the user does. A start waits
 /// [`models::KEY_LOOKUP_TIMEOUT`] for it and then goes on without the key,
 /// so sessions that never use the provider are not held up.
