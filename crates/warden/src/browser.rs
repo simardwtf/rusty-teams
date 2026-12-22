@@ -224,7 +224,7 @@ fn arguments(config: &Config) -> Vec<OsString> {
 /// returned file is dropped (or the process ends).
 fn lock_profile(profile: &Path) -> Result<std::fs::File, StartError> {
     use std::os::fd::AsRawFd;
-    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
     let mut name = profile
         .file_name()
         .ok_or_else(|| {
@@ -232,12 +232,24 @@ fn lock_profile(profile: &Path) -> Result<std::fs::File, StartError> {
         })?
         .to_owned();
     name.push(".lock");
+    let path = profile.with_file_name(name);
+    // Before the lock file: on a first run the folders above the profile do not exist.
+    if let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(parent)
+            .map_err(StartError::Profile)?;
+    }
     let file = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
         .mode(0o600)
-        .open(profile.with_file_name(name))
+        .open(&path)
         .map_err(StartError::Profile)?;
     // SAFETY: flock(2) on a descriptor this function owns.
     if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
@@ -690,8 +702,6 @@ struct Context {
 
 struct Actor {
     running: Running,
-    /// Held while the session lives; the lock goes with the file.
-    _lock: std::fs::File,
     control: mpsc::UnboundedSender<Event>,
     address: ServerAddress,
     session: String,
@@ -711,6 +721,9 @@ struct Actor {
     frames: mpsc::UnboundedSender<(i64, String)>,
     calls: mpsc::UnboundedSender<(&'static str, Value, bool)>,
     internal: mpsc::UnboundedSender<Internal>,
+    /// Held while the session lives; the lock goes with the file. Last, so it is dropped
+    /// after the download folder.
+    _lock: std::fs::File,
 }
 
 impl Actor {
@@ -1257,5 +1270,14 @@ mod tests {
         assert_eq!(clean_file_name(""), "download");
         assert_eq!(clean_file_name("att-up.bin"), "att-up.bin");
         assert_eq!(clean_file_name(".bashrc"), "bashrc");
+    }
+}
+
+#[cfg(test)]
+mod lock_tests {
+    #[test]
+    fn locking_a_profile_creates_the_folders_above_it() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(super::lock_profile(&dir.path().join("a/b/profile")).is_ok());
     }
 }
