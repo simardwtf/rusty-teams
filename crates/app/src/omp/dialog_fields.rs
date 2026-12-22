@@ -34,7 +34,7 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::radio::{Radio, RadioGroup};
-use gpui_kit::component::{Disableable as _, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, v_flex};
 use gpui_kit::*;
 use scraper::{ElementRef, Html, Node, Selector};
 use serde::Deserialize;
@@ -1030,7 +1030,7 @@ impl DialogFields {
 }
 
 /// A block of the form's own text, one element per line.
-fn text_block(block: &Text) -> AnyElement {
+fn text_block(block: &Text, cx: &App) -> AnyElement {
     let lines = v_flex().w_full().children(block.text.lines().map(|line| {
         // An empty element has no height: a blank line keeps its own.
         div().child(if line.is_empty() { " " } else { line }.to_owned())
@@ -1049,7 +1049,7 @@ fn text_block(block: &Text) -> AnyElement {
             .py(px(6.))
             .rounded(px(8.))
             .bg(theme::surface())
-            .font_family("monospace")
+            .font_family(cx.theme().mono_font_family.clone())
             .text_size(px(12.))
             .text_color(theme::text_soft())
             .into_any_element(),
@@ -1075,7 +1075,7 @@ impl Render for DialogFields {
                     .gap(px(8.))
                     .children(blocks.iter().enumerate().map(|(i, block)| {
                         let field = match block {
-                            FormBlock::Text(text) => return text_block(text),
+                            FormBlock::Text(text) => return text_block(text, cx),
                             FormBlock::Field(field) => field,
                         };
                         let control = match &field.input {
