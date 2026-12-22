@@ -1660,6 +1660,7 @@ impl Render for AppShell {
         let rail_folded = rail_collapsed(window_width);
         if !rail_folded {
             self.rail_flyout = false;
+            self.rail_flyout_pressed = false;
         }
         let notice = self.state.read(cx).notice.clone();
         self.toasts.sync(&self.state, notice.as_ref(), window, cx);

@@ -2584,33 +2584,83 @@ pub(crate) mod frames {
         }
     }
 
-    /// Dragging the rail's scrollbar in the flyout scrolls it. The release is not a click on an
-    /// app, so the flyout stays open.
-    #[gpui_kit::test]
-    fn dragging_the_rail_scrollbar_keeps_the_flyout_open(cx: &mut TestAppContext) {
+    /// Opens the folded rail's flyout in the smallest window.
+    fn open_rail_flyout(visual: &mut VisualTestContext) {
         use crate::views::shell::rail_flyout::{RAIL_FLYOUT_TAG, SHOW_APPS_TAG};
-        let (handle, _) = mount(cx);
-        let mut visual = VisualTestContext::from_window(handle, cx);
         visual.simulate_resize(size(
             px(crate::WINDOW_MIN_WIDTH),
             px(crate::WINDOW_MIN_HEIGHT),
         ));
-        collect(&mut visual, Some(SHOW_APPS_TAG));
+        collect(visual, Some(SHOW_APPS_TAG));
         let button = visual.debug_bounds(SHOW_APPS_TAG).expect("menu button");
         visual.simulate_click(button.center(), Default::default());
-        collect(&mut visual, Some(RAIL_FLYOUT_TAG));
+        collect(visual, Some(RAIL_FLYOUT_TAG));
+    }
+
+    /// Drags the rail's scrollbar in the open flyout to its end. The release is not a click on an
+    /// app, so the flyout has to stay open.
+    fn drag_the_flyout_scrollbar(visual: &mut VisualTestContext) {
+        use crate::views::shell::rail_flyout::RAIL_FLYOUT_TAG;
+        scroll_rail(visual, 1000.);
         // The bar shows after a scroll.
-        scroll_rail(&mut visual, -10.);
+        scroll_rail(visual, -10.);
         let rail = visual.debug_bounds(RAIL_TAG).expect("rail rendered");
         let grip = point(rail.right() - px(3.), rail.top() + px(40.));
         let target = point(grip.x, rail.bottom() - px(10.));
         visual.simulate_mouse_down(grip, MouseButton::Left, Default::default());
         visual.simulate_mouse_move(target, MouseButton::Left, Default::default());
         visual.simulate_mouse_up(target, MouseButton::Left, Default::default());
-        collect(&mut visual, None);
+        collect(visual, None);
         assert!(visual.debug_bounds(RAIL_FLYOUT_TAG).is_some());
         let phone = visual.debug_bounds("rail/phone").expect("Phone rendered");
         assert!(contains(rail, phone), "the drag scrolled to the end");
+    }
+
+    #[gpui_kit::test]
+    fn dragging_the_rail_scrollbar_keeps_the_flyout_open(cx: &mut TestAppContext) {
+        let (handle, _) = mount(cx);
+        let mut visual = VisualTestContext::from_window(handle, cx);
+        open_rail_flyout(&mut visual);
+        drag_the_flyout_scrollbar(&mut visual);
+    }
+
+    /// A press on the flyout that ends elsewhere is over: it does not make the end of a later
+    /// scrollbar drag count as a click.
+    #[gpui_kit::test]
+    fn a_press_released_outside_the_flyout_is_forgotten(cx: &mut TestAppContext) {
+        let (handle, _) = mount(cx);
+        let mut visual = VisualTestContext::from_window(handle, cx);
+        open_rail_flyout(&mut visual);
+        press_an_app(&mut visual);
+        let main = visual.debug_bounds(MAIN).expect("main area rendered");
+        visual.simulate_mouse_up(main.center(), MouseButton::Left, Default::default());
+        collect(&mut visual, None);
+        drag_the_flyout_scrollbar(&mut visual);
+    }
+
+    /// The same when Escape closes the flyout during the press.
+    #[gpui_kit::test]
+    fn a_press_that_escape_ends_is_forgotten(cx: &mut TestAppContext) {
+        use crate::views::shell::rail_flyout::RAIL_FLYOUT_TAG;
+        let (handle, _) = mount(cx);
+        let mut visual = VisualTestContext::from_window(handle, cx);
+        open_rail_flyout(&mut visual);
+        let app = press_an_app(&mut visual);
+        visual.simulate_keystrokes("escape");
+        collect(&mut visual, None);
+        assert!(visual.debug_bounds(RAIL_FLYOUT_TAG).is_none());
+        visual.simulate_mouse_up(app, MouseButton::Left, Default::default());
+        open_rail_flyout(&mut visual);
+        drag_the_flyout_scrollbar(&mut visual);
+    }
+
+    fn press_an_app(visual: &mut VisualTestContext) -> Point<Pixels> {
+        let app = visual
+            .debug_bounds("rail/calendar")
+            .expect("Calendar rendered")
+            .center();
+        visual.simulate_mouse_down(app, MouseButton::Left, Default::default());
+        app
     }
 
     /// An app that a shortcut opens comes into view in a short window's rail.

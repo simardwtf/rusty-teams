@@ -81,6 +81,11 @@ impl AppShell {
                     }
                 }),
             )
+            // A press that ends elsewhere is over.
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| this.rail_flyout_pressed = false),
+            )
             .child(self.rail.clone());
         Some(
             div()
@@ -107,6 +112,7 @@ impl AppShell {
 
     /// Also called on Escape and whenever the app changes, so a keyboard switch closes it too.
     pub(super) fn close_rail_flyout(&mut self, cx: &mut Context<Self>) {
+        self.rail_flyout_pressed = false;
         if self.rail_flyout {
             self.rail_flyout = false;
             cx.notify();
