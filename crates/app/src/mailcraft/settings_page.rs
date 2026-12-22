@@ -13,10 +13,10 @@ use super::service::{MailCraft, MailCraftService};
 use super::setup_card;
 use super::{Availability, EmailLevel, MailCraftModel, MailCraftSettings, RailMode, Reach};
 use crate::i18n::{tr, tr_with};
-use crate::settings::mailcraft::{
+use crate::theme;
+use crate::views::settings_rows::{
     Choice, ROW_INSET, control_row, select, stacked_field, text_button, toggle_row,
 };
-use crate::theme;
 
 const PORT_WIDTH: f32 = 96.;
 

@@ -3,6 +3,7 @@ use gpui_kit::component::{tooltip::Tooltip, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use super::app_hooks;
 use super::shortcuts::keys_for_label;
 use super::sidebar::{SidebarTab, SidebarView};
 use super::widgets::{RAIL_BADGE, badge_pill, filled_icon, icon};
@@ -302,7 +303,7 @@ impl Render for RailView {
             .gap(px(2.))
             .pt(px(0.))
             .children(items.iter().map(|item| self.item(item, item.tab == active)))
-            .child(crate::mailcraft::launcher::rail_launcher(cx))
+            .children(app_hooks::mailcraft_launcher(cx))
     }
 }
 

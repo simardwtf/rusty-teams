@@ -4,6 +4,8 @@
 
 mod demo;
 mod email_file;
+#[cfg(test)]
+mod email_item_tests;
 pub mod launcher;
 pub mod service;
 pub mod settings_page;
@@ -11,7 +13,7 @@ pub mod setup_card;
 
 pub use state::mailcraft::*;
 
-pub use email_file::{EmailFile, FileFetch, FileSource, email_file, email_offered};
+pub use email_file::{email_file, email_offered};
 
 use gpui_kit::*;
 

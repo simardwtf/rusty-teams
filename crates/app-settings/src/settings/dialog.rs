@@ -12,13 +12,14 @@ use super::google_client_form::GoogleClientForm;
 use super::help::HelpView;
 use super::mcp::McpView;
 use super::nav::{NavLayout, NavSearch, first_match, label, matches, render_nav};
-use super::{about, appearance, calendar, calls, chats, general, mailcraft, notifications};
+use super::{about, appearance, calendar, calls, chats, general, notifications};
 use crate::agents::AgentsSettings;
 use crate::app_state::AppState;
 use crate::i18n::tr;
 use crate::notify::NotificationCenter;
 use crate::settings_section::SettingsSection;
 use crate::theme::{self, ElevatedSurface as _};
+use crate::views::app_hooks;
 use crate::views::scroll_edge::with_top_edge;
 use crate::views::settings_rows::ROW_INSET;
 use crate::views::widgets::icon;
@@ -248,7 +249,9 @@ impl SettingsDialog {
                 .mcp
                 .clone()
                 .map_or_else(|| div().into_any_element(), |view| view.into_any_element()),
-            SettingsSection::MailCraft => mailcraft::render().into_any_element(),
+            SettingsSection::MailCraft => {
+                app_hooks::mailcraft_settings(cx).unwrap_or_else(|| div().into_any_element())
+            }
             SettingsSection::Help => self
                 .help
                 .clone()

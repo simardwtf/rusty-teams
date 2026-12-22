@@ -2,7 +2,9 @@
 //! reachable, unread) and the user's MailCraft settings, kept in the local store.
 
 use std::path::PathBuf;
+use std::rc::Rc;
 
+use gpui_kit::{App, Task};
 use mailcraft_link::{
     Capabilities, DEFAULT_CONTROL_PORT, DetectError, Install, Launch, MAX_ATTACHMENT_BYTES, Version,
 };
@@ -13,6 +15,23 @@ const PORT_KEY: &str = "mailcraft.port";
 const LAUNCH_WITH_CONTROL_KEY: &str = "mailcraft.launch_with_control";
 const BADGE_KEY: &str = "mailcraft.badge";
 const RAIL_KEY: &str = "mailcraft.rail";
+
+/// A file to email: its name (also the draft's subject), its size when known, and where it is.
+pub struct EmailFile {
+    pub name: String,
+    pub size: Option<u64>,
+    pub source: FileSource,
+}
+
+pub type FileFetch = Rc<dyn Fn(PathBuf, &mut App) -> Task<Result<PathBuf, String>>>;
+
+pub enum FileSource {
+    /// A file on this machine: handed over where it is, never copied, moved or removed.
+    Local(PathBuf),
+    /// Downloads the file to the given path (or to a free name beside it) and returns the path
+    /// it wrote.
+    Fetch(FileFetch),
+}
 
 /// When the rail shows the MailCraft launcher.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

@@ -15,10 +15,12 @@ use gpui_kit::*;
 use mailcraft_link::{Capabilities, ControlClient, ControlError, Install, Staging, settings_dir};
 use store::Store;
 
-use super::email_file::notice;
-use super::{Availability, MailCraftModel, MailCraftSettings, Reach, demo, setup_card};
+use super::email_file::{self, notice};
+use super::settings_page::SettingsPage;
+use super::{Availability, MailCraftModel, MailCraftSettings, Reach, demo, launcher, setup_card};
 use crate::i18n::tr_with;
 use crate::notice::short_error;
+use crate::views::app_hooks::MailCraftHooks;
 
 const POLL_INTERVAL: Duration = Duration::from_secs(60);
 /// MailCraft writes its key file well within a second of starting.
@@ -55,6 +57,12 @@ pub(crate) fn install_with(
 ) -> Entity<MailCraft> {
     let mailcraft = cx.new(|cx| MailCraft::new(store, demo, staging, sandboxed, cx));
     cx.set_global(MailCraftService(mailcraft.clone()));
+    cx.set_global(MailCraftHooks {
+        rail_launcher: launcher::rail_launcher,
+        settings_page: || SettingsPage.into_any_element(),
+        email_offered: email_file::email_offered,
+        email_file: email_file::email_file,
+    });
     mailcraft
 }
 

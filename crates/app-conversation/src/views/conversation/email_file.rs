@@ -1,17 +1,12 @@
 //! "Email this file" on a chat file card: MailCraft's item in the card's right-click menu.
 
-use std::io;
 use std::rc::Rc;
 
-use gpui_kit::*;
 use teams_core::FileCard;
 
-use super::{ConversationView, DownloadEvent, save_file};
-use crate::app_state::AppState;
-use crate::channel_files::DownloadSource;
-use crate::i18n::tr;
-use crate::mailcraft::{EmailFile, FileFetch, FileSource, email_file};
-use crate::runtime;
+use super::ConversationView;
+use crate::mailcraft::{EmailFile, FileSource};
+use crate::views::app_hooks::email_file;
 use crate::views::attachments::FileActivate;
 use crate::views::file_card_menu::can_email;
 
@@ -27,10 +22,13 @@ impl ConversationView {
             let Some(card) = cards.get(index) else {
                 return;
             };
+            let (app, fetched) = (app.clone(), card.clone());
             let request = EmailFile {
                 name: card.name.clone(),
                 size: card.size,
-                source: FileSource::Fetch(fetch(app.clone(), card.clone())),
+                source: FileSource::Fetch(Rc::new(move |target, cx| {
+                    app.read(cx).fetch_shared_file(fetched.clone(), target, cx)
+                })),
             };
             let window = cx
                 .windows()
@@ -47,24 +45,4 @@ impl ConversationView {
             });
         }))
     }
-}
-
-/// Downloads the card's file to the path the MailCraft flow picks, as the card's own download does.
-fn fetch(app: Entity<AppState>, card: FileCard) -> FileFetch {
-    Rc::new(move |target, cx| {
-        let Some(engine) = app.read(cx).engine.clone() else {
-            return Task::ready(Err(tr("conversation.notice.not_connected")));
-        };
-        let card = card.clone();
-        // The toast says the file is being prepared; the percentages go nowhere.
-        let (events, _) = tokio::sync::mpsc::unbounded_channel::<DownloadEvent>();
-        let saved = runtime::spawn(async move {
-            save_file(&engine, &card, &target, &DownloadSource::Share, &events).await
-        });
-        cx.background_spawn(async move {
-            saved
-                .await
-                .unwrap_or_else(|_| Err(io::Error::from(io::ErrorKind::Interrupted).to_string()))
-        })
-    })
 }

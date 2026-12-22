@@ -9,7 +9,6 @@
 use std::io;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::rc::Rc;
 
 use gpui_kit::*;
 use mailcraft_link::{
@@ -18,28 +17,13 @@ use mailcraft_link::{
 };
 
 use super::service::{MailCraft, MailCraftService, OPEN_WAIT, Started};
-use super::{EmailLevel, EmailStep, Reach, email_step, setup_card};
+use super::{
+    EmailFile, EmailLevel, EmailStep, FileFetch, FileSource, Reach, email_step, setup_card,
+};
 use crate::app_state::AppHandle;
 use crate::downloads;
 use crate::i18n::{tr, tr_with};
 use crate::notice::{NoticeAction, short_error};
-
-/// A file to email: its name (also the draft's subject), its size when known, and where it is.
-pub struct EmailFile {
-    pub name: String,
-    pub size: Option<u64>,
-    pub source: FileSource,
-}
-
-pub type FileFetch = Rc<dyn Fn(PathBuf, &mut App) -> Task<Result<PathBuf, String>>>;
-
-pub enum FileSource {
-    /// A file on this machine: handed over where it is, never copied, moved or removed.
-    Local(PathBuf),
-    /// Downloads the file to the given path (or to a free name beside it) and returns the path
-    /// it wrote.
-    Fetch(FileFetch),
-}
 
 /// Whether "Email this file" is offered: once detection has answered, unless this build of
 /// Teams cannot use MailCraft at all (the Flatpak build). A missing or too old MailCraft offers
