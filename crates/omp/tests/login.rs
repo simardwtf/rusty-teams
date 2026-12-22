@@ -821,6 +821,40 @@ async fn terminal_browser_login_is_killed_on_timeout() {
     assert!(!alive(pid), "the login child outlived its timeout");
 }
 
+/// `omp login` hands the page to the system's opener, and a browser that
+/// was not running starts below it. A sign-in that is cancelled (here: its
+/// wait ran out) ends omp's login and leaves that browser, with whatever the
+/// user opened in it since, alone.
+#[tokio::test]
+async fn a_cancelled_browser_login_leaves_the_browser_it_opened_running() {
+    let fake = Fake::new();
+    no_model_script(&fake);
+    let pid_file = fake.dir().join("browser.pid");
+    fake.login_spec(json!({"browser": {"hang": true, "browser_pid_file": pid_file}}));
+    let pages = Pages::default();
+    let err = browser_login(&fake, "anthropic", &pages, Duration::from_millis(1500))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, LoginError::Rejected(m) if m.contains("timed out")),
+        "{err:?}"
+    );
+    let login = fake.record()["pid"].as_u64().unwrap() as u32;
+    let browser: u32 = std::fs::read_to_string(&pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    // Time for a signal to arrive.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let survived = alive(browser);
+    let _ = std::process::Command::new("kill")
+        .args(["-KILL", &browser.to_string()])
+        .status();
+    assert!(!alive(login), "the login child outlived its timeout");
+    assert!(survived, "the cancelled sign-in killed the browser");
+}
+
 #[tokio::test]
 async fn styled_output_of_omp_login_is_read_like_plain_output() {
     let fake = Fake::new();
@@ -960,12 +994,15 @@ mod real {
                 std::fs::create_dir_all(dir.path().join(sub)).unwrap();
             }
             // `omp login` opens the sign-in page itself: this stand-in, first
-            // on the child's PATH, records the URL and opens nothing.
+            // on the child's PATH, records the URL and starts a `sleep 304`
+            // that stands for a browser that was not running.
             let opener = dir.path().join("bin/xdg-open");
             let record = dir.path().join("opened.txt");
             let script = format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$1\" >> '{}'\n",
-                record.display()
+                "#!/bin/sh\nprintf '%s\\n' \"$1\" >> '{}'\n\
+                 /usr/bin/sleep 304 >/dev/null 2>&1 &\necho $! >> '{}'\n",
+                record.display(),
+                dir.path().join("browser.pid").display()
             );
             std::fs::write(&opener, script).unwrap();
             std::fs::set_permissions(&opener, std::os::unix::fs::PermissionsExt::from_mode(0o755))
@@ -1031,6 +1068,15 @@ mod real {
         /// The URLs omp handed to the stand-in opener.
         fn opened(&self) -> String {
             std::fs::read_to_string(self.dir.path().join("opened.txt")).unwrap_or_default()
+        }
+
+        /// The stand-in browsers the opener started.
+        fn browsers(&self) -> Vec<u32> {
+            std::fs::read_to_string(self.dir.path().join("browser.pid"))
+                .unwrap_or_default()
+                .lines()
+                .filter_map(|line| line.trim().parse().ok())
+                .collect()
         }
 
         async fn client(&self) -> (omp::RpcClient, tokio::sync::mpsc::Receiver<omp::Event>) {
@@ -1274,6 +1320,17 @@ mod real {
             ),
             () = &mut watch => {}
         }
+        // Cancelled: omp's login ends, the browser its opener started stays.
         drop(login);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let browsers = sb.browsers();
+        let survived: Vec<bool> = browsers.iter().map(|pid| super::alive(*pid)).collect();
+        for pid in &browsers {
+            let _ = std::process::Command::new("kill")
+                .args(["-KILL", &pid.to_string()])
+                .status();
+        }
+        assert_eq!(browsers.len(), 1, "the opener ran once: {browsers:?}");
+        assert_eq!(survived, [true], "the cancelled sign-in killed the browser");
     }
 }

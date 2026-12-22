@@ -79,7 +79,9 @@
 //! before the page, answered on stdin), `finish_ms`, `outcome` and
 //! `reject_line` as above, `hang` (wait for the browser for ever), `styled`
 //! (every printed line in bold, the codes around the text of the line, so
-//! the prompt ends in `": "` plus a reset code).
+//! the prompt ends in `": "` plus a reset code), `browser_pid_file` (starts
+//! `sleep 300` with its stdio closed, as the system's opener starts a
+//! browser that was not running, and appends its pid to that file).
 //!
 //! `FAKE_OMP_CAPTURE`, when set, names a JSONL file that receives one
 //! `{"pid", "argv", "cwd", "env"}` record at start (`env` holds the sorted
@@ -335,6 +337,11 @@ fn browser_login(dir: &Path, argv: &[String], spec: &Value) -> ! {
         }
     }
     let url = text("url").unwrap_or("https://auth.example/authorize?state=fake");
+    if let Some(pid_file) = spec.get("browser_pid_file") {
+        let mut browser = std::process::Command::new("sleep");
+        browser.arg("300");
+        spawn_recorded(&mut browser, false, pid_file);
+    }
     say(&format!("\nOpen this URL in your browser:\n{url}\n"));
     if let Some(launch) = text("launch") {
         say(&format!("Local shortcut (this machine only): {launch}\n"));

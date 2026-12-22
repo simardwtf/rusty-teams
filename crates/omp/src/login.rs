@@ -266,7 +266,6 @@ pub async fn login_with_key_opts(
     }
     profile.ensure().map_err(LoginError::Spawn)?;
     let mut child = login_child(binary, profile, provider, &opts.parent_env)?;
-    let mut group = LoginGroup::of(&child);
     let mut stdin = child.stdin.take().expect("stdin is piped");
     let stdout = child.stdout.take().expect("stdout is piped");
     let stderr = child.stderr.take().expect("stderr is piped");
@@ -340,7 +339,6 @@ pub async fn login_with_key_opts(
     };
     drain(&mut pumps).await;
     if status.success() {
-        group.disarm();
         return Ok(());
     }
     if lock(&out_lines).prompts > prompts_at_write {
@@ -358,7 +356,9 @@ pub async fn login_with_key_opts(
 }
 
 /// Starts `omp login <provider>` with the profile's environment and piped
-/// stdio; the child is killed when its handle is dropped.
+/// stdio; the child is killed when its handle is dropped. Only the child:
+/// what it started is the system's opener and, where none was running, the
+/// user's browser, which a cancelled sign-in must not close.
 fn login_child(
     binary: &OmpBinary,
     profile: &ProfileDir,
@@ -375,40 +375,9 @@ fn login_child(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    #[cfg(unix)]
-    command.process_group(0);
     #[cfg(windows)]
     command.creation_flags(0x0800_0000);
     command.spawn().map_err(LoginError::Spawn)
-}
-
-/// Ends the login child's process group. omp's `xdg-open` can leave the
-/// user's browser in that group (measured: a stand-in opener survived
-/// SIGKILL of `omp login`). A forced stop therefore kills the group, which
-/// can close a browser omp just opened. A finished login disarms this.
-struct LoginGroup(Option<u32>);
-
-impl LoginGroup {
-    fn of(child: &Child) -> Self {
-        Self(child.id())
-    }
-
-    fn disarm(&mut self) {
-        self.0 = None;
-    }
-}
-
-impl Drop for LoginGroup {
-    fn drop(&mut self) {
-        #[cfg(unix)]
-        if let Some(pid) = self.0.and_then(|pid| i32::try_from(pid).ok())
-            && pid > 1
-        {
-            unsafe {
-                libc::killpg(pid, libc::SIGKILL);
-            }
-        }
-    }
 }
 
 /// The two reader tasks of a login child, stdout and stderr. They end at
@@ -891,7 +860,6 @@ async fn login_in_terminal(
     left: Duration,
 ) -> Result<(), LoginError> {
     let mut child = login_child(binary, profile, provider_id, &opts.parent_env)?;
-    let mut group = LoginGroup::of(&child);
     // Held open and never written: end of input cancels omp's login.
     let _stdin = child.stdin.take();
     let stdout = child.stdout.take().expect("stdout is piped");
@@ -981,7 +949,6 @@ async fn login_in_terminal(
         on_url(&url, launch.as_deref());
     }
     if status.success() {
-        group.disarm();
         return Ok(());
     }
     let line = lock(&err_lines)
