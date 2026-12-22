@@ -57,15 +57,17 @@ fn connect(port: u16) -> TcpStream {
     panic!("fake_baresip did not listen");
 }
 
-fn read_frame(s: &mut TcpStream, d: &mut NetstringDecoder) -> Value {
-    loop {
+/// The next `N` frames. One read can hold several of them, or a part of one.
+fn read_frames<const N: usize>(s: &mut TcpStream) -> [Value; N] {
+    let mut decoder = NetstringDecoder::new();
+    let mut frames = Vec::new();
+    while frames.len() < N {
         let mut buf = [0u8; 1024];
         let n = s.read(&mut buf).unwrap();
         assert!(n > 0, "closed");
-        if let Some(v) = d.push(&buf[..n]).into_iter().next() {
-            return v.unwrap();
-        }
+        frames.extend(decoder.push(&buf[..n]).into_iter().map(Result::unwrap));
     }
+    frames.try_into().unwrap()
 }
 
 #[test]
@@ -89,16 +91,16 @@ fn replays_script_records_load_state_and_touches_nothing_else() {
         &record,
     );
     let mut s = connect(r.port);
-    let mut d = NetstringDecoder::new();
     s.write_all(&encode(
         &json!({"command":"hold","params":"abc","token":"9"}),
     ))
     .unwrap();
+    let [answer, event] = read_frames(&mut s);
     assert_eq!(
-        read_frame(&mut s, &mut d),
+        answer,
         json!({"response":true,"ok":true,"data":"","token":"9"})
     );
-    assert_eq!(read_frame(&mut s, &mut d)["type"], "CALL_RINGING");
+    assert_eq!(event["type"], "CALL_RINGING");
     drop(s);
     assert!(child.wait().unwrap().success());
 
