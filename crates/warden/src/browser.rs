@@ -519,13 +519,7 @@ async fn setup(pipe: &PipeConnection, downloads: &Path, scale: f32) -> Result<Pa
     {
         cdp(pipe, method, params, if browser_level { None } else { on }).await?;
     }
-    cdp(
-        pipe,
-        "Page.startScreencast",
-        json!({"format": "png", "everyNthFrame": 1}),
-        on,
-    )
-    .await?;
+    cdp(pipe, "Page.startScreencast", screencast(), on).await?;
     Ok(PageHandle {
         target,
         session,
@@ -534,6 +528,11 @@ async fn setup(pipe: &PipeConnection, downloads: &Path, scale: f32) -> Result<Pa
         events,
         browser_events,
     })
+}
+
+/// The parameters of `Page.startScreencast`.
+fn screencast() -> Value {
+    json!({"format": "png", "everyNthFrame": 1})
 }
 
 /// The calls that make the page lay out at `width` by `height` CSS pixels, each with whether it
@@ -786,6 +785,24 @@ impl Actor {
         });
     }
 
+    /// Stops and starts the screencast, in that order. Starting sends the page's current
+    /// picture even when nothing on it changes.
+    fn restart_screencast(&self) {
+        if self.gone {
+            return;
+        }
+        let pipe = self.running.pipe.clone();
+        let session = self.session.clone();
+        tokio::spawn(async move {
+            let _ = pipe
+                .call("Page.stopScreencast", json!({}), Some(&session))
+                .await;
+            let _ = pipe
+                .call("Page.startScreencast", screencast(), Some(&session))
+                .await;
+        });
+    }
+
     /// A later navigation; its failure is not the server being unreachable.
     fn navigate(&self, url: String) {
         self.now("Page.navigate", json!({ "url": url }));
@@ -930,6 +947,10 @@ impl Actor {
                     }
                 }
             }
+            // Each new document gets a renderer of its own and the screencast follows it there,
+            // but it can miss the new document's first paints: a page that then stays still
+            // never sends a picture. Restarting it once the document has loaded sends one.
+            "Page.loadEventFired" => self.restart_screencast(),
             "Page.fileChooserOpened" => {
                 if let Some(node) = params["backendNodeId"].as_i64() {
                     let id = self.take_id();
@@ -1279,5 +1300,76 @@ mod lock_tests {
     fn locking_a_profile_creates_the_folders_above_it() {
         let dir = tempfile::tempdir().unwrap();
         assert!(super::lock_profile(&dir.path().join("a/b/profile")).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod order_tests {
+    use super::*;
+    use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
+
+    /// The next NUL-ended frame the app wrote to the browser's end of the pipe.
+    async fn next_frame(reader: &mut (impl AsyncRead + Unpin), buffer: &mut Vec<u8>) -> Value {
+        loop {
+            if let Some(end) = buffer.iter().position(|byte| *byte == 0) {
+                let frame: Vec<u8> = buffer.drain(..=end).collect();
+                return serde_json::from_slice(&frame[..end]).unwrap();
+            }
+            let mut chunk = [0; 4096];
+            let count = reader.read(&mut chunk).await.unwrap();
+            assert!(count > 0, "the pipe closed");
+            buffer.extend_from_slice(&chunk[..count]);
+        }
+    }
+
+    // Time is paused: it moves on only when every task waits, so a call sent before the one
+    // ahead of it was answered would be on the pipe by then.
+    #[tokio::test(start_paused = true)]
+    async fn input_reaches_the_page_one_call_at_a_time_in_the_order_sent() {
+        let (app, browser) = tokio::io::duplex(64 * 1024);
+        let (app_reader, app_writer) = tokio::io::split(app);
+        let (mut reader, mut writer) = tokio::io::split(browser);
+        let pipe = PipeConnection::new(app_reader, app_writer);
+        let calls = spawn_ordered_calls(&pipe, "page");
+        let mut state = InputState::default();
+        for input in [
+            Input::Text("a".into()),
+            Input::Preedit("^".into()),
+            Input::Text("ê".into()),
+            Input::Paste("bc".into()),
+        ] {
+            for call in state.translate(input, Instant::now()) {
+                calls.send((call.method, call.params, false)).unwrap();
+            }
+        }
+        let mut buffer = Vec::new();
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            let call = next_frame(&mut reader, &mut buffer).await;
+            assert_eq!(call["sessionId"], "page");
+            seen.push((call["method"].clone(), call["params"]["text"].clone()));
+            // A slow page: nothing else may go out before this call is answered.
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            let mut byte = [0; 1];
+            let quiet = tokio::time::timeout(Duration::from_secs(1), reader.read(&mut byte)).await;
+            assert!(
+                buffer.is_empty() && quiet.is_err(),
+                "a call went out before the one ahead of it was answered"
+            );
+            let mut answer = json!({"id": call["id"], "result": {}})
+                .to_string()
+                .into_bytes();
+            answer.push(0);
+            writer.write_all(&answer).await.unwrap();
+        }
+        assert_eq!(
+            seen,
+            [
+                (json!("Input.insertText"), json!("a")),
+                (json!("Input.imeSetComposition"), json!("^")),
+                (json!("Input.insertText"), json!("ê")),
+                (json!("Input.insertText"), json!("bc")),
+            ]
+        );
     }
 }
