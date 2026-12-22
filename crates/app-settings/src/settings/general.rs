@@ -300,7 +300,7 @@ fn ask_where_row(app: &Entity<AppState>, cx: &App) -> Stateful<Div> {
 }
 
 /// Linux only: the application menu install and the install question. A packaged app only gets
-/// the Remove of a copy installed before.
+/// the Remove of a copy installed before, a named account nothing.
 fn install_rows(cx: &App) -> Vec<AnyElement> {
     #[cfg(not(target_os = "linux"))]
     {
@@ -325,7 +325,8 @@ fn install_rows(cx: &App) -> Vec<AnyElement> {
         // A deb, rpm, Flatpak, Nix or AppImage brings its own menu entry: installing would add a
         // second copy with an entry of its own. A copy installed before can still be removed.
         let packaged = linux_install::is_packaged();
-        if packaged && installation == Installation::NotInstalled {
+        let account = store::account::process().name();
+        if !linux_install::shows_row(installation, packaged, account) {
             return Vec::new();
         }
         let detail = match installation {

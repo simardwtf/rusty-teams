@@ -109,6 +109,16 @@ pub fn is_packaged(executable: &Path, appimage: Option<&std::ffi::OsStr>) -> boo
         || executable.starts_with("/nix/store")
 }
 
+/// Whether the app neither offers to install itself nor does it: a packaged app, and one started
+/// for a named account, because the install folder and the menu entry belong to the default one.
+pub fn never_installs_itself(
+    executable: &Path,
+    appimage: Option<&std::ffi::OsStr>,
+    account: Option<&str>,
+) -> bool {
+    account.is_some() || is_packaged(executable, appimage)
+}
+
 pub fn should_offer_install(executable: &Path, layout: &Layout, dont_ask: bool) -> bool {
     !dont_ask && !is_installed(executable, layout)
 }
@@ -426,6 +436,24 @@ mod tests {
             Some(OsStr::new(""))
         ));
         assert!(!is_packaged(Path::new("/usrlocal/teams"), None));
+    }
+
+    #[test]
+    fn a_named_account_never_installs_itself() {
+        use std::ffi::OsStr;
+        let download = Path::new("/home/a/Downloads/teams");
+        assert!(!never_installs_itself(download, None, None));
+        assert!(never_installs_itself(download, None, Some("work")));
+        assert!(never_installs_itself(
+            Path::new("/usr/bin/teams"),
+            None,
+            None
+        ));
+        assert!(never_installs_itself(
+            Path::new("/tmp/.mount_teamsAbc/usr/bin/teams"),
+            Some(OsStr::new("/home/a/Apps/rusty-teams.AppImage")),
+            None
+        ));
     }
 
     #[test]

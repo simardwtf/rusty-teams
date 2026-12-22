@@ -124,11 +124,22 @@ pub enum Installation {
     NotInstalled,
 }
 
-/// Installed by a package or started from an AppImage, which the app does not install itself.
+/// Installed by a package, started from an AppImage or started for a named account: the app does
+/// not install itself then.
 pub fn is_packaged() -> bool {
     std::env::current_exe().is_ok_and(|executable| {
-        linux_desktop::is_packaged(&executable, std::env::var_os("APPIMAGE").as_deref())
+        linux_desktop::never_installs_itself(
+            &executable,
+            std::env::var_os("APPIMAGE").as_deref(),
+            store::account::process().name(),
+        )
     })
+}
+
+/// Settings > General shows the install row where there is something to install or remove. A
+/// named account has neither: the installed copy belongs to the default one.
+pub fn shows_row(installation: Installation, packaged: bool, account: Option<&str>) -> bool {
+    account.is_none() && (!packaged || installation != Installation::NotInstalled)
 }
 
 pub fn installation() -> Installation {
@@ -228,5 +239,25 @@ fn display_home(path: &Path) -> String {
     }) {
         Some(relative) => format!("~/{}", relative.display()),
         None => path.display().to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Installation, shows_row};
+
+    #[test]
+    fn a_named_account_sees_no_install_row() {
+        for installation in [
+            Installation::Running,
+            Installation::OtherCopy,
+            Installation::NotInstalled,
+        ] {
+            assert!(shows_row(installation, false, None));
+            assert!(!shows_row(installation, true, Some("work")));
+        }
+        // A package leaves only the Remove of a copy installed before.
+        assert!(shows_row(Installation::OtherCopy, true, None));
+        assert!(!shows_row(Installation::NotInstalled, true, None));
     }
 }
