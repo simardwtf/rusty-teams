@@ -228,13 +228,14 @@ pub(crate) fn spawn_with_pipe(
 
 /// Starts the Chromium-family browser `executable` with `args` and `envs` on a fresh debugging
 /// pipe, with no standard input or output. Inside a Flatpak it starts on the host and the pipe
-/// descriptors are forwarded; `envs` then reach only `flatpak-spawn`. Must run inside a Tokio
+/// descriptors are forwarded; `envs` and `removed_envs` then reach only `flatpak-spawn`. Must run inside a Tokio
 /// runtime.
 #[cfg(unix)]
 pub fn spawn_chromium_on_pipe(
     executable: &std::path::Path,
     args: &[std::ffi::OsString],
     envs: &[(std::ffi::OsString, std::ffi::OsString)],
+    removed_envs: &[&str],
 ) -> std::io::Result<(std::process::Child, PipeConnection)> {
     let mut command = crate::host::command_with_pipe_fds(executable);
     command
@@ -243,6 +244,10 @@ pub fn spawn_chromium_on_pipe(
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
+    // After `envs`, so the caller's own values cannot bring a removed variable back.
+    for key in removed_envs {
+        command.env_remove(key);
+    }
     spawn_with_pipe(&mut command)
 }
 

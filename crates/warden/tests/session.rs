@@ -393,14 +393,27 @@ async fn a_copy_on_the_page_arrives_as_copy() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ctrl_x_arrives_as_one_copy() {
-    let Some(mut h) = open("cut.html").await else { return };
+    let Some(mut h) = open("cut.html").await else {
+        return;
+    };
     h.pause(800).await;
     h.click(100.0, 30.0);
     h.pause(300).await;
-    let ctrl = Modifiers { ctrl: true, ..Modifiers::default() };
+    let ctrl = Modifiers {
+        ctrl: true,
+        ..Modifiers::default()
+    };
     for name in ["a", "x"] {
-        h.session.send(Input::Key { name: name.into(), modifiers: ctrl, down: true });
-        h.session.send(Input::Key { name: name.into(), modifiers: ctrl, down: false });
+        h.session.send(Input::Key {
+            name: name.into(),
+            modifiers: ctrl,
+            down: true,
+        });
+        h.session.send(Input::Key {
+            name: name.into(),
+            modifiers: ctrl,
+            down: false,
+        });
     }
     let text = h
         .next(|event| match event {
@@ -411,7 +424,10 @@ async fn ctrl_x_arrives_as_one_copy() {
     assert_eq!(text, "cut-me");
     h.pause(500).await;
     while let Ok(event) = h.events.try_recv() {
-        assert!(!matches!(event, Event::Copy(_)), "the same copy was reported twice");
+        assert!(
+            !matches!(event, Event::Copy(_)),
+            "the same copy was reported twice"
+        );
     }
     h.session.close().await;
 }
@@ -540,6 +556,11 @@ async fn a_download_lands_in_the_temp_folder() {
         "downloads must not land in the profile"
     );
     let folder = temp.parent().unwrap().to_owned();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&folder).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700, "the download folder must be private");
+    }
     h.session.close().await;
     assert!(!folder.exists(), "the download folder outlived the session");
 }
@@ -709,4 +730,97 @@ async fn a_scaled_surface_gives_sharp_frames_and_a_new_scale_keeps_the_browser()
         "the browser was replaced"
     );
     session.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stale_download_folder_of_ours_is_swept_on_start() {
+    if !have_browser() {
+        return;
+    }
+    let home = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(home.path().join("home")).unwrap();
+    let site = serve().await;
+    let config = config(
+        home.path(),
+        &format!("http://127.0.0.1:{}/typing.html", site.port),
+    );
+    let stale = home.path().join("profile.downloads");
+    std::fs::create_dir_all(&stale).unwrap();
+    std::fs::write(stale.join("leftover"), b"old").unwrap();
+    let (session, _events) = Session::start(config).await.unwrap();
+    assert!(
+        !stale.join("leftover").exists(),
+        "a leftover download survived the start"
+    );
+    session.close().await;
+    assert!(!stale.exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn close_returns_with_an_undrained_receiver() {
+    let Some(h) = open("typing.html").await else {
+        return;
+    };
+    // Never read an event: pictures and requests pile up against a full queue.
+    for i in 0..40 {
+        h.session.resize(Size {
+            width: 600 + i,
+            height: 400,
+            scale: 1.0,
+        });
+        h.pause(50).await;
+    }
+    tokio::time::timeout(Duration::from_secs(20), h.session.close())
+        .await
+        .expect("close hung on a full event queue");
+    assert!(
+        processes_of(&h.profile).is_empty() || {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            processes_of(&h.profile).is_empty()
+        }
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_browser_cannot_reach_the_desktop() {
+    if !have_browser() {
+        return;
+    }
+    let home = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(home.path().join("home")).unwrap();
+    let site = serve().await;
+    let mut config = config(
+        home.path(),
+        &format!("http://127.0.0.1:{}/typing.html", site.port),
+    );
+    config.env.push(("DISPLAY".into(), ":99".into()));
+    config
+        .env
+        .push(("WAYLAND_DISPLAY".into(), "wayland-99".into()));
+    let profile = config.profile.clone();
+    let (session, _events) = Session::start(config).await.unwrap();
+    let pids = processes_of(&profile);
+    assert!(!pids.is_empty());
+    for pid in pids {
+        let environ = std::fs::read(format!("/proc/{pid}/environ")).unwrap_or_default();
+        for entry in environ.split(|byte| *byte == 0) {
+            let entry = String::from_utf8_lossy(entry);
+            assert!(
+                !entry.starts_with("DISPLAY=") && !entry.starts_with("WAYLAND_DISPLAY="),
+                "process {pid} sees the desktop: {entry}"
+            );
+        }
+    }
+    session.close().await;
+}
+
+#[tokio::test]
+async fn an_explicit_browser_path_that_is_no_file_is_no_browser() {
+    let home = tempfile::tempdir().unwrap();
+    let mut config = config(home.path(), "https://vault.example.test");
+    config.executable = Some(home.path().to_owned());
+    assert!(matches!(
+        Session::start(config).await,
+        Err(StartError::NoBrowser)
+    ));
 }

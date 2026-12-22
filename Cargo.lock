@@ -11104,7 +11104,6 @@ dependencies = [
  "base64 0.22.1",
  "browser",
  "libc",
- "log",
  "png 0.17.16",
  "serde_json",
  "surface",

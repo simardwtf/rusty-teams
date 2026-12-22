@@ -24,7 +24,7 @@ use crate::input::InputState;
 const PAGE_SCRIPT: &str = include_str!("page_script.js");
 const BINDING: &str = "__wardenReport";
 const SETUP_TIMEOUT: Duration = Duration::from_secs(20);
-const EVENT_QUEUE: usize = 32;
+const EVENT_QUEUE: usize = 8;
 /// The most text a page may copy or list in one report.
 const MAX_COPY: usize = 4 * 1024 * 1024;
 const MAX_OPTIONS: usize = 2000;
@@ -77,20 +77,18 @@ impl Session {
     /// Starts the browser and loads the server address. Problems reaching the server arrive as
     /// [`Event::Gone`]. Must run inside a Tokio runtime.
     pub async fn start(config: Config) -> Result<(Session, mpsc::Receiver<Event>), StartError> {
-        let executable = config
-            .executable
-            .clone()
-            .or_else(browser::find_chromium)
-            .filter(|path| path.is_file())
-            .ok_or(StartError::NoBrowser)?;
+        // A path the caller names must be a file; one found on PATH is trusted as found.
+        let executable = match &config.executable {
+            Some(path) => Some(path.clone()).filter(|path| path.is_file()),
+            None => browser::find_chromium(),
+        }
+        .ok_or(StartError::NoBrowser)?;
         prepare_profile(&config.profile).map_err(StartError::Profile)?;
-        let downloads = tempfile::Builder::new()
-            .prefix("warden-download-")
-            .tempdir()
-            .map_err(StartError::Profile)?;
+        let downloads = Downloads::create(&config.profile).map_err(StartError::Profile)?;
         let args = arguments(&config);
-        let (child, pipe) = browser::spawn_chromium_on_pipe(&executable, &args, &config.env)
-            .map_err(StartError::Launch)?;
+        let (child, pipe) =
+            browser::spawn_chromium_on_pipe(&executable, &args, &config.env, WITHOUT_DESKTOP)
+                .map_err(StartError::Launch)?;
         let mut running = Running { child, pipe };
         let page = match tokio::time::timeout(
             SETUP_TIMEOUT,
@@ -108,15 +106,18 @@ impl Session {
                 return Err(StartError::Setup("no answer in time".into()));
             }
         };
-        let (events, receiver) = mpsc::channel(EVENT_QUEUE);
+        let (public, receiver) = mpsc::channel(EVENT_QUEUE);
+        let (control, control_receiver) = mpsc::unbounded_channel();
+        let (picture, picture_receiver) = mpsc::channel(1);
+        spawn_pump(control_receiver, picture_receiver, public);
         let (commands, command_receiver) = mpsc::unbounded_channel();
         let quiet = Arc::new(AtomicBool::new(false));
-        let frames = spawn_frames(&running.pipe, &page.session, events.clone(), quiet.clone());
+        let frames = spawn_frames(&running.pipe, &page.session, picture, quiet.clone());
         let calls = spawn_ordered_calls(&running.pipe, &page.session);
         let (internal, internal_receiver) = mpsc::unbounded_channel();
         let actor = Actor {
             running,
-            tx: events,
+            control,
             address: config.address,
             session: page.session,
             window: page.window,
@@ -251,10 +252,56 @@ fn merge(into: &mut Value, from: Value) {
     }
 }
 
+/// The environment that would let a headless browser reach the desktop: its clipboard, or a
+/// window.
+const WITHOUT_DESKTOP: &[&str] = &["DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY"];
+
+/// The private folder downloads land in, next to the profile (`<profile>.downloads`), so a
+/// leftover of an earlier run is ours and is swept on the next start. Removed when dropped.
+struct Downloads(PathBuf);
+
+impl Downloads {
+    fn create(profile: &Path) -> std::io::Result<Downloads> {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        let mut name = profile
+            .file_name()
+            .ok_or_else(|| std::io::Error::other("the profile folder has no name"))?
+            .to_owned();
+        name.push(".downloads");
+        let path = profile.with_file_name(name);
+        if std::fs::remove_dir_all(&path).is_err() {
+            let _ = std::fs::remove_file(&path);
+        }
+        std::fs::DirBuilder::new().mode(0o700).create(&path)?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))?;
+        Ok(Downloads(path))
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Downloads {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 /// The browser process and its pipe.
 struct Running {
     child: Child,
     pipe: PipeConnection,
+}
+
+impl Drop for Running {
+    /// A browser nobody stopped properly is killed and reaped, never left behind.
+    fn drop(&mut self) {
+        if matches!(self.child.try_wait(), Ok(None)) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
 }
 
 impl Running {
@@ -459,12 +506,13 @@ fn viewport_calls(
     ]
 }
 
-/// Decodes and delivers screencast frames in order, acknowledging each one only after the
-/// consumer took it, so a slow consumer slows the browser instead of piling up pictures.
+/// Decodes screencast frames in order into a queue of one, and acknowledges each one only once
+/// it is in the queue: a slow consumer slows the browser instead of piling up pictures, and
+/// never holds back the control events, which have a queue of their own.
 fn spawn_frames(
     pipe: &PipeConnection,
     session: &str,
-    tx: mpsc::Sender<Event>,
+    pictures: mpsc::Sender<Frame>,
     quiet: Arc<AtomicBool>,
 ) -> mpsc::UnboundedSender<(i64, String)> {
     let (sender, mut receiver) = mpsc::unbounded_channel::<(i64, String)>();
@@ -477,7 +525,7 @@ fn spawn_frames(
                 // The decode takes a while; the session may have ended meanwhile.
                 if let Ok(Some(frame)) = decoded
                     && !quiet.load(Ordering::Relaxed)
-                    && tx.send(Event::Frame(frame)).await.is_err()
+                    && pictures.send(frame).await.is_err()
                 {
                     break;
                 }
@@ -492,6 +540,38 @@ fn spawn_frames(
         }
     });
     sender
+}
+
+/// Merges the control events and the pictures into the consumer's queue. Control events go first;
+/// after `Gone` no picture follows. Only this task waits for the consumer.
+fn spawn_pump(
+    mut control: mpsc::UnboundedReceiver<Event>,
+    mut pictures: mpsc::Receiver<Frame>,
+    out: mpsc::Sender<Event>,
+) {
+    tokio::spawn(async move {
+        let mut gone = false;
+        loop {
+            tokio::select! {
+                biased;
+                event = control.recv() => {
+                    let Some(event) = event else { break };
+                    gone |= matches!(event, Event::Gone(_));
+                    if out.send(event).await.is_err() {
+                        break;
+                    }
+                    if gone {
+                        pictures.close();
+                    }
+                }
+                Some(frame) = pictures.recv(), if !gone => {
+                    if out.send(Event::Frame(frame)).await.is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
 }
 
 /// Runs the calls it is given one after the other, so keystrokes and pointer moves reach the page
@@ -564,7 +644,7 @@ struct Context {
 
 struct Actor {
     running: Running,
-    tx: mpsc::Sender<Event>,
+    control: mpsc::UnboundedSender<Event>,
     address: ServerAddress,
     session: String,
     window: i64,
@@ -572,7 +652,7 @@ struct Actor {
     target: String,
     known_targets: HashSet<String>,
     input: InputState,
-    downloads: tempfile::TempDir,
+    downloads: Downloads,
     contexts: HashMap<i64, Context>,
     choosers: HashMap<u64, i64>,
     pending_downloads: HashMap<String, String>,
@@ -594,7 +674,7 @@ impl Actor {
         mut internal: mpsc::UnboundedReceiver<Internal>,
     ) {
         let mut closing = None;
-        self.navigate(self.address.start_url().to_owned());
+        self.navigate_first(self.address.start_url().to_owned());
         loop {
             tokio::select! {
                 command = commands.recv() => match command {
@@ -620,7 +700,7 @@ impl Actor {
                     }
                 },
                 Some(Internal::Navigated(result)) = internal.recv() => self.navigated(result).await,
-                () = self.tx.closed() => break,
+                () = self.control.closed() => break,
             }
         }
         self.quiet.store(true, Ordering::Relaxed);
@@ -645,7 +725,13 @@ impl Actor {
         });
     }
 
+    /// A later navigation; its failure is not the server being unreachable.
     fn navigate(&self, url: String) {
+        self.now("Page.navigate", json!({ "url": url }));
+    }
+
+    /// The first navigation: if it fails, the server cannot be reached.
+    fn navigate_first(&self, url: String) {
         let pipe = self.running.pipe.clone();
         let session = self.session.clone();
         let internal = self.internal.clone();
@@ -673,8 +759,9 @@ impl Actor {
         }
     }
 
-    async fn emit(&self, event: Event) {
-        let _ = self.tx.send(event).await;
+    /// Never waits: a consumer that does not read must not stop the browser from closing.
+    fn emit(&self, event: Event) {
+        let _ = self.control.send(event);
     }
 
     async fn gone(&mut self, reason: &str) {
@@ -684,10 +771,13 @@ impl Actor {
         self.gone = true;
         self.quiet.store(true, Ordering::Relaxed);
         self.queue("Page.stopScreencast", json!({}));
-        self.emit(Event::Gone(reason.to_owned())).await;
+        self.emit(Event::Gone(reason.to_owned()));
     }
 
     fn command(&mut self, command: Command) {
+        if self.gone {
+            return;
+        }
         match command {
             Command::Resize(size) => {
                 let scale = if size.scale > 0.0 { size.scale } else { 1.0 };
@@ -784,7 +874,7 @@ impl Actor {
                     let id = self.take_id();
                     self.choosers.insert(id, node);
                     let multiple = params["mode"].as_str() == Some("selectMultiple");
-                    self.emit(Event::PickFiles { id, multiple }).await;
+                    self.emit(Event::PickFiles { id, multiple });
                 }
             }
             // A dialog holds the page (and its answers to input) until someone closes it; the
@@ -830,8 +920,19 @@ impl Actor {
             }
             "Browser.downloadWillBegin" => {
                 if let Some(guid) = params["guid"].as_str() {
-                    let name = clean_file_name(params["suggestedFilename"].as_str().unwrap_or(""));
-                    self.pending_downloads.insert(guid.to_owned(), name);
+                    if download_allowed(&self.address, params["url"].as_str().unwrap_or_default()) {
+                        let name =
+                            clean_file_name(params["suggestedFilename"].as_str().unwrap_or(""));
+                        self.pending_downloads.insert(guid.to_owned(), name);
+                    } else {
+                        let pipe = self.running.pipe.clone();
+                        let guid = guid.to_owned();
+                        tokio::spawn(async move {
+                            let _ = pipe
+                                .call("Browser.cancelDownload", json!({"guid": guid}), None)
+                                .await;
+                        });
+                    }
                 }
             }
             "Browser.downloadProgress" => {
@@ -841,7 +942,7 @@ impl Actor {
                         if let Some(name) = self.pending_downloads.remove(guid) {
                             let id = self.take_id();
                             let temp = self.downloads.path().join(guid);
-                            self.emit(Event::SaveFile { id, name, temp }).await;
+                            self.emit(Event::SaveFile { id, name, temp });
                         }
                     }
                     Some("canceled") => {
@@ -896,7 +997,7 @@ impl Actor {
         if self.address.allows(url) {
             self.navigate(url.to_owned());
         } else if url.starts_with("https://") {
-            self.emit(Event::OpenUrl(url.to_owned())).await;
+            self.emit(Event::OpenUrl(url.to_owned()));
         }
     }
 
@@ -913,7 +1014,7 @@ impl Actor {
                 json!({"requestId": request, "responseCode": 204, "responseHeaders": []}),
             );
             if url.starts_with("https://") {
-                self.emit(Event::OpenUrl(url.to_owned())).await;
+                self.emit(Event::OpenUrl(url.to_owned()));
             }
         } else {
             self.now("Fetch.continueRequest", json!({"requestId": request}));
@@ -949,16 +1050,16 @@ impl Actor {
                     .as_str()
                     .filter(|text| text.len() <= MAX_COPY)
                 {
-                    self.emit(Event::Copy(Secret::new(text.to_owned()))).await;
+                    self.emit(Event::Copy(Secret::new(text.to_owned())));
                 }
             }
             Some("cursor") => {
                 let cursor = pointer(report["v"].as_str().unwrap_or_default());
-                self.emit(Event::Cursor(cursor)).await;
+                self.emit(Event::Cursor(cursor));
             }
             Some("ime") => {
                 let area = rect(&report["rect"]);
-                self.emit(Event::ImeArea(area)).await;
+                self.emit(Event::ImeArea(area));
             }
             Some("select") => {
                 let (Some(options), Some(rect)) =
@@ -986,12 +1087,19 @@ impl Actor {
                     options,
                     selected,
                     rect,
-                })
-                .await;
+                });
             }
             _ => {}
         }
     }
+}
+
+/// Only the server's own downloads are kept: its origin, or a `blob:` its page made.
+fn download_allowed(address: &ServerAddress, url: &str) -> bool {
+    address.allows(url)
+        || url
+            .strip_prefix("blob:")
+            .is_some_and(|inner| address.allows(inner))
 }
 
 fn rect(value: &Value) -> Option<[f32; 4]> {
@@ -1050,6 +1158,27 @@ mod tests {
             scale: 1.5,
             test_spki: test_spki.map(str::to_owned),
             env: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_download_is_accepted_only_from_the_servers_own_origin() {
+        let address = ServerAddress::parse("https://vault.example.test", false).unwrap();
+        for url in [
+            "https://vault.example.test/api/attachments/1",
+            "blob:https://vault.example.test/1234-abcd",
+        ] {
+            assert!(download_allowed(&address, url), "{url}");
+        }
+        for url in [
+            "https://evil.test/x.bin",
+            "blob:https://evil.test/1234",
+            "blob:https://vault.example.test.evil.test/1",
+            "data:text/plain,hi",
+            "http://vault.example.test/x",
+            "",
+        ] {
+            assert!(!download_allowed(&address, url), "{url}");
         }
     }
 
