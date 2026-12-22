@@ -314,12 +314,13 @@ async function measureHover(n = 30) { // mouse move over sidebar items; hover co
   }
   return lat;
 }
-let sharpMod; try { sharpMod = createRequire('/home/simard/src/warden-fixture/tests/node_modules/')('sharp'); } catch {}
+let sharpMod; try { sharpMod = createRequire(`${process.env.WARDEN_WORKER_DIR}/tests/node_modules/`)('sharp'); } catch {}
 { const scale = SCALE;
   await step(`13 input-to-picture latency at 1280x800 scale ${scale}`, async () => {
     const la0 = readFileSync('/proc/loadavg', 'utf8').split(' ').slice(0, 3).join(' ');
     const c0 = ticks(); const w0 = performance.now(); const f0 = g.frames;
     const keys = await measureKeys(); const clicks = await measureClicks(); const hover = await measureHover();
+    if (keys.length !== 120 || clicks.length !== 40 || hover.length !== 30) throw new Error(`samples without a changed frame: keys ${keys.length}/120, clicks ${clicks.length}/40, hover ${hover.length}/30`);
     const secs = (performance.now() - w0) / 1000; const cpu = (ticks() - c0) / 100;
     const la1 = readFileSync('/proc/loadavg', 'utf8').split(' ').slice(0, 3).join(' ');
     // PNG decode cost for the frame Teams would decode

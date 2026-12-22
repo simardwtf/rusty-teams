@@ -9,11 +9,12 @@ dir="${WARDEN_WORKER_DIR:?set WARDEN_WORKER_DIR to a copy of warden-worker}"
 pidfile="${WARDEN_FIXTURE_PID:-/tmp/warden-fixture.pid}"
 log="${WARDEN_FIXTURE_LOG:-/tmp/warden-fixture.log}"
 cd "$dir"
-# The fixture calls `python`; some distros only ship `python3`.
-if ! command -v python >/dev/null 2>&1; then
-  shim="$(mktemp -d)"; ln -s "$(command -v python3)" "$shim/python"; export PATH="$shim:$PATH"
-fi
-if ss -ltn 2>/dev/null | grep -q ':18787 '; then echo "port 18787 already in use" >&2; exit 1; fi
+if [ -e .git ]; then echo "refusing: $dir contains .git; use a copy made without it (rsync --exclude .git --exclude target)" >&2; exit 1; fi
+command -v ss >/dev/null 2>&1 || { echo "ss (iproute2) is required" >&2; exit 1; }
+command -v python >/dev/null 2>&1 || { echo "the fixture calls 'python'; install it or provide a python on PATH" >&2; exit 1; }
+if ss -ltn | grep -q ':18787 '; then echo "port 18787 already in use" >&2; exit 1; fi
+# No remote call from Miniflare (the fixture needs no Cloudflare account).
+export CLOUDFLARE_CF_FETCH_ENABLED=false
 nohup node tests/org-worker.mjs >"$log" 2>&1 &
 echo $! >"$pidfile"
 for _ in $(seq 1 120); do
@@ -23,4 +24,5 @@ for _ in $(seq 1 120); do
   fi
   sleep 0.5
 done
+kill "$(cat "$pidfile")" 2>/dev/null || true
 echo "fixture did not answer in 60 s" >&2; exit 1

@@ -20,5 +20,11 @@ Full evidence and method: `spikes/warden-gate/README.md`. Raw results: `/tmp/war
 
 ## Deviations
 - `scripts/warden-fixture.sh` shims `python` -> `python3` (the fixture calls `python`) and refuses a busy port 18787.
-- Fixture ran from a copy at `/home/simard/src/warden-fixture` (rsync without `.git`/`target`); the owner's checkout was only read.
+- Fixture ran from a copy (rsync without `.git`/`target`); the owner's checkout was only read.
 - Nothing touched the owner's vault, rbw, keyring, browser profiles or running apps; temp HOME/profile under `/tmp/warden-gate/`.
+
+## Fix round 1
+- `scripts/warden-fixture.sh`: refuses a directory containing `.git` (checked: the worktree is refused, exit 1); exports `CLOUDFLARE_CF_FETCH_ENABLED=false`; no mktemp shim (fails with a message if `python` is missing); fails if `ss` is missing; kills the node process on the 60 s timeout.
+- `gate.mjs`: latency step throws unless all 120/40/30 samples saw a changed frame; absolute home path replaced by `$WARDEN_WORKER_DIR`.
+- README: result line says every spec 7 item passes with the native select drawn by Teams (spec 8); click latency is "first visual response"; run line uses `WARDEN_WORKER_DIR` without `.git`.
+- Checked: `bash -n`, `node --check gate.mjs`, `.git` refusal. Gate not rerun. Note: with the shim gone, the fixture now needs a real `python` on PATH (this machine has only `python3`).

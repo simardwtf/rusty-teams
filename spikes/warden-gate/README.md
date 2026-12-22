@@ -1,7 +1,7 @@
 # Warden tab gate: the real web vault in headless Chromium
 
 Throwaway probe for spec section 7 (`docs/specs/2026-12-22-warden-tab-design.md`). Plain Node scripts, no product code.
-Result: **GATE PASS** at 1280x800 scale 1 (details and caveats below). Run on 2026-12-22.
+Result: **GATE PASS**: every spec 7 item works at 1280x800 scale 1, with the one native `<select>` drawn by Teams as spec 8 provides (details and caveats below). Run on 2026-12-22.
 
 ## What it drives
 
@@ -15,7 +15,7 @@ Result: **GATE PASS** at 1280x800 scale 1 (details and caveats below). Run on 20
 - `tlsproxy.mjs`: gate-only https front for the plain-http fixture (see "Findings that change the plan", 1 and 2).
 - `hook.js`: gate-only script injected with `Page.addScriptToEvaluateOnNewDocument`; reports clipboard writes through a `Runtime.addBinding`.
 
-Run: `WARDEN_WORKER_DIR=<copy> scripts/warden-fixture.sh && node tlsproxy.mjs & SCALE=1 node gate.mjs` (fresh fixture per run: a second
+Run: `export WARDEN_WORKER_DIR=<copy without .git> && scripts/warden-fixture.sh && node tlsproxy.mjs & SCALE=1 node gate.mjs` (the script refuses a directory containing `.git`; `gate.mjs` reads `sharp` from `$WARDEN_WORKER_DIR/tests/node_modules` when set) (fresh fixture per run: a second
 registration of the same fake account fails; a TOTP code is accepted once, so the probe waits for the next 30 s step).
 The browser is launched with `--host-resolver-rules="MAP vault.example.test 127.0.0.1:18790, MAP * ~NOTFOUND"` and `--ignore-certificate-errors`
 (gate only; the vault reaches nothing but the proxy; external hosts such as haveibeenpwned, app-store badges and `github.com` do not resolve).
@@ -26,7 +26,7 @@ The browser is launched with `--host-resolver-rules="MAP vault.example.test 127.
 |---|---|
 | Account + second factor | Register through the UI, turn on authenticator, log out, sign in with master password **and** one-time code: works. The server supports TOTP only. |
 | Text legible | 1280x800 scale 1 frame and 1920x1200 frame (scale 1.5) read well: body text, small print, the TOTP digits. Frames: `/tmp/warden-gate/final/run-s1/shots/legible-*-s1.png`, `.../run-s1.5/shots/legible-*-s1.5.png`. |
-| Input to picture, 1280x800 scale 1 | 190 samples (120 keystrokes, 40 clicks opening the New menu, 30 hover moves): **p50 22.5 ms, p95 33.3 ms**, max 37.6 ms. Keys p95 25.1, clicks p95 34.2, hover p95 20.8. Plus PNG decode 4.3 ms p50 / 4.6 p95 (libvips via `sharp`; Teams' decoder will differ). **Pass (limit 100 ms).** |
+| Input to picture, 1280x800 scale 1 | 190 samples (120 keystrokes, 40 clicks opening the New menu (click latency means first visual response), 30 hover moves): **p50 22.5 ms, p95 33.3 ms**, max 37.6 ms. Keys p95 25.1, clicks p95 34.2, hover p95 20.8. Plus PNG decode 4.3 ms p50 / 4.6 p95 (libvips via `sharp`; Teams' decoder will differ). **Pass (limit 100 ms).** |
 | Same at scale 1.5 (frame 1920x1200) | p50 46.5 ms, **p95 81.5 ms**, max 93.1 ms; decode 12.2 ms p50 / 17.1 ms p95 (so about 99 ms p95 with decode). Under the limit, but barely; see finding 4. |
 | Copy: password, username, one-time code, generator, Send link, Secrets Manager value | All six captured, exact text. Every one is `document.execCommand('copy')` (textarea selection) followed by a `copy` event. `navigator.clipboard.writeText` and `.write` were **not** used by any path. The vault's own "copied" toast appeared each time. |
 | Dropdowns and menus in the picture | Drawn: New-item menu, avatar menu, Send row "Options" menu, the item Folder list and Send "Deletion date" list (ng-select style overlays), dialogs and drawers. **Not drawn: the one native `<select>`** (Tools > Export, "File format"); see finding 5. |
