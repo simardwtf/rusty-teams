@@ -119,6 +119,7 @@ pub fn install_globals(state: &Entity<AppState>, user_input: Arc<UserInput>, cx:
         confirm_sign_out: crate::sign_out::confirm,
         quit_would_ask: crate::quit::would_ask,
         request_quit: |cx| crate::quit::request(crate::quit::QuitFrom::MainWindow, cx),
+        phone_settings: crate::phone::settings_page,
         main_window: |cx| {
             cx.windows()
                 .into_iter()

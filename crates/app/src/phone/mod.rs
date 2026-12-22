@@ -6,6 +6,7 @@ mod dial_pad;
 mod incoming_call;
 mod new_message_dialog;
 mod panel;
+mod settings_page;
 mod setup_card;
 mod thread_view;
 #[cfg(target_os = "linux")]
@@ -23,6 +24,7 @@ mod toasts;
 )]
 mod worker;
 
+use app_widgets::views::app_hooks::{self, PhoneStatus};
 use gpui_kit::*;
 use state::phone::settings::PhoneSettings;
 use tokio::sync::{mpsc, oneshot, watch};
@@ -59,7 +61,7 @@ impl PhoneHub {
         cx.new(|_| Self::new(view, commands))
     }
 
-    pub(crate) fn unread(&self) -> usize {
+    fn unread(&self) -> usize {
         self.view.model.total_unread() as usize
     }
 
@@ -68,14 +70,15 @@ impl PhoneHub {
     }
 }
 
-pub(crate) fn hub(cx: &App) -> Entity<PhoneHub> {
+fn hub(cx: &App) -> Entity<PhoneHub> {
     cx.global::<PhoneGlobal>().0.clone()
 }
 
-/// The phone hub, when the app installed one.
-pub(crate) fn try_hub(cx: &App) -> Option<Entity<PhoneHub>> {
-    cx.try_global::<PhoneGlobal>()
-        .map(|global| global.0.clone())
+/// The Phone page of the settings dialog, when the app installed the hub.
+pub(crate) fn settings_page(window: &mut Window, cx: &mut App) -> Option<AnyView> {
+    let hub = cx.try_global::<PhoneGlobal>()?.0.clone();
+    let page = cx.new(|cx| settings_page::PhoneView::new(hub, window, cx));
+    Some(page.into())
 }
 
 /// What the Settings page asks of the phone worker; each answers when the worker is done.
@@ -144,12 +147,26 @@ impl PhoneHub {
     }
 }
 
-/// A phone call is up or ringing, for "mute notifications during calls".
-pub(crate) fn call_active(cx: &App) -> bool {
-    cx.try_global::<PhoneGlobal>().is_some_and(|global| {
-        let live = &global.0.read(cx).view.live;
-        state::phone::notify::phone_in_call(live.iter().map(|call| &call.row))
-    })
+/// Makes `hub` the app's phone hub. The rail and the notifications are in crates below the app:
+/// they get the unread count and "in a call" through a global.
+fn share(hub: Entity<PhoneHub>, cx: &mut App) {
+    publish_status(&hub, cx);
+    cx.observe(&hub, |hub, cx| publish_status(&hub, cx))
+        .detach();
+    cx.set_global(PhoneGlobal(hub));
+}
+
+fn publish_status(hub: &Entity<PhoneHub>, cx: &mut App) {
+    let hub = hub.read(cx);
+    let status = PhoneStatus {
+        unread: hub.unread(),
+        call_active: state::phone::notify::phone_in_call(
+            hub.view.live.iter().map(|call| &call.row),
+        ),
+    };
+    if status != app_hooks::phone_status(cx) {
+        cx.set_global(status);
+    }
 }
 
 #[cfg(not(test))]
@@ -196,7 +213,7 @@ pub(crate) fn install(demo: bool, cx: &mut App) -> Entity<PhoneHub> {
         .detach();
         PhoneHub::new(initial, commands)
     });
-    cx.set_global(PhoneGlobal(entity.clone()));
+    share(entity.clone(), cx);
     #[cfg(all(target_os = "linux", not(test)))]
     if !demo {
         toasts::listen(&entity, cx);
@@ -271,20 +288,30 @@ mod tests {
 
     use gpui_kit::{AppContext as _, TestAppContext};
 
-    use super::{PhoneGlobal, PhoneHub, call_active};
+    use app_widgets::views::app_hooks::phone_status;
+
+    use super::{PhoneHub, share};
     use crate::phone::worker::demo_snapshot;
 
     #[gpui_kit::test]
-    fn call_active_follows_the_live_calls(cx: &mut TestAppContext) {
-        cx.update(|cx| assert!(!call_active(cx), "no phone global, no call"));
+    fn the_shared_status_follows_the_hub(cx: &mut TestAppContext) {
+        cx.update(|cx| assert!(!phone_status(cx).call_active, "no phone hub, no call"));
         let (commands, _sent) = tokio::sync::mpsc::unbounded_channel();
         let view = demo_snapshot();
         assert!(!view.live.is_empty(), "the demo has a ringing call");
         let hub = cx.update(|cx| cx.new(|_| PhoneHub::new(view, commands)));
-        cx.update(|cx| cx.set_global(PhoneGlobal(hub.clone())));
-        cx.update(|cx| assert!(call_active(cx)));
-        cx.update(|cx| hub.update(cx, |hub, _| hub.view.live = Arc::default()));
-        cx.update(|cx| assert!(!call_active(cx)));
+        let unread = hub.read_with(cx, |hub, _| hub.unread());
+        assert!(unread > 0, "the demo has unread messages");
+        cx.update(|cx| share(hub.clone(), cx));
+        cx.update(|cx| assert!(phone_status(cx).call_active));
+        assert_eq!(cx.update(|cx| phone_status(cx).unread), unread);
+        cx.update(|cx| {
+            hub.update(cx, |hub, cx| {
+                hub.view.live = Arc::default();
+                cx.notify();
+            })
+        });
+        cx.update(|cx| assert!(!phone_status(cx).call_active));
     }
 
     #[test]

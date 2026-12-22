@@ -3,6 +3,7 @@ use gpui_kit::component::{tooltip::Tooltip, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use super::app_hooks;
 use super::shortcuts::keys_for_label;
 use super::sidebar::{SidebarTab, SidebarView};
 use super::widgets::{RAIL_BADGE, badge_pill, filled_icon, icon};
@@ -204,7 +205,7 @@ impl RailView {
             cx.observe(&activity, |_, _, cx| cx.notify()),
             cx.observe(&sidebar, |_, _, cx| cx.notify()),
         ];
-        observations.push(cx.observe(&crate::phone::hub(cx), |_, _, cx| cx.notify()));
+        observations.push(cx.observe_global::<app_hooks::PhoneStatus>(|_, cx| cx.notify()));
         let runs = runs_handle(cx);
         if let Some(runs) = &runs {
             observations.push(cx.observe(runs, |_, _, cx| cx.notify()));
@@ -303,7 +304,7 @@ impl Render for RailView {
             label: tr("rail.phone"),
             shortcut_label: "",
             icon: IconName::Smartphone,
-            badge: count_badge_for(crate::phone::hub(cx).read(cx).unread()),
+            badge: count_badge_for(app_hooks::phone_status(cx).unread),
         });
         v_flex()
             .debug_selector(|| "shell/islands/rail".into())

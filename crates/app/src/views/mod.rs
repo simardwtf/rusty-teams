@@ -38,8 +38,6 @@ pub(crate) use app_sidebar::views::{
 pub(crate) use app_ui_kit::reaction_proposal_pill;
 pub(crate) use app_ui_kit::widgets;
 pub(crate) use app_viewers::views::{image_viewer, lightbox, text_viewer};
-#[cfg(test)]
-pub(crate) use app_widgets::views::settings_rows;
 pub(crate) use app_widgets::views::{
-    actions, app_hooks, avatar, notice_toast, shortcuts, title_bar,
+    actions, app_hooks, avatar, notice_toast, settings_rows, shortcuts, title_bar,
 };

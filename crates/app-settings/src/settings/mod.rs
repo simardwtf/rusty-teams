@@ -13,7 +13,6 @@ mod help;
 mod mcp;
 mod nav;
 mod notifications;
-mod phone;
 mod regional;
 
 #[cfg(any(test, feature = "test-support"))]

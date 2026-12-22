@@ -585,7 +585,10 @@ mod tests {
             (SettingsSection::Calendar, include_str!("calendar.rs")),
             (SettingsSection::CalendarAccounts, calendar_accounts_source),
             (SettingsSection::Mcp, include_str!("mcp.rs")),
-            (SettingsSection::Phone, include_str!("phone.rs")),
+            (
+                SettingsSection::Phone,
+                include_str!("../../../app/src/phone/settings_page.rs"),
+            ),
         ];
         for (section, source) in pages {
             for key in search_term_keys(section) {

@@ -12,7 +12,6 @@ use super::google_client_form::GoogleClientForm;
 use super::help::HelpView;
 use super::mcp::McpView;
 use super::nav::{NavLayout, NavSearch, first_match, label, matches, render_nav};
-use super::phone::PhoneView;
 use super::{about, appearance, calendar, calls, chats, general, notifications};
 use crate::agents::AgentsSettings;
 use crate::app_state::AppState;
@@ -20,6 +19,7 @@ use crate::i18n::tr;
 use crate::notify::NotificationCenter;
 use crate::settings_section::SettingsSection;
 use crate::theme::{self, ElevatedSurface as _};
+use crate::views::app_hooks;
 use crate::views::scroll_edge::with_top_edge;
 use crate::views::settings_rows::ROW_INSET;
 use crate::views::widgets::icon;
@@ -71,7 +71,7 @@ pub struct SettingsDialog {
     devices: Option<Entity<DevicesView>>,
     help: Option<Entity<HelpView>>,
     mcp: Option<Entity<McpView>>,
-    phone: Option<Entity<PhoneView>>,
+    phone: Option<AnyView>,
     agents: Option<Entity<AgentsSettings>>,
     google_client: Option<Entity<GoogleClientForm>>,
     caldav: Option<Entity<CalDavForm>>,
@@ -162,10 +162,8 @@ impl SettingsDialog {
             self.mcp = Some(cx.new(|cx| McpView::new(app, window, cx)));
         }
         if section == SettingsSection::Phone {
-            if self.phone.is_none()
-                && let Some(hub) = crate::phone::try_hub(cx)
-            {
-                self.phone = Some(cx.new(|cx| PhoneView::new(hub, window, cx)));
+            if self.phone.is_none() {
+                self.phone = app_hooks::phone_settings(window, cx);
             }
         } else {
             self.phone = None;

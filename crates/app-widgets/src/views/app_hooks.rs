@@ -22,6 +22,8 @@ pub struct AppHooks {
     pub quit_would_ask: fn(&App) -> bool,
     /// Quits, or asks in the main window first.
     pub request_quit: fn(&mut App),
+    /// The Phone page of the settings dialog. None until the phone service is installed.
+    pub phone_settings: fn(&mut Window, &mut App) -> Option<AnyView>,
 }
 
 impl Global for AppHooks {}
@@ -60,6 +62,11 @@ pub fn request_quit(cx: &mut App) {
     }
 }
 
+pub fn phone_settings(window: &mut Window, cx: &mut App) -> Option<AnyView> {
+    let hooks = cx.try_global::<AppHooks>().copied()?;
+    (hooks.phone_settings)(window, cx)
+}
+
 pub fn main_window(cx: &App) -> Option<AnyWindowHandle> {
     (cx.try_global::<AppHooks>()?.main_window)(cx)
 }
@@ -78,3 +85,17 @@ impl Global for UserActive {}
 pub struct LiveChatListWidth(pub Option<ChatListWidth>);
 
 impl Global for LiveChatListWidth {}
+
+/// What the rail and the notifications show of the phone service. The app sets it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PhoneStatus {
+    pub unread: usize,
+    /// A phone call is up or ringing, for "mute notifications during calls".
+    pub call_active: bool,
+}
+
+impl Global for PhoneStatus {}
+
+pub fn phone_status(cx: &App) -> PhoneStatus {
+    cx.try_global::<PhoneStatus>().copied().unwrap_or_default()
+}

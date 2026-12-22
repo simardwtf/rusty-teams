@@ -11,10 +11,12 @@ use phone_core::{Secret, SmsPeer};
 use phone_voipms::SipServer;
 use state::phone::settings::{MAX_BACKFILL_DAYS, PhoneSettings, Ringtone};
 
-use super::rows::{Choice, caption, control_row, select, stacked_field, text_button, toggle_row};
+use super::{Done, PhoneHub, peer_label};
 use crate::i18n::{tr, tr_with};
-use crate::phone::{Done, PhoneHub};
 use crate::theme;
+use crate::views::settings_rows::{
+    Choice, ROW_INSET, caption, control_row, select, stacked_field, text_button, toggle_row,
+};
 
 /// Names are listed for this many conversations; the rest stay reachable from the thread.
 const CONTACTS_SHOWN: usize = 50;
@@ -530,7 +532,7 @@ impl PhoneView {
             .child(caption(tr("phone.settings.contacts_title")))
             .child(
                 div()
-                    .px(px(super::rows::ROW_INSET))
+                    .px(px(ROW_INSET))
                     .pb(px(6.))
                     .text_size(px(12.))
                     .text_color(theme::text_muted())
@@ -546,11 +548,7 @@ impl PhoneView {
                     .take(CONTACTS_SHOWN)
                     .filter_map(|(peer, _)| {
                         let (_, input) = self.aliases.iter().find(|(known, _)| known == peer)?;
-                        Some(stacked_field(
-                            crate::phone::peer_label(peer),
-                            "",
-                            Input::new(input),
-                        ))
+                        Some(stacked_field(peer_label(peer), "", Input::new(input)))
                     }),
             )
     }
@@ -581,7 +579,7 @@ impl Render for PhoneView {
             .when_some(self.status.as_ref(), |page, status| {
                 page.child(
                     div()
-                        .px(px(super::rows::ROW_INSET))
+                        .px(px(ROW_INSET))
                         .py(px(6.))
                         .text_size(px(13.))
                         .text_color(if status.error {
@@ -603,12 +601,12 @@ impl Render for PhoneView {
 mod tests {
     use gpui_kit::TestAppContext;
 
-    use super::PhoneView;
+    use super::{PhoneHub, PhoneView};
 
     #[gpui_kit::test]
     fn a_saved_sip_secret_is_not_left_selectable(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
-        let hub = cx.update(|cx| crate::phone::PhoneHub::test_hub("owner@example.com", cx));
+        let hub = cx.update(|cx| PhoneHub::test_hub("owner@example.com", cx));
         let (view, window_cx) = cx.add_window_view(|window, cx| PhoneView::new(hub, window, cx));
         let secret = "sip-secret-not-for-clipboard";
         window_cx.update(|window, cx| {
