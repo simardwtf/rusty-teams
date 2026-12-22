@@ -1,0 +1,18 @@
+   0.00 > 155:{"command":"uanew","params":"<sip:alice@127.0.0.1:25060>;auth_user=alice;auth_pass=spike-pass-123;regint=60;outbound=\"sip:127.0.0.1:25060\"","token":"r1"},
+   0.00 < {"event":true,"type":"REGISTERING","class":"register","accountaor":"sip:alice@127.0.0.1:25060"}
+   0.00 < {"response":true,"ok":true,"data":"Creating UA for <sip:alice@127.0.0.1:25060>;auth_user=alice;auth_pass=spike-pass-123;regint=60;outbound=\"sip:127.0.0.1:25060\" ...\n\n--- User Agents (1) ---\n0 - sip:alice@127.0.0.1:25060                     \u001B[33mzzz\u001B[;m \n\n","token":"r1"}
+   0.00 < {"event":true,"type":"REGISTER_OK","class":"register","accountaor":"sip:alice@127.0.0.1:25060","param":"200 OK"}
+   2.50 > 34:{"command":"reginfo","token":"r2"},
+   2.50 < {"response":true,"ok":true,"data":"\n--- User Agents (1) ---\n0 - sip:alice@127.0.0.1:25060                  \u001B[32mOK \u001B[;m  Expires 60s\n\n","token":"r2"}
+   3.00 > 159:{"command":"uanew","params":"<sip:mallory@127.0.0.1:25060>;auth_user=mallory;auth_pass=wrong-pass-999;regint=60;outbound=\"sip:127.0.0.1:25060\"","token":"r3"},
+   3.00 < {"event":true,"type":"REGISTERING","class":"register","accountaor":"sip:mallory@127.0.0.1:25060"}
+   3.00 < {"response":true,"ok":true,"data":"Creating UA for <sip:mallory@127.0.0.1:25060>;auth_user=mallory;auth_pass=wrong-pass-999;regint=60;outbound=\"sip:127.0.0.1:25060\" ...\n\n--- User Agents (2) ---\n0 - sip:alice@127.0.0.1:25060                  \u001B[32mOK \u001B[;m  Expires 60s\n1 - sip:mallory@127.0.0.1:25060                   \u001B[33mzzz\u001B[;m \n\n","token":"r3"}
+   3.00 < {"event":true,"type":"REGISTER_FAIL","class":"register","accountaor":"sip:mallory@127.0.0.1:25060","param":"403 Forbidden"}
+   5.51 > 34:{"command":"reginfo","token":"r4"},
+   5.51 < {"response":true,"ok":true,"data":"\n--- User Agents (2) ---\n0 - sip:alice@127.0.0.1:25060                  \u001B[32mOK \u001B[;m  Expires 60s\n1 - sip:mallory@127.0.0.1:25060                FB-\u001B[31mERR\u001B[;m \n\n","token":"r4"}
+   6.01 > 69:{"command":"uadel","params":"sip:alice@127.0.0.1:25060","token":"r5"},
+   6.01 < {"event":true,"type":"UNREGISTERING","class":"register","accountaor":"sip:alice@127.0.0.1:25060"}
+   6.01 < {"response":true,"ok":true,"data":"deleting ua: sip:alice@127.0.0.1:25060\n\n--- User Agents (1) ---\n0 - sip:mallory@127.0.0.1:25060                FB-\u001B[31mERR\u001B[;m \n\n","token":"r5"}
+   7.51 > 35:{"command":"uadelall","token":"r6"},
+   7.51 < {"event":true,"type":"UNREGISTERING","class":"register","accountaor":"sip:mallory@127.0.0.1:25060"}
+   7.51 < {"response":true,"ok":true,"data":"\n--- User Agents (0) ---\n\n","token":"r6"}

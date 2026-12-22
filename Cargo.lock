@@ -305,6 +305,10 @@ dependencies = [
  "log",
  "objc2 0.6.5",
  "omp",
+ "phone-core",
+ "phone-sip",
+ "phone-store",
+ "phone-voipms",
  "regex",
  "rustc-hash 2.1.5",
  "scraper",
@@ -621,6 +625,9 @@ dependencies = [
  "log",
  "mcp",
  "omp",
+ "phone-core",
+ "phone-sip",
+ "phone-store",
  "regex",
  "reqwest 0.13.5",
  "serde",
@@ -7445,6 +7452,49 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e57fef6bc5981e38c2ce2d63bfa546861309f875b8a75f092d1d54ae2d64f266"
 dependencies = [
  "siphasher",
+]
+
+[[package]]
+name = "phone-core"
+version = "0.11.0"
+dependencies = [
+ "chrono",
+ "zeroize",
+]
+
+[[package]]
+name = "phone-sip"
+version = "0.11.0"
+dependencies = [
+ "phone-core",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "zeroize",
+]
+
+[[package]]
+name = "phone-store"
+version = "0.11.0"
+dependencies = [
+ "chrono",
+ "phone-core",
+ "rusqlite",
+ "tempfile",
+]
+
+[[package]]
+name = "phone-voipms"
+version = "0.11.0"
+dependencies = [
+ "chrono",
+ "phone-core",
+ "reqwest 0.13.5",
+ "serde",
+ "serde_json",
+ "tokio",
+ "url",
 ]
 
 [[package]]

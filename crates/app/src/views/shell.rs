@@ -119,6 +119,7 @@ pub fn install_globals(state: &Entity<AppState>, user_input: Arc<UserInput>, cx:
         confirm_sign_out: crate::sign_out::confirm,
         quit_would_ask: crate::quit::would_ask,
         request_quit: |cx| crate::quit::request(crate::quit::QuitFrom::MainWindow, cx),
+        phone_settings: crate::phone::settings_page,
         main_window: |cx| {
             cx.windows()
                 .into_iter()
@@ -331,6 +332,8 @@ pub struct AppShell {
     _panel_subscriptions: [Subscription; 2],
     _sidebar_subscription: Subscription,
     _agents_subscription: Option<Subscription>,
+    phone_panel: Entity<crate::phone::PhonePanel>,
+    _phone_subscription: Subscription,
     _agent_subscription: Option<Subscription>,
     _escape_observation: Subscription,
     _activation_observation: Subscription,
@@ -340,7 +343,7 @@ pub struct AppShell {
 fn covers_conversation(tab: SidebarTab) -> bool {
     matches!(
         tab,
-        SidebarTab::Calendar | SidebarTab::Calls | SidebarTab::Omp
+        SidebarTab::Calendar | SidebarTab::Calls | SidebarTab::Omp | SidebarTab::Phone
     )
 }
 
@@ -459,6 +462,16 @@ impl AppShell {
         let quick_pane = cx.new(|cx| QuickViewPane::new(state.clone(), activity.clone(), cx));
         let manage_team_page = cx.new(|cx| ManageTeamPage::new(state.clone(), window, cx));
         let calls_page = cx.new(|cx| CallsPage::new(state.clone(), window, cx));
+        let phone_panel = cx.new(|cx| crate::phone::PhonePanel::new(state.clone(), window, cx));
+        let phone_subscription = cx.subscribe_in(
+            &phone_panel,
+            window,
+            |this, _, event: &crate::phone::PhonePanelEvent, window, cx| match event {
+                crate::phone::PhonePanelEvent::OpenSettings => {
+                    this.open_settings(SettingsSection::Phone, window, cx)
+                }
+            },
+        );
         let agents_panel = crate::agents::runs_handle(cx)
             .map(|runs| cx.new(|cx| crate::agents::AgentsPanel::new(runs, cx)));
         let agents_subscription = agents_panel.as_ref().map(|panel| {
@@ -705,6 +718,8 @@ impl AppShell {
             _panel_subscriptions: panel_subscriptions,
             _sidebar_subscription: sidebar_subscription,
             _agents_subscription: agents_subscription,
+            phone_panel,
+            _phone_subscription: phone_subscription,
             _agent_subscription: agent_subscription,
             _escape_observation: escape_observation,
             _activation_observation: activation_observation,
@@ -1544,6 +1559,11 @@ impl AppShell {
                     .clone()
                     .cached(StyleRefinement::default().flex_1().min_w_0().h_full())
                     .into_any_element(),
+                _ if self.sidebar.read(cx).tab() == SidebarTab::Phone => self
+                    .phone_panel
+                    .clone()
+                    .cached(StyleRefinement::default().flex_1().min_w_0().h_full())
+                    .into_any_element(),
                 _ if calls_open => self
                     .calls_page
                     .clone()
@@ -1653,16 +1673,24 @@ impl Render for AppShell {
         let calendar_open = calendar_tab;
         let calls_open = calls_tab;
         let omp_open = self.sidebar.read(cx).tab() == SidebarTab::Omp;
-        let show_sidebar = !calendar_open && !calls_open && !omp_open;
+        let phone_open = self.sidebar.read(cx).tab() == SidebarTab::Phone;
+        let show_sidebar = !calendar_open && !calls_open && !omp_open && !phone_open;
         let quick_view_open = chats_tab && self.state.read(cx).quick_view.is_some();
         let manage_team_open =
             !calendar_tab && !calls_tab && self.state.read(cx).manage_team.is_some();
         self.sync_shown(
             calendar_open,
             calls_open,
-            calendar_open || calls_open || omp_open || quick_view_open || manage_team_open,
+            calendar_open
+                || calls_open
+                || omp_open
+                || phone_open
+                || quick_view_open
+                || manage_team_open,
             cx,
         );
+        self.phone_panel
+            .update(cx, |panel, cx| panel.set_shown(phone_open, cx));
         let show_apps = rail_folded.then(|| self.show_apps_button(cx));
         let downloads = downloads_button(&self.state, window, cx);
         let settings_more = settings_more_button(&self.state, window, cx);

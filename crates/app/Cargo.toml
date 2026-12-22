@@ -54,6 +54,10 @@ log = "0.4"
 omp = { path = "../omp" }
 scraper.workspace = true
 serde.workspace = true
+phone-core = { path = "../phone-core" }
+phone-sip = { path = "../phone-sip" }
+phone-store = { path = "../phone-store" }
+phone-voipms = { path = "../phone-voipms" }
 serde_json.workspace = true
 session.workspace = true
 store.workspace = true

@@ -1,0 +1,4 @@
+{"status":"success","servers":[
+  {"server_name":"Montreal 1","server_shortname":"montreal1","server_hostname":"montreal1.voip.ms","server_ip":"192.0.2.30","server_country":"Canada","server_pop":"1"},
+  {"server_name":"Toronto 2","server_shortname":"toronto2","server_hostname":"toronto2.voip.ms","server_ip":"192.0.2.31","server_country":"Canada","server_pop":"2"}
+]}

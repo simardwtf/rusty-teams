@@ -1,0 +1,323 @@
+mod call_bar;
+mod call_history;
+mod composer;
+mod conversation_list;
+mod dial_pad;
+mod incoming_call;
+mod new_message_dialog;
+mod panel;
+mod settings_page;
+mod setup_card;
+mod thread_view;
+#[cfg(target_os = "linux")]
+#[cfg_attr(
+    test,
+    allow(dead_code, reason = "layout tests never open the desktop connection")
+)]
+mod toasts;
+#[cfg_attr(
+    test,
+    allow(
+        dead_code,
+        reason = "layout tests use demo_snapshot, not the running worker"
+    )
+)]
+mod worker;
+
+use app_widgets::views::app_hooks::{self, PhoneStatus};
+use gpui_kit::*;
+use state::phone::settings::PhoneSettings;
+use tokio::sync::{mpsc, oneshot, watch};
+use worker::{Command, Snapshot};
+
+pub use panel::{PhonePanel, PhonePanelEvent};
+
+struct PhoneGlobal(Entity<PhoneHub>);
+impl Global for PhoneGlobal {}
+
+pub(crate) struct PhoneHub {
+    view: Snapshot,
+    commands: mpsc::UnboundedSender<Command>,
+    #[cfg(target_os = "linux")]
+    toasts: toasts::Toasts,
+}
+
+impl PhoneHub {
+    fn new(view: Snapshot, commands: mpsc::UnboundedSender<Command>) -> Self {
+        Self {
+            view,
+            commands,
+            #[cfg(target_os = "linux")]
+            toasts: Default::default(),
+        }
+    }
+
+    /// A hub with an account email, for settings tests. No worker is running.
+    #[cfg(test)]
+    pub(crate) fn test_hub(email: &str, cx: &mut App) -> Entity<Self> {
+        let (commands, _) = mpsc::unbounded_channel();
+        let mut view = worker::Snapshot::initial();
+        view.email = email.to_owned();
+        cx.new(|_| Self::new(view, commands))
+    }
+
+    fn unread(&self) -> usize {
+        self.view.model.total_unread() as usize
+    }
+
+    fn request(&self, command: Command) {
+        let _ = self.commands.send(command);
+    }
+}
+
+fn hub(cx: &App) -> Entity<PhoneHub> {
+    cx.global::<PhoneGlobal>().0.clone()
+}
+
+/// The Phone page of the settings dialog, when the app installed the hub.
+pub(crate) fn settings_page(window: &mut Window, cx: &mut App) -> Option<AnyView> {
+    let hub = cx.try_global::<PhoneGlobal>()?.0.clone();
+    let page = cx.new(|cx| settings_page::PhoneView::new(hub, window, cx));
+    Some(page.into())
+}
+
+/// What the Settings page asks of the phone worker; each answers when the worker is done.
+pub(crate) type Done<T = ()> = oneshot::Receiver<Result<T, &'static str>>;
+
+impl PhoneHub {
+    pub(crate) fn settings(&self) -> &PhoneSettings {
+        &self.view.settings
+    }
+
+    /// The VoIP.ms login the account was set up with; empty when none is.
+    pub(crate) fn email(&self) -> &str {
+        &self.view.email
+    }
+
+    /// Everyone with a conversation and the name given to them, one entry per peer.
+    pub(crate) fn contacts(&self) -> Vec<(phone_core::SmsPeer, Option<String>)> {
+        let mut seen = std::collections::HashSet::new();
+        self.view
+            .model
+            .conversations()
+            .iter()
+            .filter(|row| seen.insert(row.peer.clone()))
+            .map(|row| (row.peer.clone(), row.alias.clone()))
+            .collect()
+    }
+
+    pub(crate) fn save_settings(&self, settings: PhoneSettings) -> Done {
+        let (done, answer) = oneshot::channel();
+        self.request(Command::Settings(settings, done));
+        answer
+    }
+
+    /// The new API password goes to the keyring and the sync starts over with it.
+    pub(crate) fn replace_api_password(
+        &self,
+        password: phone_core::Secret,
+    ) -> oneshot::Receiver<()> {
+        let (done, answer) = oneshot::channel();
+        self.request(Command::Save(self.view.email.clone(), password, done));
+        answer
+    }
+
+    pub(crate) fn replace_sip_password(&self, password: phone_core::Secret) -> Done {
+        let (done, answer) = oneshot::channel();
+        self.request(Command::ReplaceSip(password, done));
+        answer
+    }
+
+    pub(crate) fn remove_account(&self) -> Done {
+        let (done, answer) = oneshot::channel();
+        self.request(Command::Remove(done));
+        answer
+    }
+
+    pub(crate) fn set_alias(&self, peer: phone_core::SmsPeer, name: String) -> Done {
+        let (done, answer) = oneshot::channel();
+        self.request(Command::Alias(peer, name, done));
+        answer
+    }
+
+    pub(crate) fn sip_servers(&self) -> Done<Vec<phone_voipms::SipServer>> {
+        let (done, answer) = oneshot::channel();
+        self.request(Command::Servers(done));
+        answer
+    }
+}
+
+/// Makes `hub` the app's phone hub. The rail and the notifications are in crates below the app:
+/// they get the unread count and "in a call" through a global.
+fn share(hub: Entity<PhoneHub>, cx: &mut App) {
+    publish_status(&hub, cx);
+    cx.observe(&hub, |hub, cx| publish_status(&hub, cx))
+        .detach();
+    cx.set_global(PhoneGlobal(hub));
+}
+
+fn publish_status(hub: &Entity<PhoneHub>, cx: &mut App) {
+    let hub = hub.read(cx);
+    let status = PhoneStatus {
+        unread: hub.unread(),
+        call_active: state::phone::notify::phone_in_call(
+            hub.view.live.iter().map(|call| &call.row),
+        ),
+    };
+    if status != app_hooks::phone_status(cx) {
+        cx.set_global(status);
+    }
+}
+
+#[cfg(not(test))]
+fn start(
+    demo: bool,
+    commands: mpsc::UnboundedReceiver<Command>,
+    updates: watch::Sender<Snapshot>,
+) -> Snapshot {
+    app_base::runtime::handle().spawn(worker::run(demo, commands, updates));
+    Snapshot::initial()
+}
+
+// Layout tests run on GPUI's deterministic scheduler, which the runtime's threads must never wake.
+#[cfg(test)]
+fn start(_: bool, _: mpsc::UnboundedReceiver<Command>, _: watch::Sender<Snapshot>) -> Snapshot {
+    worker::demo_snapshot()
+}
+
+// AppShell is constructed at startup, and again on org switches and tray reopens.
+pub(crate) fn install(demo: bool, cx: &mut App) -> Entity<PhoneHub> {
+    if cx.has_global::<PhoneGlobal>() {
+        return hub(cx);
+    }
+    let (commands, rx) = mpsc::unbounded_channel();
+    let (updates, mut views) = watch::channel(Snapshot::initial());
+    let initial = start(demo, rx, updates);
+    let entity = cx.new(|cx: &mut Context<PhoneHub>| {
+        cx.spawn(async move |this, cx| {
+            while views.changed().await.is_ok() {
+                let next = views.borrow_and_update().clone();
+                if this
+                    .update(cx, |hub, cx| {
+                        hub.view = next;
+                        #[cfg(target_os = "linux")]
+                        hub.toasts.on_view(&hub.view, cx);
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+        PhoneHub::new(initial, commands)
+    });
+    share(entity.clone(), cx);
+    #[cfg(all(target_os = "linux", not(test)))]
+    if !demo {
+        toasts::listen(&entity, cx);
+    }
+    entity
+}
+
+fn number_label(number: &phone_core::PhoneNumber) -> String {
+    let e164 = number.as_e164();
+    if e164.starts_with("+1") && e164.len() == 12 {
+        format!("+1 {} {} {}", &e164[2..5], &e164[5..8], &e164[8..])
+    } else {
+        e164.to_owned()
+    }
+}
+
+pub(crate) fn peer_label(peer: &phone_core::SmsPeer) -> String {
+    match peer {
+        phone_core::SmsPeer::Number(number) => number_label(number),
+        phone_core::SmsPeer::Other(sender) => sender.clone(),
+    }
+}
+
+/// A caller without a usable number or name; the call service stores it as `anonymous`.
+fn is_anonymous(peer: &phone_core::SmsPeer) -> bool {
+    matches!(peer, phone_core::SmsPeer::Other(name) if name.eq_ignore_ascii_case("anonymous"))
+}
+
+/// The name to show for a call: the contact alias when there is one, else the number.
+fn call_title(view: &Snapshot, peer: &phone_core::SmsPeer) -> String {
+    if is_anonymous(peer) {
+        return crate::i18n::tr("phone.calls.anonymous");
+    }
+    view.model
+        .conversations()
+        .iter()
+        .find(|row| &row.peer == peer)
+        .and_then(|row| row.alias.clone())
+        .unwrap_or_else(|| peer_label(peer))
+}
+
+/// `m:ss`, or `h:mm:ss` from an hour on.
+fn clock(seconds: i64) -> String {
+    let seconds = seconds.max(0);
+    let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    if hours > 0 {
+        format!("{hours}:{minutes:02}:{seconds:02}")
+    } else {
+        format!("{minutes}:{seconds:02}")
+    }
+}
+
+/// Layout tests: the demo's ringing call as if answered, so the in-call bar shows.
+#[cfg(test)]
+pub(crate) fn answer_demo_call(cx: &mut App) {
+    hub(cx).update(cx, |hub, cx| {
+        let mut live = hub.view.live.to_vec();
+        for call in &mut live {
+            call.row.state = state::phone::call_model::CallState::Established {
+                since: chrono::Utc::now(),
+            };
+        }
+        hub.view.current = live.first().map(|call| call.row.id.clone());
+        hub.view.live = live.into();
+        cx.notify();
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use gpui_kit::{AppContext as _, TestAppContext};
+
+    use app_widgets::views::app_hooks::phone_status;
+
+    use super::{PhoneHub, share};
+    use crate::phone::worker::demo_snapshot;
+
+    #[gpui_kit::test]
+    fn the_shared_status_follows_the_hub(cx: &mut TestAppContext) {
+        cx.update(|cx| assert!(!phone_status(cx).call_active, "no phone hub, no call"));
+        let (commands, _sent) = tokio::sync::mpsc::unbounded_channel();
+        let view = demo_snapshot();
+        assert!(!view.live.is_empty(), "the demo has a ringing call");
+        let hub = cx.update(|cx| cx.new(|_| PhoneHub::new(view, commands)));
+        let unread = hub.read_with(cx, |hub, _| hub.unread());
+        assert!(unread > 0, "the demo has unread messages");
+        cx.update(|cx| share(hub.clone(), cx));
+        cx.update(|cx| assert!(phone_status(cx).call_active));
+        assert_eq!(cx.update(|cx| phone_status(cx).unread), unread);
+        cx.update(|cx| {
+            hub.update(cx, |hub, cx| {
+                hub.view.live = Arc::default();
+                cx.notify();
+            })
+        });
+        cx.update(|cx| assert!(!phone_status(cx).call_active));
+    }
+
+    #[test]
+    fn call_clock_counts_minutes_then_hours() {
+        assert_eq!(super::clock(-3), "0:00");
+        assert_eq!(super::clock(65), "1:05");
+        assert_eq!(super::clock(3_725), "1:02:05");
+    }
+}

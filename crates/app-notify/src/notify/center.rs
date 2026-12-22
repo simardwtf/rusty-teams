@@ -710,6 +710,7 @@ impl NotificationCenter {
         };
         let call = self.calls.read(cx).call.as_ref();
         let in_call = in_call(server_in_call, call.map(|call| &call.model));
+        let in_call = in_call || app_hooks::phone_status(cx).call_active;
         let paused = state.notifications_paused(chrono::Utc::now());
         Environment {
             chat_in_foreground: selected && self.main_window_active(cx),

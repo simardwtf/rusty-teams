@@ -59,6 +59,7 @@ settings:
     devices: Geräte
     agents: Agents
     mcp: MCP
+    phone: Telefon
     help: Hilfe
     about: Info
     agent_runs: "Agent-Ausführungen"
@@ -456,6 +457,7 @@ rail:
   shortcut_calendar: Kalender öffnen
   shortcut_calls: Anrufe anzeigen
   shortcut_agents: Agents öffnen
+  phone: Telefon
 app_menu:
   about: "Über %{app}"
   settings: Einstellungen…
@@ -3082,3 +3084,156 @@ omp:
     tail_empty: Von diesem Subagenten ist noch nichts da.
     failed_command: "Der Subagent hat das nicht angenommen: %{error}"
     demo_steered: "Demo: Die Nachricht ginge an den Subagenten."
+phone:
+  tab_messages: Nachrichten
+  tab_calls: Anrufe
+  tab_status: Einrichtung
+  conversations: Unterhaltungen
+  new: Neue Nachricht
+  from: Von
+  to: An
+  number: Telefonnummer
+  invalid: "Geben Sie eine Telefonnummer mit Landesvorwahl ein, zum Beispiel +1 438 555 0100"
+  open: Öffnen
+  select: Wählen Sie eine Unterhaltung oder beginnen Sie eine neue Nachricht
+  message_placeholder: Nachricht schreiben
+  send: Senden
+  send_again: Erneut senden
+  send_again_warning: "Der erste Versuch wurde möglicherweise bereits zugestellt. Beim erneuten Senden kann die Nachricht doppelt ankommen."
+  retry: Erneut versuchen
+  refresh: Aktualisieren
+  pause: Senden pausieren
+  resume: Senden fortsetzen
+  paused: Das Senden ist pausiert. Nachrichten warten in der Warteschlange.
+  daily_warn: Sie nähern sich dem heutigen SMS-Limit.
+  daily_limit: Das tägliche SMS-Limit ist erreicht. Das Senden geht weiter, sobald ältere Nachrichten das 24-Stunden-Fenster verlassen.
+  loading: Wird geladen…
+  synced: Aktuell
+  offline: Offline, neuer Versuch folgt
+  attention: Erfordert Aufmerksamkeit
+  enabled: SMS aktiviert
+  disabled: SMS nicht aktiviert
+  no_numbers: Für dieses VoIP.ms-Konto wurden keine Telefonnummern gefunden
+  no_calls: Noch keine Anrufe
+  incoming: Eingehend
+  outgoing: Ausgehend
+  answered: Angenommen
+  declined: Abgelehnt
+  missed: Verpasst
+  failed: Fehlgeschlagen
+  unfinished: Unvollständig
+  general: Telefoneinstellungen
+  state_sending: Wird gesendet…
+  state_sent: Gesendet
+  state_not_confirmed: Nicht bestätigt
+  state_failed: Fehlgeschlagen
+  state_will_send: Wird gesendet, sobald eine Verbindung besteht
+  error:
+    database: Die Telefondatenbank konnte nicht gelesen oder geschrieben werden
+    keyring: Das Passwort konnte nicht im System-Schlüsselbund gespeichert oder daraus gelesen werden
+    numbers: Die Telefonnummern dieses Kontos konnten nicht geladen werden
+    send: Die Nachricht konnte nicht gesendet werden
+    not_a_number: Nachrichten können nur an Telefonnummern gesendet werden
+  setup:
+    title: VoIP.ms-Konto
+    email: API-E-Mail
+    password: API-Passwort
+    demo: Nur Demodaten, es wird nichts gesendet
+    invalid: VoIP.ms hat die API-E-Mail oder das Passwort abgelehnt
+    no_ip: VoIP.ms hat diese Verbindung nicht akzeptiert, und die öffentliche IP-Adresse konnte nicht ermittelt werden
+    allowlist: "Erlauben Sie %{ip} in Ihrem VoIP.ms-Konto unter Hauptmenü, SOAP und REST/JSON API, IP-Adresse aktivieren, und versuchen Sie es dann erneut."
+    ddns: Ändert sich Ihre IP-Adresse häufig, verwenden Sie für die API-Freigabe einen dynamischen DNS-Namen.
+    device: Verwenden Sie pro Gerät ein eigenes VoIP.ms-Unterkonto, damit sich jedes Gerät selbst registriert.
+    certificate_rejected: Das Serverzertifikat wurde abgelehnt
+    install:
+      linux: "Installieren Sie %{package} (Version %{min_version} oder neuer) mit Ihrer Paketverwaltung, zum Beispiel: sudo apt install %{package}"
+      macos: "Installieren Sie %{package} (Version %{min_version} oder neuer) mit Homebrew: brew install %{package}"
+      other: "Installieren Sie %{package} (Version %{min_version} oder neuer) und starten Sie die App neu"
+  calls:
+    engine_restarted: Die Telefon-Engine wurde neu gestartet, Anrufe wurden beendet
+    engine_stopped: Die Telefon-Engine wurde gestoppt, Anrufe wurden beendet
+    call: Anrufen
+    call_back: Zurückrufen
+    dial_placeholder: Rufnummer
+    emergency: Notrufnummern können mit dieser App nicht angerufen werden. Verwenden Sie ein normales Telefon.
+    anonymous: Anonym
+    incoming_call: Eingehender Anruf
+    answer: Annehmen
+    decline: Ablehnen
+    hang_up: Auflegen
+    hold: Halten
+    resume: Fortsetzen
+    mute: Stummschalten
+    unmute: Stummschaltung aufheben
+    keypad: Tastenfeld
+    keypad_hint: Jede Taste sendet einen Ton
+    calling: Wird angerufen…
+    ringing: Klingelt…
+    on_hold: Gehalten
+    dismiss: Ausblenden
+    error:
+      not_ready: Anrufe sind erst möglich, wenn das Telefon registriert ist
+      number: Geben Sie eine Telefonnummer mit Vorwahl ein
+      dial: Der Anruf konnte nicht aufgebaut werden
+      action: Der Anruf hat nicht reagiert
+    setup:
+      title: Anrufe
+      checking: baresip wird gesucht…
+      too_old: "baresip %{found} ist installiert, Version %{need} oder neuer wird benötigt"
+      no_account: Für Anrufe wird das VoIP.ms-Konto oben benötigt
+      no_sip_user: Keine Nummer dieses Kontos hat ein SIP-Unterkonto
+      no_server: Wählen Sie den SIP-Server für dieses Gerät in den Telefoneinstellungen
+      no_password: Hinterlegen Sie das SIP-Passwort des Unterkontos in den Telefoneinstellungen
+      bad_account: Der SIP-Benutzer oder -Server ist ungültig
+      profile: Das private Telefonprofil konnte nicht angelegt werden
+      registering: Wird registriert…
+      registered: Registriert
+      not_registered: Nicht registriert
+      failed: "Registrierung fehlgeschlagen: %{reason}"
+      certificate_help: Das Serverzertifikat hat sich geändert oder ist nicht vertrauenswürdig. Anrufe bleiben aus, bis der Server ein gültiges Zertifikat vorlegt.
+      check: Erneut prüfen
+      start_failed: Die Telefon-Engine konnte nicht gestartet werden
+  notify:
+    new_sms: Neue SMS
+  settings:
+    account_title: VoIP.ms-Konto
+    no_account: Kein Konto verbunden. Fügen Sie es im Telefonbereich hinzu.
+    signed_in: "Angemeldet als %{email}"
+    replace_hint: Neue Passwörter gehen direkt in den System-Schlüsselbund und werden aus diesen Feldern gelöscht.
+    replace_credentials: Zugangsdaten ersetzen
+    api_password: API-Passwort
+    sip_password: SIP-Passwort des Unterkontos
+    save_credentials: Zugangsdaten speichern
+    remove_account: Konto entfernen
+    remove_hint: Löscht die gespeicherten Passwörter und beendet Synchronisierung und Anrufe. Ihre Nachrichten und der Anrufverlauf bleiben auf diesem Computer.
+    remove_confirm: Entfernen und Passwörter löschen
+    messages_title: Nachrichten
+    backfill_days: Verlauf der ersten Synchronisierung in Tagen
+    backfill_detail: Wie weit die erste Synchronisierung zurückliest, 1 bis 90 Tage. Eine Änderung gilt für die nächste erste Synchronisierung.
+    preview_text: Nachrichtentext in Benachrichtigungen zeigen
+    preview_detail: Voreingestellt aus, weil Nachrichten oft Einmalcodes enthalten.
+    pause_sending: Senden pausieren
+    pause_detail: Lehnt jede neue ausgehende Nachricht ab, bis die Pause beendet wird.
+    calls_title: Anrufe
+    sip_server: SIP-Server
+    sip_server_detail: Der VoIP.ms-Server, bei dem sich dieses Gerät registriert, zum Beispiel montreal1.voip.ms. Wird gespeichert, wenn Sie das Feld verlassen.
+    server_list: Serverliste
+    load_servers: Server laden
+    choose_server: Server wählen
+    baresip_path: baresip-Programm
+    baresip_path_detail: Leer lassen, um PATH und ~/.local/bin zu durchsuchen.
+    audio_module: Audiomodul
+    audio_module_detail: Das baresip-Audiomodul, etwa pulse oder alsa. Leer ist der Systemstandard.
+    audio_in: Mikrofongerät
+    audio_out: Lautsprechergerät
+    device_detail: Der Gerätename, wie baresip ihn erwartet. Leer ist der Systemstandard.
+    ringtone: Klingelton für eingehende Anrufe
+    ringtone_baresip: baresip-Klingelton
+    ringtone_silent: Lautlos (schaltet auch die anderen baresip-Töne wie den Freiton stumm)
+    contacts_title: Kontaktnamen
+    contacts_hint: Ein Name ersetzt die Nummer in Unterhaltungen und Anrufen. Mit der Eingabetaste speichern; ein leerer Name entfernt ihn.
+    contacts_empty: Namen lassen sich festlegen, sobald es eine Unterhaltung gibt.
+    error:
+      no_sip_user: Keine Nummer dieses Kontos hat ein SIP-Unterkonto
+      servers: Die Serverliste konnte nicht geladen werden
+      audio_module: "Das Audiomodul ist ein Modulname aus Buchstaben, Ziffern, - und _, etwa pulse oder alsa. Gespeichert wird erst, wenn er gültig ist."

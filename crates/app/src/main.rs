@@ -21,6 +21,7 @@ mod loaded_orgs;
 #[cfg(any(target_os = "macos", test))]
 mod mac_terminate;
 pub mod omp;
+pub mod phone;
 mod quit;
 mod sign_out;
 mod views;
@@ -418,6 +419,7 @@ fn main() {
                 user_input.clone(),
             )));
             views::shell::install_globals(&state, user_input, cx);
+            phone::install(arguments.demo, cx);
             #[cfg(target_os = "macos")]
             mac_terminate::attach(&state, cx);
             #[cfg(target_os = "macos")]

@@ -1,0 +1,36 @@
+   0.00 > 76:{"command":"uanew","params":"<sip:a@127.0.0.1:25061>;regint=0","token":"a1"},
+   0.00 < {"response":true,"ok":true,"data":"Creating UA for <sip:a@127.0.0.1:25061>;regint=0 ...\n\n--- User Agents (1) ---\n0 - sip:a@127.0.0.1:25061                     \n\n","token":"a1"}
+   0.50 > 64:{"command":"dial","params":"sip:b@127.0.0.1:25062","token":"a2"},
+   0.50 < {"event":true,"type":"CALL_LOCAL_SDP","class":"other","accountaor":"sip:a@127.0.0.1:25061","direction":"outgoing","peeruri":"sip:b@127.0.0.1:25062","remoteaudiodir":"sendrecv","param":"offer"}
+   0.50 < {"response":true,"ok":true,"data":"call id: e45eb6a17493035d\n","token":"a2"}
+   0.50 < {"event":true,"type":"CALL_RINGING","class":"call","accountaor":"sip:a@127.0.0.1:25061","direction":"outgoing","peeruri":"sip:b@127.0.0.1:25062","id":"e45eb6a17493035d","remoteaudiodir":"sendrecv","param":"sip:b@127.0.0.1:25062"}
+   3.04 < {"event":true,"type":"CALL_RTCP","class":"call","accountaor":"sip:a@127.0.0.1:25061","direction":"outgoing","peeruri":"sip:b@127.0.0.1:25062","id":"e45eb6a17493035d","remoteaudiodir":"sendrecv","param":"audio","rtcp_stats":{"tx":{"sent":0,"lost":0,"jit":0},"rx":{"sent":0,"lost":0,"jit":0},"rtt":0}}
+   3.04 < {"event":true,"type":"CALL_ANSWERED","class":"call","accountaor":"sip:a@127.0.0.1:25061","direction":"outgoing","peeruri":"sip:b@127.0.0.1:25062","id":"e45eb6a17493035d","remoteaudiodir":"sendrecv","param":"sip:b@127.0.0.1:25062"}
+   3.04 < {"event":true,"type":"CALL_REMOTE_SDP","class":"other","accountaor":"sip:a@127.0.0.1:25061","direction":"outgoing","peeruri":"sip:b@127.0.0.1:25062","id":"e45eb6a17493035d","remoteaudiodir":"sendrecv","param":"answer"}
+   3.04 < {"event":true,"type":"CALL_ESTABLISHED","class":"call","accountaor":"sip:a@127.0.0.1:25061","direction":"outgoing","peeruri":"sip:b@127.0.0.1:25062","id":"e45eb6a17493035d","remoteaudiodir":"sendrecv","param":"sip:b@127.0.0.1:25062"}
+   3.04 < {"event":true,"type":"CALL_RTPESTAB","class":"other","accountaor":"sip:a@127.0.0.1:25061","direction":"outgoing","peeruri":"sip:b@127.0.0.1:25062","id":"e45eb6a17493035d","remoteaudiodir":"sendrecv","param":"audio"}
+   5.00 > 35:{"command":"callstat","token":"a3"},
+   5.00 < {"response":true,"ok":true,"data":"\n===== Call debug (ESTABLISHED) =====\n local_uri:  <sip:a@127.0.0.1:25061>\n peer_uri:   <sip:b@127.0.0.1:25062>\n af=AF_INET id=e45eb6a17493035d\n autoanswer delay: -1\n direction: Outgoing\nSDP session\n  local attributes:\n  remote attributes:\nsession media:\naudio RTP\/AVP\n  local formats:\n      0 PCMU\/8000\/1 () *\n      8 PCMA\/8000\/1 () *\n     96 opus\/48000\/2 (stereo=1;sprop-stereo=1) *\n    101 telephone-event\/8000\/1 (0-15) *\n  remote formats:\n      0 PCMU\/8000\/1 *\n      8 PCMA\/8000\/1 *\n     96 opus\/48000\/2 (stereo=1;sprop-stereo=1) *\n    101 telephone-event\/8000\/1 (0-15) *\n  local attributes:\n    label='1'\n    rtcp-rsize\n    ssrc='4217612181 cname:sip:a@127.0.0.1:25061'\n    minptime='20'\n    ptime='20'\n  remote attributes:\n    label='1'\n    ssrc='2164262071 cname:sip:b@127.0.0.1:25062'\n    minptime='20'\n    ptime='20'\nlocal media:\n\n","token":"a3"}
+   5.50 > 31:{"command":"hold","token":"a6"},
+   5.50 < {"event":true,"type":"CALL_REMOTE_SDP","class":"other","accountaor":"sip:a@127.0.0.1:25061","direction":"outgoing","peeruri":"sip:b@127.0.0.1:25062","id":"e45eb6a17493035d","remoteaudiodir":"sendrecv","param":"answer"}
+   5.52 < {"response":true,"ok":true,"data":"","token":"a6"}
+   5.52 < {"event":true,"type":"CALL_RTCP","class":"call","accountaor":"sip:a@127.0.0.1:25061","direction":"outgoing","peeruri":"sip:b@127.0.0.1:25062","id":"e45eb6a17493035d","remoteaudiodir":"sendrecv","param":"audio","rtcp_stats":{"tx":{"sent":0,"lost":0,"jit":0},"rx":{"sent":0,"lost":0,"jit":0},"rtt":0}}
+   5.52 < {"event":true,"type":"CALL_ANSWERED","class":"call","accountaor":"sip:a@127.0.0.1:25061","direction":"outgoing","peeruri":"sip:b@127.0.0.1:25062","id":"e45eb6a17493035d","remoteaudiodir":"sendrecv","param":"sip:b@127.0.0.1:25062"}
+   5.52 < {"event":true,"type":"CALL_REMOTE_SDP","class":"other","accountaor":"sip:a@127.0.0.1:25061","direction":"outgoing","peeruri":"sip:b@127.0.0.1:25062","id":"e45eb6a17493035d","remoteaudiodir":"sendonly","param":"answer"}
+   7.00 > 33:{"command":"resume","token":"a7"},
+   7.00 < {"event":true,"type":"CALL_REMOTE_SDP","class":"other","accountaor":"sip:a@127.0.0.1:25061","direction":"outgoing","peeruri":"sip:b@127.0.0.1:25062","id":"e45eb6a17493035d","remoteaudiodir":"sendonly","param":"answer"}
+   7.02 < {"response":true,"ok":false,"data":"Invalid argument","token":"a7"}
+   7.02 < {"event":true,"type":"CALL_RTCP","class":"call","accountaor":"sip:a@127.0.0.1:25061","direction":"outgoing","peeruri":"sip:b@127.0.0.1:25062","id":"e45eb6a17493035d","remoteaudiodir":"sendonly","param":"audio","rtcp_stats":{"tx":{"sent":0,"lost":0,"jit":0},"rx":{"sent":0,"lost":0,"jit":0},"rtt":0}}
+   7.02 < {"event":true,"type":"CALL_ANSWERED","class":"call","accountaor":"sip:a@127.0.0.1:25061","direction":"outgoing","peeruri":"sip:b@127.0.0.1:25062","id":"e45eb6a17493035d","remoteaudiodir":"sendonly","param":"sip:b@127.0.0.1:25062"}
+   7.02 < {"event":true,"type":"CALL_REMOTE_SDP","class":"other","accountaor":"sip:a@127.0.0.1:25061","direction":"outgoing","peeruri":"sip:b@127.0.0.1:25062","id":"e45eb6a17493035d","remoteaudiodir":"sendrecv","param":"answer"}
+   8.01 > 31:{"command":"mute","token":"a8"},
+   8.01 < {"response":true,"ok":true,"data":"\ncall muted\n","token":"a8"}
+   8.51 > 31:{"command":"mute","token":"a9"},
+   8.51 < {"response":true,"ok":true,"data":"\ncall un-muted\n","token":"a9"}
+   9.01 > 48:{"command":"sndcode","params":"1","token":"a10"},
+   9.01 < {"response":true,"ok":true,"data":"","token":"a10"}
+   9.51 > 50:{"command":"sndcode","params":"23#","token":"a11"},
+   9.51 < {"response":true,"ok":true,"data":"","token":"a11"}
+  11.01 > 34:{"command":"hangup","token":"a12"},
+  11.02 < {"event":true,"type":"CALL_CLOSED","class":"call","accountaor":"sip:a@127.0.0.1:25061","direction":"outgoing","peeruri":"sip:b@127.0.0.1:25062","id":"e45eb6a17493035d","remoteaudiodir":"sendrecv","param":"Connection reset by user"}
+  11.02 < {"response":true,"ok":true,"data":"","token":"a12"}

@@ -19,6 +19,7 @@ use crate::i18n::tr;
 use crate::notify::NotificationCenter;
 use crate::settings_section::SettingsSection;
 use crate::theme::{self, ElevatedSurface as _};
+use crate::views::app_hooks;
 use crate::views::scroll_edge::with_top_edge;
 use crate::views::settings_rows::ROW_INSET;
 use crate::views::widgets::icon;
@@ -70,6 +71,7 @@ pub struct SettingsDialog {
     devices: Option<Entity<DevicesView>>,
     help: Option<Entity<HelpView>>,
     mcp: Option<Entity<McpView>>,
+    phone: Option<AnyView>,
     agents: Option<Entity<AgentsSettings>>,
     google_client: Option<Entity<GoogleClientForm>>,
     caldav: Option<Entity<CalDavForm>>,
@@ -114,6 +116,7 @@ impl SettingsDialog {
             devices: None,
             help: None,
             mcp: None,
+            phone: None,
             agents: None,
             google_client: None,
             caldav: None,
@@ -157,6 +160,13 @@ impl SettingsDialog {
         if section == SettingsSection::Mcp && self.mcp.is_none() {
             let app = self.app.clone();
             self.mcp = Some(cx.new(|cx| McpView::new(app, window, cx)));
+        }
+        if section == SettingsSection::Phone {
+            if self.phone.is_none() {
+                self.phone = app_hooks::phone_settings(window, cx);
+            }
+        } else {
+            self.phone = None;
         }
         if section == SettingsSection::Agents && self.agents.is_none() {
             self.agents = crate::agents::runs_handle(cx)
@@ -246,6 +256,10 @@ impl SettingsDialog {
                 .map_or_else(|| div().into_any_element(), |view| view.into_any_element()),
             SettingsSection::Mcp => self
                 .mcp
+                .clone()
+                .map_or_else(|| div().into_any_element(), |view| view.into_any_element()),
+            SettingsSection::Phone => self
+                .phone
                 .clone()
                 .map_or_else(|| div().into_any_element(), |view| view.into_any_element()),
             SettingsSection::Help => self

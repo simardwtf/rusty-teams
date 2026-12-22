@@ -150,6 +150,9 @@ fn item_element(item: &RailItem, active: bool) -> Stateful<Div> {
     };
     div()
         .id(SharedString::from(format!("rail-{}", item.label)))
+        .when(item.tab == SidebarTab::Phone, |button| {
+            button.debug_selector(|| "rail/phone".into())
+        })
         .relative()
         .w(px(RAIL_ITEM_WIDTH))
         .h(px(ITEM_HEIGHT))
@@ -202,6 +205,7 @@ impl RailView {
             cx.observe(&activity, |_, _, cx| cx.notify()),
             cx.observe(&sidebar, |_, _, cx| cx.notify()),
         ];
+        observations.push(cx.observe_global::<app_hooks::PhoneStatus>(|_, cx| cx.notify()));
         let runs = runs_handle(cx);
         if let Some(runs) = &runs {
             observations.push(cx.observe(runs, |_, _, cx| cx.notify()));
@@ -304,6 +308,13 @@ impl Render for RailView {
                 badge: count_badge_for(app_hooks::omp_pending(cx)),
             });
         }
+        items.push(RailItem {
+            tab: SidebarTab::Phone,
+            label: tr("rail.phone"),
+            shortcut_label: "",
+            icon: IconName::Smartphone,
+            badge: count_badge_for(app_hooks::phone_status(cx).unread),
+        });
         v_flex()
             .debug_selector(|| "shell/islands/rail".into())
             .w(px(RAIL_WIDTH))

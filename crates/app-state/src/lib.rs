@@ -54,6 +54,7 @@ pub mod own_status;
 pub mod pending_rows;
 pub mod people;
 mod personal_sync;
+pub mod phone;
 pub mod post_follow;
 pub mod presence_follow;
 pub mod profile_model;

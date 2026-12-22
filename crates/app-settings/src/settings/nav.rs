@@ -19,7 +19,11 @@ pub const TEAMS_GROUP: [SettingsSection; 8] = [
     SettingsSection::CalendarAccounts,
     SettingsSection::Devices,
 ];
-pub const RUSTY_GROUP: [SettingsSection; 2] = [SettingsSection::Agents, SettingsSection::Mcp];
+pub const RUSTY_GROUP: [SettingsSection; 3] = [
+    SettingsSection::Agents,
+    SettingsSection::Mcp,
+    SettingsSection::Phone,
+];
 const ITEM_MIN_HEIGHT: f32 = 32.;
 const ITEM_PADDING_Y: f32 = 6.;
 const ITEM_LINE_HEIGHT: f32 = 20.;
@@ -50,6 +54,22 @@ const CALENDAR_ACCOUNTS_TERMS: [&str; 12] = [
     "settings.calendar.section_home",
     "settings.calendar.section_write",
     "settings.calendar.outlook_mailbox",
+];
+
+const PHONE_TERMS: [&str; 13] = [
+    "phone.settings.api_password",
+    "phone.settings.sip_password",
+    "phone.settings.remove_account",
+    "phone.settings.backfill_days",
+    "phone.settings.preview_text",
+    "phone.settings.pause_sending",
+    "phone.settings.sip_server",
+    "phone.settings.baresip_path",
+    "phone.settings.audio_module",
+    "phone.settings.audio_in",
+    "phone.settings.audio_out",
+    "phone.settings.ringtone",
+    "phone.settings.contacts_title",
 ];
 
 fn search_terms(section: SettingsSection) -> Vec<String> {
@@ -149,6 +169,7 @@ fn search_terms(section: SettingsSection) -> Vec<String> {
             tr("settings.mcp.meetings"),
             tr("settings.mcp.transcripts"),
         ],
+        SettingsSection::Phone => PHONE_TERMS.iter().map(|key| tr(key)).collect(),
         SettingsSection::Help => vec![
             tr("settings.help.create_bundle"),
             tr("settings.help.open_issue"),
@@ -189,6 +210,7 @@ pub fn label(section: SettingsSection) -> String {
         SettingsSection::Devices => tr("settings.nav.devices"),
         SettingsSection::Agents => tr("settings.nav.agents"),
         SettingsSection::Mcp => tr("settings.nav.mcp"),
+        SettingsSection::Phone => tr("settings.nav.phone"),
         SettingsSection::Help => tr("settings.nav.help"),
         SettingsSection::About => tr("settings.nav.about"),
     }
@@ -206,6 +228,7 @@ fn icon_name(section: SettingsSection) -> IconName {
         SettingsSection::Devices => IconName::Headphones,
         SettingsSection::Agents => IconName::Bot,
         SettingsSection::Mcp => IconName::Plug,
+        SettingsSection::Phone => IconName::Phone,
         SettingsSection::Help => IconName::BookOpen,
         SettingsSection::About => IconName::Info,
     }
@@ -231,6 +254,7 @@ fn element_id(section: SettingsSection) -> &'static str {
         SettingsSection::Devices => "settings-nav-devices",
         SettingsSection::Agents => "settings-nav-agents",
         SettingsSection::Mcp => "settings-nav-mcp",
+        SettingsSection::Phone => "settings-nav-phone",
         SettingsSection::Help => "settings-nav-help",
         SettingsSection::About => "settings-nav-about",
     }
@@ -533,6 +557,7 @@ mod tests {
                 "settings.mcp.meetings",
                 "settings.mcp.transcripts",
             ],
+            SettingsSection::Phone => &super::PHONE_TERMS,
             _ => &[],
         }
     }
@@ -560,6 +585,10 @@ mod tests {
             (SettingsSection::Calendar, include_str!("calendar.rs")),
             (SettingsSection::CalendarAccounts, calendar_accounts_source),
             (SettingsSection::Mcp, include_str!("mcp.rs")),
+            (
+                SettingsSection::Phone,
+                include_str!("../../../app/src/phone/settings_page.rs"),
+            ),
         ];
         for (section, source) in pages {
             for key in search_term_keys(section) {

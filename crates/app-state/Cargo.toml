@@ -52,6 +52,9 @@ spellbook = "0.4"
 encoding_rs = "0.8"
 sha2 = "0.10"
 url = "2"
+phone-core = { path = "../phone-core" }
+phone-store = { path = "../phone-store" }
+phone-sip = { path = "../phone-sip" }
 
 [target.'cfg(windows)'.dependencies]
 webview.workspace = true
