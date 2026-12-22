@@ -1,0 +1,5 @@
+{"type":"title","v":1,"title":"","updatedAt":"2026-12-17T22:25:19.819Z","pad":"                                                                                                                                                                              "}
+{"type":"session","version":3,"id":"01a2861c-1fcb-715f-b139-86ce9fdba780","timestamp":"2026-12-17T22:25:19.819Z","cwd":"/work/my proj/été"}
+{"type":"custom","customType":"session_activation","id":"ff24869e","parentId":null,"timestamp":"2026-12-17T22:25:19.829Z","runtime":{"version":"19.7.1"}}
+{"type":"thinking_level_change","id":"c32efeb7","parentId":"ff24869e","timestamp":"2026-12-17T22:25:19.832Z","runtime":{"version":"19.7.1"},"thinkingLevel":"high","configured":"high"}
+{"type":"service_tier_change","id":"d25fc69a","parentId":"c32efeb7","timestamp":"2026-12-17T22:25:19.832Z","runtime":{"version":"19.7.1"},"serviceTier":null}

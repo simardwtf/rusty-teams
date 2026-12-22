@@ -1206,6 +1206,7 @@ agents:
     distro_name: "Nom de la distribution"
     extra_args: "Arguments supplémentaires"
     extra_args_hint: "Ajoutés après la commande de l'agent."
+    omp_build_warning: "Build with omp uses --approval-mode write. omp can then read and write files anywhere you can, not only in the build folder, and it does not ask. That is the same trust as Claude's acceptEdits."
     found: "Trouvé : %{line}"
     host: "Cet ordinateur"
     installed_models: "Modèles installés"
@@ -1223,6 +1224,7 @@ agents:
     output: "Sortie"
     output_claude: "Claude stream-json - étapes en direct"
     output_copilot: "Copilot JSON - étapes en direct"
+    output_omp: "omp JSON - live steps"
     output_hint: "Le texte brut n'affiche que l'heure et la dernière ligne."
     output_text: "Texte brut - heure et dernière ligne"
     prompt: "Invite"
@@ -2799,3 +2801,288 @@ errors:
     devtools: "devtools : %{error}"
     parse: "réponse inattendue : %{error}"
     launch: "échec du lancement : %{error}"
+# untranslated (English) - translate
+omp:
+  title: omp
+  rail: OMP
+  list:
+    new: New session
+    search: Search sessions
+    open: Open
+    today: Today
+    yesterday: Yesterday
+    older: Older
+    untitled: New session
+    none: No sessions yet.
+    no_match: No session matches.
+  session:
+    close: Close session
+    opening: Opening the session...
+    crashed: omp stopped unexpectedly.
+    restart: Restart
+    empty: Open a session on the left or start a new one.
+    start_hint: Send a message to start.
+  composer:
+    placeholder: Message omp
+    steer: Steer
+    send_hint: Send (Enter)
+    steer_hint: Send into the running turn
+    more: More ways to send
+    steer_now: Steer the running turn
+    follow_up: Queue after this turn
+    stop_hint: Stop the running turn
+    too_large: "Too long to send: at most %{limit} KB."
+  transcript:
+    thinking: Thinking
+    todo: Todo
+    needs_approval: Needs approval
+    output_cut: Earlier output not shown
+    no_output: No output
+  approval:
+    submit: Submit
+    ask_text: Your own answer (optional)
+    ask_instead: Your own answer instead of a choice (optional)
+    title: omp asks to run a tool
+    question: omp asks
+    confirm: "Yes"
+    decline: "No"
+  banner:
+    unsafe: "Tools would run without asking: omp's tools.approvalMode is %{mode}. Sessions stay closed until it asks again."
+    unasked: "Tools run without asking: %{setting} allows it."
+    unasked_pinned: "Tools would run without asking: %{setting} allows it. Sessions stay closed until that rule asks or denies."
+    no_model: "omp has no model yet, so no session can start. Sign in to a provider, or add a local or custom model."
+    no_enabled_models: "No session can start: omp's enabledModels setting matches no model of a provider you are signed in to. Change enabledModels in the settings, or sign in to a provider it allows."
+  dialog:
+    new_title: New session
+    restore_title: Pick a model
+    folder: Folder
+    folder_placeholder: /path/to/project
+    folder_required: Choose the folder omp works in.
+    folder_absolute: Enter the full path of the folder.
+    recent: Recent folders
+    browse: Browse...
+    model: Model
+    default_model: Profile default
+    current_model: "%{model} (current)"
+    pick_model: Choose a model
+    model_required: Choose a model to open the session.
+    model_gone: "The session's model %{model} is not available. Open it with another model."
+    models_loading: Loading models...
+    models_failed: "Could not list the models: %{error}"
+    models_none: No models are set up yet.
+    start: Start
+    starting: Starting...
+  error:
+    not_ready: omp is not ready.
+    no_folder: "The folder %{path} does not exist."
+    in_use: Another omp has this session open.
+    too_many: Too many sessions are busy. Stop or close one first.
+    model_restore: "The session's model %{model} is not available."
+    unsafe: "omp would run tools without asking (tools.approvalMode is %{mode})."
+    open_timeout: omp did not open the session in time.
+    profile: "Could not prepare the omp profile: %{error}"
+    omp: "omp: %{error}"
+    send: "Could not send: %{error}"
+    transcript: "Could not read the transcript: %{error}"
+    picker_timeout: omp did not list the models in time.
+    no_model: "omp has no model yet. Sign in to a provider or add a model under Providers and models."
+    no_enabled_models: "No model matches omp's enabledModels setting with a provider you are signed in to. Change enabledModels in the omp settings, or sign in to a provider it allows."
+
+    bridge_allowed: "The Teams bridge is on, and the omp config of this folder runs %{tools} without asking. Remove that tools.approval rule or turn the bridge off."
+
+    bridge_unprotected: "The Teams bridge is on, and the omp config of this folder replaces tools.restrictedFolders without omp's profile folder, so omp could read the bridge's access token without asking. Add the profile folder to that list, remove the setting from the folder's config, or turn the bridge off."
+    bridge_bash_allowed: "The Teams bridge is on, and the omp config of this folder lets these commands run without asking: %{patterns}. Remove those bash.patterns allow rules or turn the bridge off."
+  setup:
+    locating: Looking for omp...
+    not_found: omp is not installed
+    not_found_detail: The panel needs omp on this computer. It looks on PATH and in ~/.local/bin.
+    not_executable: omp cannot run
+    not_executable_detail: "%{path} is not an executable file."
+    too_old: omp is too old
+    too_old_detail: "omp %{found} is installed. The panel needs %{need} or newer."
+    unreadable: omp did not answer
+    unreadable_detail: "omp --version failed, so the panel cannot tell which omp this is."
+    no_profile: No place for the omp profile
+    no_profile_detail: The app has no data folder to keep its omp profile in.
+    install: "Install omp %{version} or newer, or enter where it is, then check again."
+    path: omp path (optional)
+    path_placeholder: /path/to/omp
+    check: Check again
+  quit:
+    title: An omp turn is still running
+    body: "Running turns: %{count}. Quitting stops them; omp saves each session first."
+    stop_and_quit: Stop and quit
+    closing: Closing omp...
+  # untranslated (English) - translate
+  settings:
+    title: omp settings
+    back: Back to sessions
+    loading: Reading the settings...
+    failed: "Could not read the settings: %{error}"
+    search: Search settings
+    search_results: Search results
+    search_none: No setting matches.
+    more: "Showing the first %{count} settings. Search to narrow them down."
+    nav:
+      all: All settings
+      terminal: Terminal UI (no effect here)
+    terminal_note: omp reads these for its terminal screen. They change nothing in this app.
+    page:
+      models: Models
+      providers: Providers
+      approval: Approval and tools
+      context: Context
+      retry: Retry
+      memory: Memory
+      mcp: MCP
+    reset: Reset
+    apply: Apply
+    set: Set
+    saving: Saving...
+    saved: Saved
+    unset: (not set)
+    locked: The Teams bridge holds this setting while it is on. Turn the bridge off to change it.
+    bridge_refuses: "Not saved. The Teams bridge is on, and this would let %{what} run without asking."
+    overridden: "Saved, but %{layer} still supplies the value that applies."
+    restart_hint: May need a session restart
+    restart_bar: Open sessions may need a restart to use these changes.
+    restart_none: No open session is running, so the next one starts with these changes.
+    restart_button: Restart live sessions
+    restart_confirm: "%{count} turns are still running. Restarting stops them."
+    restart_anyway: Stop and restart
+    restart_done: "Restarted %{count} sessions."
+    secret_set: Set. Type a new value to replace it.
+    secret_unset: Not set. Type a value to set it.
+    json_invalid: That is not valid JSON.
+    banner:
+      unsafe: "Tools run without asking: tools.approvalMode is %{mode}."
+      unasked: "Tools run without asking: %{setting} allows it. Prompt or deny rules do not."
+      fix: Ask before running tools
+      invalid: "omp reports a problem with config.yml and uses its defaults: %{error}"
+  # untranslated (English) - translate
+  providers:
+    title: Providers and models
+    button: Providers and models
+    no_model: "omp has no model yet. Sign in to a provider below or add a custom provider. Until then this list is the app's own: it cannot show where you are signed in, and signing out is not available here."
+    no_enabled_models: "omp cannot list your providers until a model is enabled: its enabledModels setting matches no model of a provider you are signed in to. Change enabledModels in the omp settings. The list below is the app's own: it does not show where you are signed in, and signing out is not available here."
+    loading: Reading providers and models...
+    failed: "Could not read the providers: %{error}"
+    providers: Providers
+    signed_in: Signed in
+    signed_out_state: Not signed in
+    login: Sign in
+    logout: Sign out
+    cancel: Cancel
+    key_title: Sign in to %{provider}
+    key_placeholder: API key
+    key_warning: omp stores this key in the profile's agent.db as plain text unless your system keyring is used. The app never keeps it.
+    key_submit: Save key
+    browser_title: Sign in to %{provider} in your browser
+    browser_starting: Starting the sign-in...
+    browser_waiting: "Finish signing in in the browser. If it did not open, open this page:"
+    login_failed: "Sign-in failed: %{error}"
+    signed_in_as: Signed in to %{provider}.
+    signed_out: Signed out of %{provider}.
+    logout_pick: Which sign-in of %{provider} should be removed?
+    no_accounts: No stored sign-in to remove.
+    demo_login: Signing in is not available in the demo.
+    engines: Local engines
+    engines_none: No local engine found. Ollama, llama.cpp and LM Studio show up here when they run.
+    engine_found: Found on this machine
+    engine_idle: Not running
+    engine_disabled: "Switched off: omp does not use it"
+    engine_use: Use
+    custom: Custom provider
+    custom_name: Name
+    custom_name_placeholder: my-gateway
+    custom_url: Base URL
+    custom_url_placeholder: "https://gateway.example.com/v1"
+    custom_api: API type
+    custom_models: Models (separated by commas)
+    custom_models_placeholder: model-a, model-b
+    custom_key_env: Environment variable with the key (optional)
+    custom_key_env_placeholder: MY_GATEWAY_KEY
+    custom_key: API key (optional)
+    custom_key_hint: If you enter a key, the app stores it in the OS keyring. omp and every command, tool and server it starts can read this key from its environment. Leave the variable name blank to generate one. Leave both fields empty for a server that needs no key. If the variable is already set in your environment, that value takes priority. New omp sessions use these settings.
+    custom_keyring_unavailable: The OS keyring is unavailable. The provider and key were not saved.
+    custom_save: Save provider
+    custom_saved: Provider saved to models.yml.
+    models: Models and roles
+    model_search: Search models
+    no_models: No model matches.
+    thinking: "Thinking: %{level}"
+    no_thinking: This model has no thinking levels.
+    over_context: Longer than this model's context window.
+    assign_role: "Use this model as:"
+    saved: Saved
+  # untranslated (English) - translate
+  bridge:
+    title: Teams tools for omp
+    explain: "Gives omp the app's Teams MCP server. omp can then read the chats and channels allowed in Settings > MCP and write messages, which wait for your review as other agents' do. Nothing from Teams reaches omp while this is off."
+
+
+    warning: "Teams messages are written by other people: treat them as untrusted. A message can try to make omp run commands, change files or send your data somewhere (prompt injection). While this is on, omp's approval mode is locked to always-ask: omp asks before every Teams tool call, every command and every file change, and before it reads or searches its own profile folder, where the Teams access token is. The app does not offer omp's 'for this session' answer while this is on. omp still reads your other files and public web pages without asking, and what it reads can end up in a request you approve. A command you approve can read anything you can, and a subagent (task) you approve can run its tools without asking."
+    status_off: "Off"
+
+    status_on: "On: omp asks before every Teams tool call."
+    status_stuck: "Still on: turning off did not finish. The app tries again every minute."
+    turning_on: Turning on...
+    turning_off: Turning off...
+    server_off: The Teams MCP server is not running. Turn it on in Settings > MCP first.
+
+    lock: "tools.approvalMode (always-ask) and tools.restrictedFolders (omp's profile folder) are held while this is on."
+    restored: "Off. The approval mode is back to %{mode}."
+    kept_asking: "Off. The approval mode stays always-ask: before, it was %{mode}, which runs tools without asking."
+    kept_asking_unknown: Off. The approval mode stays always-ask.
+    reasserted: Something changed omp's approval mode. It is always-ask again.
+    overridden: "%{layer} also sets omp's approval mode. Sessions still start in always-ask."
+    restarted: "Restarted %{count} open sessions for the change."
+    stopped: "Stopped %{count} open sessions because of this rule."
+    failed: "Could not change the Teams bridge: %{error}"
+  actions:
+    menu: Session actions
+    fork: Fork
+    fork_hint: Copy this session into a new one and continue there.
+    branch: Branch
+    branch_hint: Start a new session from one of your earlier messages.
+    tree: Tree
+    tree_hint: Go back to an earlier point of this session.
+    compact: Compact
+    compact_hint: Summarize the conversation to free up context.
+    handoff: Hand off
+    handoff_hint: Continue in a fresh session that starts from a summary.
+    export: Export
+    export_hint: Save the session as an HTML file in your downloads folder.
+    rename: Rename
+    rename_hint: Give the session a name.
+    rename_placeholder: Session name
+    rename_save: Save
+    busy: Wait until the session is idle.
+    working: Working...
+    not_live: This session is not running. Send a message to wake it up.
+    compacted: "Compacted the conversation (%{tokens} tokens before)."
+    compacted_plain: Compacted the conversation.
+    exported: "Exported to %{path}"
+    moved_unknown: The session moved to a new file the panel could not identify. Find it in the session list.
+    demo_tree: "Demo: the session would move to the chosen point."
+    picker_branch: Branch from a message
+    picker_tree: Go to a point in the session
+    picker_loading: Reading the session...
+    picker_failed: "Could not read the session: %{error}"
+    picker_none: Nothing to choose yet.
+    picker_current: current
+  subagents:
+    title: Subagents
+    working: "%{count} working"
+    none_working: all finished
+    pending: Waiting
+    running: Working
+    completed: Done
+    failed: Failed
+    aborted: Stopped
+    steer: Steer
+    steer_placeholder: Tell the subagent what to do differently
+    cancel: Stop
+    tail_empty: Nothing from this subagent yet.
+    failed_command: "The subagent did not take that: %{error}"
+    demo_steered: "Demo: the message would go to the subagent."

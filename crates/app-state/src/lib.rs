@@ -43,6 +43,8 @@ pub mod manage_team;
 pub mod message_actions;
 pub mod notice;
 pub mod notify;
+pub mod omp;
+pub mod omp_provider_keys;
 pub mod org_actions;
 pub mod org_watch;
 pub mod outbox;

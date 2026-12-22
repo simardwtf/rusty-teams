@@ -236,6 +236,7 @@ After parity. Not counted in the parity score.
 | [Write without review for a limited time](docs/agent-actions.md#message-permissions) | Done | An agent can request 5 to 480 minutes. Grant time to the writer on a draft or to all connected agents from the chat menu. Select Stop to end the window early |
 | Find free times and organize meetings | Done | `find_availability` and `create_meeting`, off by default, reviewed on the Calendar page unless review is off |
 | Agent providers and chat runs | Done | Provider catalog in Settings > Agents, runs that answer in the chat, Write with an agent identity in the composer |
+| OMP workspace: the coding agent omp in its own panel | Partial | "OMP" rail entry drives the installed omp (19.7.1 or newer, not bundled) with its own profile: sessions and history, transcript, approval cards, provider sign-ins, models, all omp settings, subagents, fork, branch, hand off, export. Teams tools for omp are off by default and hold omp at asking while on (ADR 0060). Verified on Linux with omp 19.7.1 and 19.8.1; macOS not tried, Windows not built |
 
 ## Out of scope
 

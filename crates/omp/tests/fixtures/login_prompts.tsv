@@ -1,0 +1,37 @@
+# First prompt `omp login <id>` printed on omp 19.7.1 (stdout, last line, no newline), recorded in a throwaway
+# profile with stdin held open and nothing written. Column 1: provider id; 2: accepted by is_key_prompt (yes/no); 3: prompt.
+google	yes	Paste your Gemini API key (AIza...): 
+litellm	yes	Paste your LiteLLM API key (master key or virtual key) (sk-...): 
+deepseek	yes	Paste your DeepSeek API key (sk-...): 
+vllm	yes	Paste your vLLM API key (optional for local no-auth) (vllm-local): 
+tavily	yes	Paste your Tavily API key (tvly-...): 
+synthetic	yes	Paste your Synthetic API key (sk-...): 
+inception	yes	Paste your Inception API key (sk_...): 
+liquid	yes	Paste your Liquid AI API key (liquid_...): 
+nace	yes	Paste your Nace API key (nace_sk_...): 
+commandcode	yes	Paste your Command Code API key (user_...): 
+sakana	yes	Paste your Sakana AI API key (sk-...): 
+cerebras	yes	Paste your Cerebras API key (csk-...): 
+baseten	yes	Paste your Baseten API key (bt_...): 
+together	yes	Paste your Together API key (sk-...): 
+fireworks	yes	Paste your Fireworks API key (fw_...): 
+novita	yes	Paste your Novita API key (sk_...): 
+venice	yes	Paste your Venice API key (vapi_...): 
+nvidia	yes	Paste your NVIDIA API key (nvapi-...): 
+deepinfra	yes	Paste your DeepInfra API key (...): 
+chutes	yes	Paste your Chutes API key (cpk_...): 
+zenmux	yes	Paste your ZenMux API key (sk-...): 
+xai	yes	Paste your xAI API key (xai-...): 
+moonshot	yes	Paste your Moonshot API key (sk-...): 
+huggingface	yes	Paste your Hugging Face token (HUGGINGFACE_HUB_TOKEN / HF_TOKEN) (hf_...): 
+exa	yes	Paste your Exa API key (API key): 
+kagi	yes	Paste your Kagi API key (KG_...): 
+parallel	yes	Paste your Parallel API key (sk_...): 
+qianfan	yes	Paste your Qianfan API key (bce-v3/ALTAK-...): 
+coreweave	yes	Paste your CoreWeave Serverless Inference API key (api-key): 
+cloudflare-ai-gateway	yes	Paste your Cloudflare AI Gateway token/API key (cfut_...): 
+cloudflare-workers-ai	yes	Paste your Cloudflare API token (Workers AI API token): 
+snowflake	no	Enter your Snowflake account identifier or URL (myorg-myaccount): 
+anthropic	no	Paste the address from your browser (or the code it shows): 
+perplexity	no	Enter your Perplexity email address (user@example.com): 
+kilo	no	Enter code: 

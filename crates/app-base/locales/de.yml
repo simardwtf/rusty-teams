@@ -1178,7 +1178,7 @@ agents:
     note: "Agents erhalten die Nachricht, den Absender und bis zu 20 frühere Nachrichten. Ohne Sie wird nichts an Teams gesendet."
     on_this_computer: AUF DIESEM COMPUTER
     scan_again: Erneut suchen
-    no_cli_found: "Keine Claude-, Copilot-, Codex-, Cursor- oder Antigravity-CLI wartet auf Hinzufügen."
+    no_cli_found: "Keine Claude-, Copilot-, Codex-, Cursor-, Antigravity- oder omp-CLI wartet auf Hinzufügen."
     agents_header: AGENTS
     actions_header: AKTIONEN – IN DIESER REIHENFOLGE IM MENÜ
     write_with: Schreiben mit
@@ -1206,6 +1206,7 @@ agents:
     distro_name: "Distributionsname"
     extra_args: "Zusätzliche Argumente"
     extra_args_hint: "Werden nach dem Agentenbefehl angefügt."
+    omp_build_warning: "Build mit omp verwendet --approval-mode write. omp kann dann Dateien überall lesen und schreiben, wo Sie es können, nicht nur im Build-Ordner, und fragt dabei nicht. Das entspricht dem Vertrauen von Claudes acceptEdits."
     found: "Gefunden: %{line}"
     host: "Dieser Computer"
     installed_models: "Installierte Modelle"
@@ -1223,6 +1224,7 @@ agents:
     output: "Ausgabe"
     output_claude: "Claude stream-json - Live-Schritte"
     output_copilot: "Copilot JSON - Live-Schritte"
+    output_omp: "omp JSON - Live-Schritte"
     output_hint: "Klartext zeigt nur die Zeit und die letzte Zeile."
     output_text: "Klartext - Zeit und letzte Zeile"
     prompt: "Prompt"
@@ -2799,3 +2801,284 @@ errors:
     devtools: "DevTools: %{error}"
     parse: "unerwartete Antwort: %{error}"
     launch: "Start fehlgeschlagen: %{error}"
+omp:
+  title: omp
+  rail: OMP
+  list:
+    new: Neue Sitzung
+    search: Sitzungen durchsuchen
+    open: Offen
+    today: Heute
+    yesterday: Gestern
+    older: Älter
+    untitled: Neue Sitzung
+    none: Noch keine Sitzungen.
+    no_match: Keine Sitzung passt.
+  session:
+    close: Sitzung schliessen
+    opening: Sitzung wird geöffnet...
+    crashed: omp wurde unerwartet beendet.
+    restart: Neu starten
+    empty: Öffnen Sie links eine Sitzung oder starten Sie eine neue.
+    start_hint: Senden Sie eine Nachricht, um zu beginnen.
+  composer:
+    placeholder: Nachricht an omp
+    steer: Lenken
+    send_hint: Senden (Eingabetaste)
+    steer_hint: In den laufenden Durchgang senden
+    more: Weitere Arten zu senden
+    steer_now: Laufenden Durchgang lenken
+    follow_up: Nach diesem Durchgang einreihen
+    stop_hint: Laufenden Durchgang stoppen
+    too_large: "Zu lang zum Senden: höchstens %{limit} KB."
+  transcript:
+    thinking: Denkt nach
+    todo: Aufgaben
+    needs_approval: Wartet auf Freigabe
+    output_cut: Frühere Ausgabe ausgeblendet
+    no_output: Keine Ausgabe
+  approval:
+    submit: Absenden
+    ask_text: Eigene Antwort (optional)
+    ask_instead: Eigene Antwort statt einer Auswahl (optional)
+    title: omp möchte ein Werkzeug ausführen
+    question: omp fragt
+    confirm: Ja
+    decline: Nein
+  banner:
+    unsafe: "Werkzeuge würden ohne Nachfrage laufen: tools.approvalMode von omp ist %{mode}. Sitzungen bleiben geschlossen, bis wieder gefragt wird."
+    unasked: "Werkzeuge laufen ohne Nachfrage: %{setting} erlaubt es."
+    unasked_pinned: "Werkzeuge würden ohne Nachfrage laufen: %{setting} erlaubt es. Sitzungen bleiben geschlossen, bis die Regel fragt oder ablehnt."
+    no_model: "omp hat noch kein Modell, darum startet keine Sitzung. Bei einem Anbieter anmelden oder ein lokales oder eigenes Modell hinzufügen."
+    no_enabled_models: "Keine Sitzung kann starten: Die omp-Einstellung enabledModels passt zu keinem Modell eines Anbieters, bei dem Sie angemeldet sind. enabledModels in den Einstellungen anpassen oder bei einem erlaubten Anbieter anmelden."
+  dialog:
+    new_title: Neue Sitzung
+    restore_title: Modell wählen
+    folder: Ordner
+    folder_placeholder: /pfad/zum/projekt
+    folder_required: Wählen Sie den Ordner, in dem omp arbeitet.
+    folder_absolute: Geben Sie den vollständigen Pfad des Ordners ein.
+    recent: Zuletzt verwendete Ordner
+    browse: Durchsuchen...
+    model: Modell
+    default_model: Standard des Profils
+    current_model: "%{model} (aktuell)"
+    pick_model: Modell wählen
+    model_required: Wählen Sie ein Modell, um die Sitzung zu öffnen.
+    model_gone: "Das Modell %{model} der Sitzung ist nicht verfügbar. Öffnen Sie sie mit einem anderen Modell."
+    models_loading: Modelle werden geladen...
+    models_failed: "Die Modelle konnten nicht abgerufen werden: %{error}"
+    models_none: Noch keine Modelle eingerichtet.
+    start: Starten
+    starting: Wird gestartet...
+  error:
+    not_ready: omp ist nicht bereit.
+    no_folder: "Der Ordner %{path} existiert nicht."
+    in_use: Ein anderes omp hat diese Sitzung geöffnet.
+    too_many: Zu viele Sitzungen sind beschäftigt. Stoppen oder schliessen Sie zuerst eine.
+    model_restore: "Das Modell %{model} der Sitzung ist nicht verfügbar."
+    unsafe: "omp würde Werkzeuge ohne Nachfrage ausführen (tools.approvalMode ist %{mode})."
+    open_timeout: omp hat die Sitzung nicht rechtzeitig geöffnet.
+    profile: "Das omp-Profil konnte nicht vorbereitet werden: %{error}"
+    omp: "omp: %{error}"
+    send: "Senden fehlgeschlagen: %{error}"
+    transcript: "Der Verlauf konnte nicht gelesen werden: %{error}"
+    picker_timeout: omp hat die Modelle nicht rechtzeitig aufgelistet.
+    no_model: "omp hat noch kein Modell. Unter Anbieter und Modelle bei einem Anbieter anmelden oder ein Modell hinzufügen."
+    no_enabled_models: "Kein Modell passt zur omp-Einstellung enabledModels und gehört zu einem Anbieter, bei dem Sie angemeldet sind. enabledModels in den omp-Einstellungen anpassen oder bei einem erlaubten Anbieter anmelden."
+
+    bridge_allowed: "Die Teams-Brücke ist an, und die omp-Konfiguration dieses Ordners führt %{tools} ohne Nachfrage aus. Entfernen Sie diese tools.approval-Regel oder schalten Sie die Brücke aus."
+
+    bridge_unprotected: "Die Teams-Brücke ist an, und die omp-Konfiguration dieses Ordners ersetzt tools.restrictedFolders ohne omps Profilordner; omp könnte das Zugriffstoken der Brücke dann ohne Nachfrage lesen. Nehmen Sie den Profilordner in diese Liste auf, entfernen Sie die Einstellung aus der Konfiguration des Ordners oder schalten Sie die Brücke aus."
+    bridge_bash_allowed: "Die Teams-Brücke ist an, und die omp-Konfiguration dieses Ordners lässt diese Befehle ohne Nachfrage laufen: %{patterns}. Entfernen Sie diese bash.patterns-Regeln mit allow oder schalten Sie die Brücke aus."
+  setup:
+    locating: omp wird gesucht...
+    not_found: omp ist nicht installiert
+    not_found_detail: Das Panel braucht omp auf diesem Computer. Es sucht im PATH und in ~/.local/bin.
+    not_executable: omp kann nicht ausgeführt werden
+    not_executable_detail: "%{path} ist keine ausführbare Datei."
+    too_old: omp ist zu alt
+    too_old_detail: "omp %{found} ist installiert. Das Panel braucht %{need} oder neuer."
+    unreadable: omp hat nicht geantwortet
+    unreadable_detail: "omp --version ist fehlgeschlagen, daher ist unklar, welches omp das ist."
+    no_profile: Kein Ort für das omp-Profil
+    no_profile_detail: Die App hat keinen Datenordner für ihr omp-Profil.
+    install: "Installieren Sie omp %{version} oder neuer oder geben Sie an, wo es liegt, und prüfen Sie dann erneut."
+    path: omp-Pfad (optional)
+    path_placeholder: /pfad/zu/omp
+    check: Erneut prüfen
+  quit:
+    title: Ein omp-Durchgang läuft noch
+    body: "Laufende Durchgänge: %{count}. Beim Beenden werden sie gestoppt; omp speichert jede Sitzung vorher."
+    stop_and_quit: Stoppen und beenden
+    closing: omp wird beendet...
+  settings:
+    title: omp-Einstellungen
+    back: Zurück zu den Sitzungen
+    loading: Einstellungen werden gelesen...
+    failed: "Die Einstellungen konnten nicht gelesen werden: %{error}"
+    search: Einstellungen suchen
+    search_results: Suchergebnisse
+    search_none: Keine Einstellung passt.
+    more: "Die ersten %{count} Einstellungen werden gezeigt. Mit der Suche eingrenzen."
+    nav:
+      all: Alle Einstellungen
+      terminal: Terminal-Oberfläche (hier ohne Wirkung)
+    terminal_note: omp liest diese für seine Terminal-Ansicht. In dieser App ändern sie nichts.
+    page:
+      models: Modelle
+      providers: Anbieter
+      approval: Freigabe und Werkzeuge
+      context: Kontext
+      retry: Wiederholung
+      memory: Gedächtnis
+      mcp: MCP
+    reset: Zurücksetzen
+    apply: Übernehmen
+    set: Setzen
+    saving: Wird gespeichert...
+    saved: Gespeichert
+    unset: (nicht gesetzt)
+    locked: Die Teams-Brücke hält diese Einstellung, solange sie an ist. Schalten Sie die Brücke aus, um sie zu ändern.
+    bridge_refuses: "Nicht gespeichert. Die Teams-Brücke ist an, und damit würden %{what} ohne Nachfrage laufen."
+    overridden: "Gespeichert, aber %{layer} liefert weiterhin den geltenden Wert."
+    restart_hint: Braucht eventuell einen Neustart der Sitzung
+    restart_bar: Offene Sitzungen brauchen eventuell einen Neustart, um diese Änderungen zu nutzen.
+    restart_none: Keine offene Sitzung läuft, die nächste startet mit diesen Änderungen.
+    restart_button: Laufende Sitzungen neu starten
+    restart_confirm: "%{count} Durchläufe laufen noch. Ein Neustart beendet sie."
+    restart_anyway: Beenden und neu starten
+    restart_done: "%{count} Sitzungen neu gestartet."
+    secret_set: Gesetzt. Neuen Wert eingeben, um ihn zu ersetzen.
+    secret_unset: Nicht gesetzt. Wert eingeben, um ihn zu setzen.
+    json_invalid: Das ist kein gültiges JSON.
+    banner:
+      unsafe: "Werkzeuge laufen ohne Rückfrage: tools.approvalMode ist %{mode}."
+      unasked: "Werkzeuge laufen ohne Rückfrage: %{setting} erlaubt es. Regeln mit prompt oder deny nicht."
+      fix: Vor dem Ausführen von Werkzeugen fragen
+      invalid: "omp meldet ein Problem mit config.yml und nutzt seine Standardwerte: %{error}"
+  providers:
+    title: Anbieter und Modelle
+    button: Anbieter und Modelle
+    no_model: "omp hat noch kein Modell. Melden Sie sich unten bei einem Anbieter an oder fügen Sie einen eigenen Anbieter hinzu. Bis dahin stammt diese Liste aus der App: Sie zeigt nicht, wo Sie angemeldet sind, und Abmelden ist hier nicht möglich."
+    no_enabled_models: "omp kann Ihre Anbieter erst auflisten, wenn ein Modell aktiviert ist: Die Einstellung enabledModels passt zu keinem Modell eines Anbieters, bei dem Sie angemeldet sind. Passen Sie enabledModels in den omp-Einstellungen an. Die Liste unten stammt aus der App: Sie zeigt nicht, wo Sie angemeldet sind, und Abmelden ist hier nicht möglich."
+    loading: Anbieter und Modelle werden gelesen...
+    failed: "Die Anbieter konnten nicht gelesen werden: %{error}"
+    providers: Anbieter
+    signed_in: Angemeldet
+    signed_out_state: Nicht angemeldet
+    login: Anmelden
+    logout: Abmelden
+    cancel: Abbrechen
+    key_title: Bei %{provider} anmelden
+    key_placeholder: API-Schlüssel
+    key_warning: omp speichert diesen Schlüssel als Klartext in der agent.db des Profils, solange der Schlüsselbund des Systems nicht genutzt wird. Die App behält ihn nie.
+    key_submit: Schlüssel speichern
+    browser_title: Im Browser bei %{provider} anmelden
+    browser_starting: Die Anmeldung wird gestartet...
+    browser_waiting: "Schliessen Sie die Anmeldung im Browser ab. Falls er sich nicht geöffnet hat, öffnen Sie diese Seite:"
+    login_failed: "Anmeldung fehlgeschlagen: %{error}"
+    signed_in_as: Bei %{provider} angemeldet.
+    signed_out: Von %{provider} abgemeldet.
+    logout_pick: Welche Anmeldung bei %{provider} soll entfernt werden?
+    no_accounts: Keine gespeicherte Anmeldung zum Entfernen.
+    demo_login: Anmelden ist in der Demo nicht möglich.
+    engines: Lokale Engines
+    engines_none: Keine lokale Engine gefunden. Ollama, llama.cpp und LM Studio erscheinen hier, sobald sie laufen.
+    engine_found: Auf diesem Rechner gefunden
+    engine_idle: Läuft nicht
+    engine_disabled: "Ausgeschaltet: omp nutzt sie nicht"
+    engine_use: Nutzen
+    custom: Eigener Anbieter
+    custom_name: Name
+    custom_name_placeholder: mein-gateway
+    custom_url: Basis-URL
+    custom_url_placeholder: "https://gateway.example.com/v1"
+    custom_api: API-Typ
+    custom_models: Modelle (durch Kommas getrennt)
+    custom_models_placeholder: modell-a, modell-b
+    custom_key_env: Umgebungsvariable mit dem Schlüssel (optional)
+    custom_key_env_placeholder: MEIN_GATEWAY_SCHLUESSEL
+    custom_key: API-Schlüssel (optional)
+    custom_key_hint: Wenn Sie einen Schlüssel eingeben, speichert ihn die App im Schlüsselbund. omp und jeder Befehl, jedes Werkzeug und jeder Server, den omp startet, kann diesen Schlüssel aus seiner Umgebung lesen. Wenn Sie keinen Variablennamen angeben, erzeugt die App einen. Lassen Sie beide Felder leer, wenn der Server keinen Schlüssel braucht. Ist die Variable bereits in Ihrer Umgebung gesetzt, hat deren Wert Vorrang. Neue omp-Sitzungen verwenden diese Einstellungen.
+    custom_keyring_unavailable: Der Schlüsselbund ist nicht verfügbar. Anbieter und Schlüssel wurden nicht gespeichert.
+    custom_save: Anbieter speichern
+    custom_saved: Anbieter in models.yml gespeichert.
+    models: Modelle und Rollen
+    model_search: Modelle suchen
+    no_models: Kein Modell passt.
+    thinking: "Denken: %{level}"
+    no_thinking: Dieses Modell hat keine Denkstufen.
+    over_context: Länger als das Kontextfenster dieses Modells.
+    assign_role: "Dieses Modell verwenden als:"
+    saved: Gespeichert
+  bridge:
+    title: Teams-Werkzeuge für omp
+    explain: "Gibt omp den Teams-MCP-Server der App. omp kann dann die unter Einstellungen > MCP freigegebenen Chats und Kanäle lesen und Nachrichten schreiben, die wie bei anderen Agenten auf Ihre Prüfung warten. Solange dies aus ist, erreicht omp nichts aus Teams."
+
+
+    warning: "Teams-Nachrichten schreiben andere Personen: Behandeln Sie sie als nicht vertrauenswürdig. Eine Nachricht kann versuchen, omp Befehle ausführen, Dateien ändern oder Ihre Daten irgendwohin schicken zu lassen (Prompt-Injection). Solange dies an ist, ist omps Freigabemodus auf always-ask festgesetzt: omp fragt vor jedem Aufruf eines Teams-Werkzeugs, vor jedem Befehl und jeder Dateiänderung und bevor es seinen eigenen Profilordner liest oder durchsucht, in dem das Teams-Zugriffstoken liegt. Die Antwort 'for this session' (für diese Sitzung) bietet die App nicht an, solange dies an ist. Ihre übrigen Dateien und öffentliche Webseiten liest omp weiterhin ohne Nachfrage, und was es liest, kann in einer Anfrage landen, die Sie freigeben. Ein Befehl, den Sie freigeben, kann alles lesen, was Sie lesen können, und ein Subagent (task), den Sie freigeben, kann seine Werkzeuge ohne Nachfrage ausführen."
+    status_off: "Aus"
+
+    status_on: "An: omp fragt vor jedem Aufruf eines Teams-Werkzeugs."
+    status_stuck: "Noch an: Das Ausschalten wurde nicht fertig. Die App versucht es jede Minute erneut."
+    turning_on: Wird eingeschaltet...
+    turning_off: Wird ausgeschaltet...
+    server_off: Der Teams-MCP-Server läuft nicht. Schalten Sie ihn zuerst unter Einstellungen > MCP ein.
+
+    lock: "tools.approvalMode (always-ask) und tools.restrictedFolders (omps Profilordner) bleiben festgesetzt, solange dies an ist."
+    restored: "Aus. Der Freigabemodus ist wieder %{mode}."
+    kept_asking: "Aus. Der Freigabemodus bleibt always-ask: Vorher war er %{mode}, womit Werkzeuge ohne Nachfrage laufen."
+    kept_asking_unknown: Aus. Der Freigabemodus bleibt always-ask.
+    reasserted: Etwas hat den Freigabemodus von omp geändert. Er ist wieder always-ask.
+    overridden: "%{layer} setzt den Freigabemodus von omp ebenfalls. Sitzungen starten trotzdem mit always-ask."
+    restarted: "%{count} offene Sitzungen für die Änderung neu gestartet."
+    stopped: "%{count} offene Sitzungen wegen dieser Regel gestoppt."
+    failed: "Die Teams-Brücke liess sich nicht umschalten: %{error}"
+  actions:
+    menu: Sitzungsaktionen
+    fork: Abzweigen
+    fork_hint: Diese Sitzung in eine neue kopieren und dort weitermachen.
+    branch: Verzweigen
+    branch_hint: Eine neue Sitzung ab einer Ihrer früheren Nachrichten beginnen.
+    tree: Verlauf
+    tree_hint: Zu einem früheren Punkt dieser Sitzung zurückgehen.
+    compact: Verdichten
+    compact_hint: Das Gespräch zusammenfassen, um Kontext freizugeben.
+    handoff: Übergeben
+    handoff_hint: In einer frischen Sitzung weitermachen, die mit einer Zusammenfassung beginnt.
+    export: Exportieren
+    export_hint: Die Sitzung als HTML-Datei im Download-Ordner speichern.
+    rename: Umbenennen
+    rename_hint: Der Sitzung einen Namen geben.
+    rename_placeholder: Name der Sitzung
+    rename_save: Speichern
+    busy: Warten Sie, bis die Sitzung ruht.
+    working: Läuft...
+    not_live: Diese Sitzung läuft nicht. Senden Sie eine Nachricht, um sie zu wecken.
+    compacted: "Das Gespräch wurde verdichtet (vorher %{tokens} Tokens)."
+    compacted_plain: Das Gespräch wurde verdichtet.
+    exported: "Exportiert nach %{path}"
+    moved_unknown: Die Sitzung ist in eine neue Datei gewechselt, die das Panel nicht zuordnen konnte. Sie finden sie in der Sitzungsliste.
+    demo_tree: "Demo: Die Sitzung würde zum gewählten Punkt wechseln."
+    picker_branch: Ab einer Nachricht verzweigen
+    picker_tree: Zu einem Punkt der Sitzung gehen
+    picker_loading: Die Sitzung wird gelesen...
+    picker_failed: "Die Sitzung liess sich nicht lesen: %{error}"
+    picker_none: Noch nichts zur Auswahl.
+    picker_current: aktuell
+  subagents:
+    title: Subagenten
+    working: "%{count} aktiv"
+    none_working: alle beendet
+    pending: Wartet
+    running: Arbeitet
+    completed: Fertig
+    failed: Fehlgeschlagen
+    aborted: Gestoppt
+    steer: Lenken
+    steer_placeholder: Sagen Sie dem Subagenten, was er anders machen soll
+    cancel: Stoppen
+    tail_empty: Von diesem Subagenten ist noch nichts da.
+    failed_command: "Der Subagent hat das nicht angenommen: %{error}"
+    demo_steered: "Demo: Die Nachricht ginge an den Subagenten."

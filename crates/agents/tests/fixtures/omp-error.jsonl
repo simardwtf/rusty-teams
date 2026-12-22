@@ -1,0 +1,7 @@
+{"type":"session","version":3,"id":"00000000-0000-4000-8000-000000000002","cwd":"/scratch"}
+{"type":"message_end","message":{"role":"assistant","content":[],"stopReason":"error","errorId":135168,"errorMessage":"Couldn't connect to 127.0.0.1:9 (connection refused). Check that the server is running and reachable."}}
+{"type":"auto_retry_start","attempt":1,"maxAttempts":10,"delayMs":447.4430905083808,"errorMessage":"Couldn't connect to 127.0.0.1:9 (connection refused). Check that the server is running and reachable.","errorId":135168}
+{"type":"agent_end","messages":[{"role":"user","content":[{"type":"text","text":"hi"}]},{"role":"assistant","content":[],"stopReason":"error","errorId":135168,"errorMessage":"Couldn't connect to 127.0.0.1:9 (connection refused). Check that the server is running and reachable."}],"isTerminal":false,"yielded":false}
+{"type":"message_end","message":{"role":"assistant","content":[],"stopReason":"error","errorId":135168,"errorMessage":"Couldn't connect to 127.0.0.1:9 (connection refused). Check that the server is running and reachable."}}
+{"type":"auto_retry_start","attempt":2,"maxAttempts":10,"delayMs":939.5160033196173,"errorMessage":"Couldn't connect to 127.0.0.1:9 (connection refused). Check that the server is running and reachable.","errorId":135168}
+{"type":"agent_end","messages":[{"role":"assistant","content":[],"stopReason":"error","errorId":135168,"errorMessage":"Couldn't connect to 127.0.0.1:9 (connection refused). Check that the server is running and reachable."}],"isTerminal":false,"yielded":false}

@@ -304,8 +304,11 @@ dependencies = [
  "image",
  "log",
  "objc2 0.6.5",
+ "omp",
  "regex",
  "rustc-hash 2.1.5",
+ "scraper",
+ "serde",
  "serde_json",
  "session",
  "store",
@@ -617,6 +620,7 @@ dependencies = [
  "keyring",
  "log",
  "mcp",
+ "omp",
  "regex",
  "reqwest 0.13.5",
  "serde",
@@ -7058,6 +7062,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ff76201f031d8863c38aa7f905eca4f53abbfa15f609db4277d44cd8938f33fe"
 dependencies = [
  "memchr",
+]
+
+[[package]]
+name = "omp"
+version = "0.11.0"
+dependencies = [
+ "base64 0.22.1",
+ "libc",
+ "serde",
+ "serde-saphyr",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "uuid",
+ "zeroize",
 ]
 
 [[package]]

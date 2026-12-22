@@ -1,0 +1,9 @@
+4477 |       case "missing":
+4478 |         return null;
+4479 |       case "loaded":
+4480 |         return s.settings;
+4481 |       case "invalid":
+4482 |         throw new Error(`Settings config is invalid: ${e}${s.backupPath ? ` (moved to ${s.backupPath})` : ""}: ${String(s.error)}`);
+                              ^
+error: Settings config is invalid: /profile/agent/config.yml (moved to /profile/agent/config.yml.broken-1): SyntaxError: YAML Parse error: Multiline implicit key
+      at #Ve (/$bunfs/root/chunks/packages/coding-agent/src/cli-c2t6vx1n.js:4482:24)

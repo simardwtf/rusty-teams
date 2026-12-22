@@ -150,7 +150,7 @@ fn available_environments(windows: bool) -> impl Iterator<Item = (String, Enviro
         .filter(move |(_, environment)| windows || matches!(environment, Environment::Host))
 }
 
-fn output_choices() -> [(String, OutputFormat); 3] {
+fn output_choices() -> [(String, OutputFormat); 4] {
     [
         (
             tr("agents.settings.output_claude"),
@@ -160,6 +160,7 @@ fn output_choices() -> [(String, OutputFormat); 3] {
             tr("agents.settings.output_copilot"),
             OutputFormat::CopilotJsonl,
         ),
+        (tr("agents.settings.output_omp"), OutputFormat::OmpJson),
         (tr("agents.settings.output_text"), OutputFormat::Text),
     ]
 }
@@ -623,6 +624,21 @@ impl AgentsSettings {
                     args_problem,
                 )
                 .into_any_element(),
+                {
+                    let warns = settings.agents.iter().any(|agent| {
+                        agent.id == action.agent_id && action.warns_unscoped_writes(agent)
+                    });
+                    if warns {
+                        div()
+                            .w_full()
+                            .text_size(px(12.))
+                            .text_color(theme::red_soft())
+                            .child(tr("agents.settings.omp_build_warning"))
+                            .into_any_element()
+                    } else {
+                        div().into_any_element()
+                    }
+                },
                 h_flex()
                     .w_full()
                     .justify_end()

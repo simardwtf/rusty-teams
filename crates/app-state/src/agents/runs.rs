@@ -190,6 +190,7 @@ fn can_resume(settings: &AgentSettings, run: &AgentRun) -> bool {
 }
 
 fn remove_stale_mcp_configs() {
+    agents::remove_stale_omp_configs();
     let Some(directory) = mcp_config_directory() else {
         return;
     };

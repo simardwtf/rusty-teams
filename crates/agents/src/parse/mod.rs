@@ -1,5 +1,6 @@
 mod claude;
 mod copilot;
+mod omp;
 mod text;
 
 use std::time::Duration;
@@ -39,6 +40,7 @@ impl OutputParser {
         match self.format {
             OutputFormat::ClaudeStreamJson => claude::parse_line(line),
             OutputFormat::CopilotJsonl => copilot::parse_line(line, &mut self.last_text),
+            OutputFormat::OmpJson => omp::parse_line(line),
             OutputFormat::Text => text::parse_line(line, &mut self.all_output),
         }
     }
@@ -46,7 +48,9 @@ impl OutputParser {
     pub fn finish(&mut self) -> Vec<RunEvent> {
         match self.format {
             OutputFormat::Text => text::finish(&self.all_output),
-            OutputFormat::ClaudeStreamJson | OutputFormat::CopilotJsonl => Vec::new(),
+            OutputFormat::ClaudeStreamJson | OutputFormat::CopilotJsonl | OutputFormat::OmpJson => {
+                Vec::new()
+            }
         }
     }
 }

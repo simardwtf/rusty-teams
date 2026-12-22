@@ -21,9 +21,10 @@ pub use context::{
 pub use desktop_sessions::{DesktopSession, desktop_sessions};
 pub use inbox::{DeliveryError, deliver, inbox_frame};
 pub use invocation::{
-    Invocation, InvocationError, McpEndpoint, RunPlan, build_invocation, kill_process_invocation,
-    linux_path, open_session_invocation, resume_invocation, supports_resume,
-    version_check_invocation, wsl_path, wsl_stop_invocation, wsl_unc_distro,
+    Invocation, InvocationError, McpEndpoint, OmpProjectConfig, RunPlan, build_invocation,
+    kill_process_invocation, linux_path, open_session_invocation, remove_stale_omp_configs,
+    resume_invocation, supports_resume, version_check_invocation, wsl_path, wsl_stop_invocation,
+    wsl_unc_distro,
 };
 pub use parse::{OutputParser, RunEvent, parse_line};
 pub use profile::{AgentBackend, AgentProfile, Environment, OutputFormat};

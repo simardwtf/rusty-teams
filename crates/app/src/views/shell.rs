@@ -291,6 +291,7 @@ pub struct AppShell {
     quick_pane: Entity<QuickViewPane>,
     manage_team_page: Entity<ManageTeamPage>,
     calls_page: Entity<CallsPage>,
+    omp_panel: Entity<crate::omp::OmpPanel>,
     calendar_shown: bool,
     calls_shown: bool,
     shown_quick_view: Option<QuickView>,
@@ -337,7 +338,10 @@ pub struct AppShell {
 }
 
 fn covers_conversation(tab: SidebarTab) -> bool {
-    matches!(tab, SidebarTab::Calendar | SidebarTab::Calls)
+    matches!(
+        tab,
+        SidebarTab::Calendar | SidebarTab::Calls | SidebarTab::Omp
+    )
 }
 
 fn shell_event(event: &AppEvent) -> bool {
@@ -547,6 +551,7 @@ impl AppShell {
                 }),
             },
         );
+        let omp_panel = cx.new(|cx| crate::omp::OmpPanel::new(state.clone(), window, cx));
         let calendar = cx.new(|cx| CalendarView::new(state.clone(), cx));
         let rail = cx.new(|cx| RailView::new(state.clone(), activity.clone(), sidebar.clone(), cx));
         let conversation = cx.new(|cx| ConversationView::new(state.clone(), window, cx));
@@ -667,6 +672,7 @@ impl AppShell {
             quick_pane,
             manage_team_page,
             calls_page,
+            omp_panel,
             calendar_shown: false,
             calls_shown: false,
             shown_quick_view: None,
@@ -1533,6 +1539,11 @@ impl AppShell {
                     }),
             )
             .child(match () {
+                _ if self.sidebar.read(cx).tab() == SidebarTab::Omp => self
+                    .omp_panel
+                    .clone()
+                    .cached(StyleRefinement::default().flex_1().min_w_0().h_full())
+                    .into_any_element(),
                 _ if calls_open => self
                     .calls_page
                     .clone()
@@ -1641,14 +1652,15 @@ impl Render for AppShell {
         let splash = self.render_splash(window, cx);
         let calendar_open = calendar_tab;
         let calls_open = calls_tab;
-        let show_sidebar = !calendar_open && !calls_open;
+        let omp_open = self.sidebar.read(cx).tab() == SidebarTab::Omp;
+        let show_sidebar = !calendar_open && !calls_open && !omp_open;
         let quick_view_open = chats_tab && self.state.read(cx).quick_view.is_some();
         let manage_team_open =
             !calendar_tab && !calls_tab && self.state.read(cx).manage_team.is_some();
         self.sync_shown(
             calendar_open,
             calls_open,
-            calendar_open || calls_open || quick_view_open || manage_team_open,
+            calendar_open || calls_open || omp_open || quick_view_open || manage_team_open,
             cx,
         );
         let show_apps = rail_folded.then(|| self.show_apps_button(cx));
@@ -1778,6 +1790,11 @@ impl Render for AppShell {
                 this.close_lightbox(window, cx);
                 this.sidebar
                     .update(cx, |sidebar, cx| sidebar.show_agents(cx));
+            }))
+            .on_action(cx.listener(|this, _: &crate::omp::OpenOmp, window, cx| {
+                this.close_lightbox(window, cx);
+                this.sidebar
+                    .update(cx, |sidebar, cx| sidebar.open_tab(SidebarTab::Omp, cx));
             }))
             .on_action(cx.listener(|this, _: &OpenChatsTab, window, cx| {
                 this.close_lightbox(window, cx);

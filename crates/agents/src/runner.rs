@@ -153,6 +153,20 @@ pub async fn run(
     stop: oneshot::Receiver<()>,
 ) -> RunOutcome {
     let cleanup = plan.cleanup.clone();
+    let _omp_config = match plan
+        .omp_config
+        .as_ref()
+        .map(crate::invocation::write_omp_project_config)
+        .transpose()
+    {
+        Ok(guard) => guard,
+        Err(error) => {
+            for path in cleanup {
+                let _ = std::fs::remove_file(path);
+            }
+            return failed(error.to_string(), Vec::new(), None);
+        }
+    };
     let outcome = run_plan(plan, format, events, stop).await;
     for path in cleanup {
         let _ = std::fs::remove_file(path);

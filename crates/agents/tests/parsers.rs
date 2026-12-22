@@ -126,3 +126,131 @@ fn claude_api_error_without_a_delay_has_no_retry_time() {
         }]
     );
 }
+
+fn omp_line(value: serde_json::Value) -> String {
+    value.to_string()
+}
+
+#[test]
+fn omp_fixture() {
+    let events = parse_fixture(OutputFormat::OmpJson, "omp-json.jsonl");
+    let position = |wanted: &RunEvent| events.iter().position(|event| event == wanted);
+    let session = position(&RunEvent::SessionId(
+        "00000000-0000-4000-8000-000000000001".to_string(),
+    ))
+    .expect("session id");
+    let step = position(&RunEvent::Step("read: skill://brainstorming".to_string()))
+        .expect("step for the tool call");
+    let last = events.len() - 1;
+    assert_eq!(session, 0);
+    assert!(session < step && step < last);
+    assert_eq!(
+        events[last],
+        RunEvent::Final("Domain skills: none\nok".to_string())
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event, RunEvent::Final(_)))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn omp_failure_becomes_failed() {
+    let events = parse_fixture(OutputFormat::OmpJson, "omp-error.jsonl");
+    let message = "Couldn't connect to 127.0.0.1:9 (connection refused). Check that the server is running and reachable.";
+    assert!(events.contains(&RunEvent::Failed(message.to_string())));
+    assert!(events.contains(&RunEvent::ApiRetry {
+        message: message.to_string(),
+        retry_in: Some(Duration::from_secs_f64(0.4474430905083808)),
+    }));
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, RunEvent::Final(_)))
+    );
+    let aborted = omp_line(serde_json::json!({
+        "type": "message_end",
+        "message": {"role": "assistant", "content": [], "stopReason": "aborted",
+                    "errorMessage": "Previous OMP process exited before completing the turn."}
+    }));
+    assert_eq!(
+        parse_line(OutputFormat::OmpJson, &aborted),
+        vec![RunEvent::Failed(
+            "Previous OMP process exited before completing the turn.".to_string()
+        )]
+    );
+    let silent = omp_line(serde_json::json!({
+        "type": "agent_end", "isTerminal": true,
+        "messages": [{"role": "assistant", "content": [{"type": "thinking", "thinking": "x"}], "stopReason": "stop"}]
+    }));
+    assert!(matches!(
+        parse_line(OutputFormat::OmpJson, &silent).as_slice(),
+        [RunEvent::Failed(_)]
+    ));
+}
+
+#[test]
+fn omp_streaming_deltas_do_not_duplicate_the_final_text() {
+    let events = parse_fixture(OutputFormat::OmpJson, "omp-json.jsonl");
+    let texts: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            RunEvent::Text(text) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(texts, ["Domain skills: none\nok"]);
+    let delta = omp_line(serde_json::json!({
+        "type": "message_update",
+        "assistantMessageEvent": {"type": "text_delta", "contentIndex": 1, "delta": "ok"}
+    }));
+    assert!(parse_line(OutputFormat::OmpJson, &delta).is_empty());
+    let retrying = omp_line(serde_json::json!({
+        "type": "agent_end", "isTerminal": false,
+        "messages": [{"role": "assistant", "content": [{"type": "text", "text": "partial"}], "stopReason": "stop"}]
+    }));
+    assert!(parse_line(OutputFormat::OmpJson, &retrying).is_empty());
+}
+
+#[test]
+fn omp_unknown_and_garbage_lines_are_ignored() {
+    for line in [
+        "",
+        "not json",
+        "[1,2]",
+        r#"{"type":"advisor_cost_changed"}"#,
+        r#"{"type":"future_event","x":1}"#,
+        r#"{"no_type":true}"#,
+        r#"{"type":"message_end","message":{"role":"user","content":[{"type":"text","text":"hi"}]}}"#,
+        r#"{"type":"message_end"}"#,
+        r#"{"type":"session"}"#,
+    ] {
+        assert!(parse_line(OutputFormat::OmpJson, line).is_empty(), "{line}");
+    }
+}
+
+#[test]
+fn omp_mcp_and_file_steps_are_labelled() {
+    let events = parse_fixture(OutputFormat::OmpJson, "omp-mcp.jsonl");
+    assert!(events.contains(&RunEvent::Step("read: note.txt".to_string())));
+    assert!(events.contains(&RunEvent::Step(
+        "bash: mcp__teams_write_message".to_string()
+    )));
+    assert_eq!(
+        events.last(),
+        Some(&RunEvent::Final("**pineapple**".to_string()))
+    );
+    let direct = omp_line(serde_json::json!({
+        "type": "tool_execution_start", "toolCallId": "c", "toolName": "mcp__teams_write_message",
+        "args": {"conversation_id": "19:abc", "session_id": "s"}
+    }));
+    assert_eq!(
+        parse_line(OutputFormat::OmpJson, &direct),
+        vec![RunEvent::Step(
+            "mcp__teams_write_message: 19:abc".to_string()
+        )]
+    );
+}

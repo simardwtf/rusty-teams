@@ -1,0 +1,105 @@
+# Providers `omp login` signs in to: id, tab, name. The `get_login_providers` answer of omp 19.8.1,
+# recorded in a throwaway profile: jq -r '.data.providers[] | [.id, .name] | @tsv' on the response frame.
+stencil	Stencil
+google-ai-ultra	Sign in with Google (AI Ultra)
+google	Gemini API key
+openai-codex	ChatGPT Plus/Pro (Codex Subscription)
+openai-codex-device	ChatGPT Plus/Pro (Codex, headless/device)
+anthropic	Anthropic (Claude Pro/Max)
+anthropic-long-lived	Anthropic (Claude Pro/Max, 1-year token)
+zai	Z.AI (GLM Coding Plan · API key)
+zai-coding-plan	Z.AI (GLM Coding Plan · Sign in)
+zhipu-coding-plan	Zhipu Coding Plan (智谱)
+kimi-code-global	Kimi Code (Global)
+kimi-code	Kimi Code (China)
+moonshot	Moonshot (Kimi API)
+openrouter	OpenRouter
+github-copilot	GitHub Copilot
+cursor	Cursor (Claude, GPT, etc.)
+devin	Devin
+devin-cli	Devin (adopt CLI credentials)
+devin-windsurf	Devin (Windsurf Enterprise)
+antigravity-cli	Antigravity CLI (Gemini, Claude, GPT-OSS) (at your own risk)
+xai	xAI API
+xai-oauth	xAI Grok OAuth (SuperGrok or X Premium+)
+kiro	Kiro
+gitlab-duo	GitLab Duo Non-Agentic
+gitlab-duo-agent	GitLab Duo Agent
+alibaba-coding-plan	Alibaba Coding Plan
+alibaba-token-plan	QwenCloud Token Plan
+qwen-portal	Qwen Portal
+aiand	ai&
+abliteration	Abliteration
+arkanecloud	ArkaneCloud
+refuseless	Refuseless
+umans	Umans AI
+sakana	Sakana AI
+sambanova	SambaNova
+minimax-code	MiniMax Token Plan (International)
+minimax-code-cn	MiniMax Token Plan (China)
+xiaomi	Xiaomi MiMo
+xiaomi-token-plan-sgp	Xiaomi Token Plan (Singapore)
+xiaomi-token-plan-ams	Xiaomi Token Plan (Europe)
+xiaomi-token-plan-cn	Xiaomi Token Plan (China)
+firepass	Fire Pass (Fireworks subscription)
+fireworks	Fireworks
+cline-pass	ClinePass
+factory-droid	Factory Droid
+commandcode	Command Code
+charm-hyper	Charm Hyper
+deepseek	DeepSeek
+stepfun	StepFun
+muse-code	Muse Code (Subscription)
+meta	Meta Model API
+inception	Inception
+cerebras	Cerebras
+chutes	Chutes
+baseten	Baseten
+helmcode	Helmcode
+together	Together
+nvidia	NVIDIA
+novita	Novita
+deepinfra	DeepInfra
+huggingface	Hugging Face Inference
+perplexity	Perplexity (Pro/Max)
+modal	Modal
+qianfan	Qianfan
+venice	Venice
+siliconflow	SiliconFlow (Global)
+siliconflow-cn	SiliconFlow (China)
+synthetic	Synthetic
+nanogpt	NanoGPT
+wafer-serverless	Wafer Serverless (pay-as-you-go)
+coreweave	CoreWeave Serverless Inference
+vercel-ai-gateway	Vercel AI Gateway
+cloudflare-ai-gateway	Cloudflare AI Gateway
+cloudflare-workers-ai	Cloudflare Workers AI
+snowflake	Snowflake Cortex
+litellm	LiteLLM
+bifrost	Bifrost
+kilo	Kilo Gateway
+zenmux	ZenMux
+opencode-zen	OpenCode Console
+opencode-go	OpenCode Go
+tavily	Tavily
+kagi	Kagi
+exa	Exa
+parallel	Parallel
+typesafe	TypeSafe
+liquid	Liquid AI
+nace	Nace
+ollama	Ollama (Local OpenAI-compatible)
+ollama-cloud	Ollama Cloud
+lm-studio	LM Studio (Local OpenAI-compatible)
+llama.cpp	llama.cpp (Local OpenAI-compatible)
+vllm	vLLM (Local OpenAI-compatible)
+gmi-cloud	GMI Cloud
+singularityapi-dev	SingularityAPI
+singularityapi-tech	SingularityAPI Lanes
+coralbricks	CoralBricks
+coralbricks-subscription	CoralBricks Subscription
+modular	Modular
+mistral	Mistral
+scaleway	Scaleway
+otari	Otari
+verda	Verda

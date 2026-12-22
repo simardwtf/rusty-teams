@@ -30,6 +30,13 @@ const BUILD_ARGS: &str = "--permission-mode acceptEdits";
 /// the `teams` MCP server's tools, or file edits without asking (#518).
 const COPILOT_ANSWER_ARGS: &str = "--allow-tool=teams";
 const COPILOT_BUILD_ARGS: &str = "--allow-tool=write";
+/// omp's default approval mode is `yolo` and the Teams text is untrusted, so both modes are explicit.
+/// `write` auto-approves reads, writes and MCP tools (declared at the write tier) and refuses `bash`,
+/// which needs approval and has no UI in print mode. Answer drops every built-in tool, leaving only
+/// the `teams` MCP server; Build keeps the built-ins. `--only-mcp` keeps the user's other MCP
+/// servers (also auto-approved at that tier) out of the run.
+const OMP_ANSWER_ARGS: &str = "--approval-mode write --tools \"\" --only-mcp teams";
+const OMP_BUILD_ARGS: &str = "--approval-mode write --only-mcp teams";
 const LEGACY_ANSWER_ARGS: &str = "--allowedTools WebSearch,WebFetch,Read,Grep,Glob,mcp__teams";
 const LEGACY_BUILD_ARGS: &str = "--permission-mode auto";
 const LEGACY_WORKING_DIR: &str = "~";
@@ -39,11 +46,11 @@ const LEGACY_BUILD_TEMPLATE: &str = "{sender} asked me in the Teams chat \"{chat
 /// Codex has no tool allow-list flag; a read-only sandbox keeps an answer from changing anything.
 const CODEX_ANSWER_ARGS: &str = "--sandbox read-only";
 
-/// True when the command runs the Codex, Cursor or Antigravity CLI, which fail on Claude Code flags.
+/// True when the command runs the Codex, Cursor, Antigravity or omp CLI, which fail on Claude Code flags.
 fn rejects_claude_flags(command: &str) -> bool {
     matches!(
         program_name(command).as_str(),
-        "codex" | "cursor-agent" | "agent" | "agy"
+        "codex" | "cursor-agent" | "agent" | "agy" | "omp"
     )
 }
 
@@ -67,6 +74,12 @@ fn program_name(command: &str) -> String {
         .find_map(|suffix| name.strip_suffix(suffix))
         .unwrap_or(name);
     name.to_owned()
+}
+
+/// An omp profile by its output format or its program, so a hand-made `omp` agent with another
+/// output format still gets omp's approval flags instead of omp's `yolo` default.
+pub(crate) fn is_omp(profile: &AgentProfile) -> bool {
+    profile.output == OutputFormat::OmpJson || program_name(&profile.command) == "omp"
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -115,7 +128,7 @@ impl AgentAction {
     }
 
     /// The extra args to run with `profile`. The defaults are Claude Code flags; for
-    /// Copilot CLI an untouched default becomes its Copilot equivalent, and Codex,
+    /// Copilot CLI and omp an untouched default becomes their own equivalent, and Codex,
     /// Cursor and Antigravity get none, as they reject them. Args the user changed,
     /// and the defaults for any other program, are passed as they are.
     pub fn extra_args_for(&self, profile: &AgentProfile) -> &str {
@@ -123,6 +136,8 @@ impl AgentAction {
             (COPILOT_ANSWER_ARGS, COPILOT_BUILD_ARGS)
         } else if program_name(&profile.command) == "codex" {
             (CODEX_ANSWER_ARGS, "")
+        } else if is_omp(profile) {
+            (OMP_ANSWER_ARGS, OMP_BUILD_ARGS)
         } else if rejects_claude_flags(&profile.command) {
             ("", "")
         } else {
@@ -133,6 +148,23 @@ impl AgentAction {
             BUILD_ARGS => build,
             other => other,
         }
+    }
+
+    /// omp's Build arguments are `--approval-mode write` with the built-in
+    /// tools kept. That lets write and edit act anywhere the user can, not
+    /// only in the build folder, without asking. Answer drops those tools,
+    /// so it does not.
+    pub fn warns_unscoped_writes(&self, profile: &AgentProfile) -> bool {
+        if !is_omp(profile) {
+            return false;
+        }
+        let args = self.extra_args_for(profile);
+        let parts: Vec<&str> = args.split_whitespace().collect();
+        let write = parts
+            .windows(2)
+            .any(|pair| *pair == ["--approval-mode", "write"]);
+        let tools_dropped = parts.windows(2).any(|pair| pair[0] == "--tools");
+        write && !tools_dropped
     }
 
     /// Default actions saved before 0.6.2 had web tools, the home folder and auto permissions; untouched ones get the safer defaults.
@@ -173,6 +205,7 @@ impl AgentAction {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::template::split_command;
 
     #[test]
     fn untouched_old_defaults_get_the_safer_ones() {
@@ -284,6 +317,98 @@ mod tests {
         ] {
             assert!(!rejects_claude_flags(command), "{command}");
         }
+    }
+
+    #[test]
+    fn omp_gets_its_own_default_flags() {
+        let omp = AgentProfile::omp_host();
+        let answer = AgentAction::answer_this("omp");
+        let build = AgentAction::build_this("omp");
+        let answer_args = answer.extra_args_for(&omp);
+        let build_args = build.extra_args_for(&omp);
+        assert_eq!(
+            split_command(answer_args),
+            [
+                "--approval-mode",
+                "write",
+                "--tools",
+                "",
+                "--only-mcp",
+                "teams"
+            ]
+        );
+        assert_eq!(
+            split_command(build_args),
+            ["--approval-mode", "write", "--only-mcp", "teams"]
+        );
+        for args in [answer_args, build_args, omp.command.as_str()] {
+            assert!(!args.contains("yolo"), "{args}");
+            assert!(!args.contains("auto-approve"), "{args}");
+            assert!(!args.contains("--allowedTools"), "{args}");
+            assert!(!args.contains("--permission-mode"), "{args}");
+        }
+        // The profile pins a non-yolo mode on its own, so an edited action cannot fall back to omp's yolo default.
+        assert!(omp.command.contains("--approval-mode always-ask"));
+        let edited = AgentAction {
+            extra_args: "--model x".to_string(),
+            ..AgentAction::answer_this("omp")
+        };
+        assert_eq!(edited.extra_args_for(&omp), "--model x");
+    }
+
+    #[test]
+    fn a_hand_made_omp_agent_with_another_format_still_gets_the_safe_flags() {
+        for output in [OutputFormat::Text, OutputFormat::ClaudeStreamJson] {
+            let profile = AgentProfile {
+                command: "/home/me/.local/bin/omp -p {prompt}".to_string(),
+                output,
+                ..AgentProfile::default()
+            };
+            let answer = AgentAction::answer_this("x");
+            let build = AgentAction::build_this("x");
+            assert_eq!(answer.extra_args_for(&profile), OMP_ANSWER_ARGS);
+            assert_eq!(build.extra_args_for(&profile), OMP_BUILD_ARGS);
+            assert!(!answer.extra_args_for(&profile).contains("yolo"));
+        }
+    }
+
+    #[test]
+    fn omp_build_warns_that_writes_are_not_limited_to_the_build_folder() {
+        let omp = AgentProfile::omp_host();
+        assert!(AgentAction::build_this("omp").warns_unscoped_writes(&omp));
+        assert!(!AgentAction::answer_this("omp").warns_unscoped_writes(&omp));
+        let claude = AgentProfile::claude_host();
+        assert!(!AgentAction::build_this("claude").warns_unscoped_writes(&claude));
+        let edited = AgentAction {
+            extra_args: "--model x".into(),
+            ..AgentAction::build_this("omp")
+        };
+        assert!(!edited.warns_unscoped_writes(&omp));
+    }
+    #[test]
+    fn omp_open_session_command_pins_the_approval_mode() {
+        let command = AgentProfile::omp_host().open_session_command;
+        if cfg!(windows) {
+            assert_eq!(
+                command,
+                "wt.exe -d {cwd} omp --approval-mode always-ask --resume {session_id}"
+            );
+        } else {
+            assert_eq!(command, "");
+        }
+    }
+
+    #[test]
+    fn omp_is_in_rejects_claude_flags() {
+        for command in [
+            "omp -p {prompt}",
+            "/home/me/.local/bin/omp -p",
+            r"C:\Users\me\AppData\Roaming\npm\OMP.CMD -p",
+            "omp.exe -p",
+        ] {
+            assert!(rejects_claude_flags(command), "{command}");
+        }
+        assert!(!rejects_claude_flags("ompx -p"));
     }
 
     #[test]

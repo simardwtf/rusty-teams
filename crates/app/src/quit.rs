@@ -194,7 +194,12 @@ pub(crate) fn settle(cx: &mut App) {
 
 /// Ends a quit. A quit macOS started (Dock menu, Apple Event, log out) waits for an
 /// answer: give it, and AppKit quits. Else quit.
-fn quit_now(cx: &mut App) {
+pub(crate) fn quit_now(cx: &mut App) {
+    // omp asks about a running turn and closes its children first; it
+    // comes back here when done.
+    if crate::omp::ask_before_quit(cx) {
+        return;
+    }
     #[cfg(target_os = "macos")]
     if crate::mac_terminate::reply(true, cx) {
         return;
@@ -203,7 +208,7 @@ fn quit_now(cx: &mut App) {
 }
 
 /// The user kept the app open, or the question could not show.
-fn cancel(cx: &mut App) {
+pub(crate) fn cancel(cx: &mut App) {
     set_phase(Phase::Idle, cx);
     #[cfg(target_os = "macos")]
     crate::mac_terminate::reply(false, cx);
@@ -220,7 +225,7 @@ fn current_step(cx: &App) -> Step {
 /// True when a quit now would not quit right away (question, or hang-up running).
 /// Callers that would otherwise quit themselves call [`request`] instead.
 pub fn would_ask(cx: &App) -> bool {
-    current_step(cx) != Step::QuitNow
+    current_step(cx) != Step::QuitNow || crate::omp::quit_would_ask(cx)
 }
 
 /// Quits, or during a call shows the question first, in the window `from` names.

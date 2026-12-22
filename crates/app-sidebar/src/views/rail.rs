@@ -3,6 +3,7 @@ use gpui_kit::component::{tooltip::Tooltip, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use super::app_hooks;
 use super::shortcuts::keys_for_label;
 use super::sidebar::{SidebarTab, SidebarView};
 use super::widgets::{RAIL_BADGE, badge_pill, filled_icon, icon};
@@ -205,6 +206,7 @@ impl RailView {
         if let Some(runs) = &runs {
             observations.push(cx.observe(runs, |_, _, cx| cx.notify()));
         }
+        observations.push(cx.observe_global::<app_hooks::OmpPending>(|_, cx| cx.notify()));
         RailView {
             state,
             activity,
@@ -284,7 +286,7 @@ impl Render for RailView {
         } else {
             None
         };
-        let items = rail_items(
+        let mut items = rail_items(
             activity_unread,
             unread_chats as usize,
             channel_dot,
@@ -293,6 +295,15 @@ impl Render for RailView {
             calls,
             agents,
         );
+        if show_agents {
+            items.push(RailItem {
+                tab: SidebarTab::Omp,
+                label: tr("omp.rail"),
+                shortcut_label: "Open OMP",
+                icon: IconName::Code,
+                badge: count_badge_for(app_hooks::omp_pending(cx)),
+            });
+        }
         v_flex()
             .debug_selector(|| "shell/islands/rail".into())
             .w(px(RAIL_WIDTH))

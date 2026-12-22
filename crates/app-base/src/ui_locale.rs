@@ -575,6 +575,30 @@ mod tests {
         }
     }
 
+    /// The omp panel addresses the user formally in German ("Sie"), as its
+    /// warnings do: no informal pronoun in any of its texts.
+    #[test]
+    fn ui_locale_german_omp_texts_address_the_user_formally() {
+        let german = &catalogs()["de"];
+        let informal: Vec<_> = german
+            .iter()
+            .filter(|(key, _)| key.starts_with("omp."))
+            .filter(|(_, value)| {
+                value
+                    .split(|c: char| !c.is_alphabetic())
+                    .map(str::to_lowercase)
+                    .any(|word| {
+                        matches!(word.as_str(), "du" | "dich" | "dir" | "euch")
+                            || word.starts_with("dein")
+                            || word.starts_with("euer")
+                            || word.starts_with("eure")
+                    })
+            })
+            .map(|(key, _)| key.as_str())
+            .collect();
+        assert!(informal.is_empty(), "informal address in: {informal:?}");
+    }
+
     #[test]
     fn shipped_languages_match_locale_files() {
         let mut files: Vec<_> = catalogs().into_keys().collect();
