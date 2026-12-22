@@ -4,7 +4,7 @@ date: 2026-12-18
 superseded-by:
 ---
 
-# ADR 0052: The OMP workspace runs omp as a sidecar with its own profile
+# ADR 0060: The OMP workspace runs omp as a sidecar with its own profile
 
 ## Context
 
