@@ -51,6 +51,7 @@ pub mod release_signature;
 pub mod remote_image;
 pub mod runtime;
 pub mod schedule_time;
+pub mod secret_clipboard;
 pub mod single_instance;
 pub mod start_flags;
 pub mod status_choice;
