@@ -413,6 +413,26 @@ async fn a_copy_on_the_page_arrives_as_copy() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_copy_of_nothing_is_not_reported() {
+    let Some(mut h) = open("copy.html").await else {
+        return;
+    };
+    h.pause(800).await;
+    // Nothing is selected: an empty copy must not replace what the user has on the clipboard.
+    h.click(100.0, 275.0);
+    h.pause(500).await;
+    h.click(100.0, 35.0);
+    let text = h
+        .next(|event| match event {
+            Event::Copy(secret) => Some(secret.expose().to_owned()),
+            _ => None,
+        })
+        .await;
+    assert_eq!(text, "p4ss-w0rd", "the empty copy was reported first");
+    h.session.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ctrl_x_arrives_as_one_copy() {
     let Some(mut h) = open("cut.html").await else {
         return;

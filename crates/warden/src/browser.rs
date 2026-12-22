@@ -1195,9 +1195,10 @@ impl Actor {
         };
         match report["k"].as_str() {
             Some("copy") => {
+                // A copy of nothing would only wipe what the user has on the clipboard.
                 if let Some(text) = report["text"]
                     .as_str()
-                    .filter(|text| text.len() <= MAX_COPY)
+                    .filter(|text| !text.is_empty() && text.len() <= MAX_COPY)
                 {
                     self.emit(Event::Copy(Secret::new(text.to_owned())));
                 }
