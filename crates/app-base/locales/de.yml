@@ -2817,8 +2817,8 @@ omp:
     opening: Sitzung wird geöffnet...
     crashed: omp wurde unerwartet beendet.
     restart: Neu starten
-    empty: Öffne links eine Sitzung oder starte eine neue.
-    start_hint: Sende eine Nachricht, um zu beginnen.
+    empty: Öffnen Sie links eine Sitzung oder starten Sie eine neue.
+    start_hint: Senden Sie eine Nachricht, um zu beginnen.
   composer:
     placeholder: Nachricht an omp
     steer: Lenken
@@ -2855,16 +2855,16 @@ omp:
     restore_title: Modell wählen
     folder: Ordner
     folder_placeholder: /pfad/zum/projekt
-    folder_required: Wähle den Ordner, in dem omp arbeitet.
-    folder_absolute: Gib den vollständigen Pfad des Ordners ein.
+    folder_required: Wählen Sie den Ordner, in dem omp arbeitet.
+    folder_absolute: Geben Sie den vollständigen Pfad des Ordners ein.
     recent: Zuletzt verwendete Ordner
     browse: Durchsuchen...
     model: Modell
     default_model: Standard des Profils
     current_model: "%{model} (aktuell)"
     pick_model: Modell wählen
-    model_required: Wähle ein Modell, um die Sitzung zu öffnen.
-    model_gone: "Das Modell %{model} der Sitzung ist nicht verfügbar. Öffne sie mit einem anderen Modell."
+    model_required: Wählen Sie ein Modell, um die Sitzung zu öffnen.
+    model_gone: "Das Modell %{model} der Sitzung ist nicht verfügbar. Öffnen Sie sie mit einem anderen Modell."
     models_loading: Modelle werden geladen...
     models_failed: "Die Modelle konnten nicht abgerufen werden: %{error}"
     models_none: Noch keine Modelle eingerichtet.
@@ -2874,7 +2874,7 @@ omp:
     not_ready: omp ist nicht bereit.
     no_folder: "Der Ordner %{path} existiert nicht."
     in_use: Ein anderes omp hat diese Sitzung geöffnet.
-    too_many: Zu viele Sitzungen sind beschäftigt. Stoppe oder schliesse zuerst eine.
+    too_many: Zu viele Sitzungen sind beschäftigt. Stoppen oder schliessen Sie zuerst eine.
     model_restore: "Das Modell %{model} der Sitzung ist nicht verfügbar."
     unsafe: "omp würde Werkzeuge ohne Nachfrage ausführen (tools.approvalMode ist %{mode})."
     open_timeout: omp hat die Sitzung nicht rechtzeitig geöffnet.
@@ -2886,10 +2886,10 @@ omp:
     no_model: "omp hat noch kein Modell. Unter Anbieter und Modelle bei einem Anbieter anmelden oder ein Modell hinzufügen."
     no_enabled_models: "Kein Modell passt zur omp-Einstellung enabledModels und gehört zu einem Anbieter, bei dem Sie angemeldet sind. enabledModels in den omp-Einstellungen anpassen oder bei einem erlaubten Anbieter anmelden."
 
-    bridge_allowed: "Die Teams-Brücke ist an, und die omp-Konfiguration dieses Ordners führt %{tools} ohne Nachfrage aus. Entferne diese tools.approval-Regel oder schalte die Brücke aus."
+    bridge_allowed: "Die Teams-Brücke ist an, und die omp-Konfiguration dieses Ordners führt %{tools} ohne Nachfrage aus. Entfernen Sie diese tools.approval-Regel oder schalten Sie die Brücke aus."
 
-    bridge_unprotected: "Die Teams-Brücke ist an, und die omp-Konfiguration dieses Ordners ersetzt tools.restrictedFolders ohne omps Profilordner; omp könnte das Zugriffstoken der Brücke dann ohne Nachfrage lesen. Nimm den Profilordner in diese Liste auf, entferne die Einstellung aus der Konfiguration des Ordners oder schalte die Brücke aus."
-    bridge_bash_allowed: "Die Teams-Brücke ist an, und die omp-Konfiguration dieses Ordners lässt diese Befehle ohne Nachfrage laufen: %{patterns}. Entferne diese bash.patterns-Regeln mit allow oder schalte die Brücke aus."
+    bridge_unprotected: "Die Teams-Brücke ist an, und die omp-Konfiguration dieses Ordners ersetzt tools.restrictedFolders ohne omps Profilordner; omp könnte das Zugriffstoken der Brücke dann ohne Nachfrage lesen. Nehmen Sie den Profilordner in diese Liste auf, entfernen Sie die Einstellung aus der Konfiguration des Ordners oder schalten Sie die Brücke aus."
+    bridge_bash_allowed: "Die Teams-Brücke ist an, und die omp-Konfiguration dieses Ordners lässt diese Befehle ohne Nachfrage laufen: %{patterns}. Entfernen Sie diese bash.patterns-Regeln mit allow oder schalten Sie die Brücke aus."
   setup:
     locating: omp wird gesucht...
     not_found: omp ist nicht installiert
@@ -2902,7 +2902,7 @@ omp:
     unreadable_detail: "omp --version ist fehlgeschlagen, daher ist unklar, welches omp das ist."
     no_profile: Kein Ort für das omp-Profil
     no_profile_detail: Die App hat keinen Datenordner für ihr omp-Profil.
-    install: "Installiere omp %{version} oder neuer oder gib an, wo es liegt, und prüfe dann erneut."
+    install: "Installieren Sie omp %{version} oder neuer oder geben Sie an, wo es liegt, und prüfen Sie dann erneut."
     path: omp-Pfad (optional)
     path_placeholder: /pfad/zu/omp
     check: Erneut prüfen
@@ -3016,7 +3016,7 @@ omp:
     explain: "Gibt omp den Teams-MCP-Server der App. omp kann dann die unter Einstellungen > MCP freigegebenen Chats und Kanäle lesen und Nachrichten schreiben, die wie bei anderen Agenten auf Ihre Prüfung warten. Solange dies aus ist, erreicht omp nichts aus Teams."
 
 
-    warning: "Teams-Nachrichten schreiben andere Personen: Behandeln Sie sie als nicht vertrauenswürdig. Eine Nachricht kann versuchen, omp Befehle ausführen, Dateien ändern oder Ihre Daten irgendwohin schicken zu lassen (Prompt-Injection). Solange dies an ist, ist omps Freigabemodus auf always-ask festgesetzt: omp fragt vor jedem Aufruf eines Teams-Werkzeugs, vor jedem Befehl und jeder Dateiänderung und bevor es seinen eigenen Profilordner liest oder durchsucht, in dem das Teams-Zugriffstoken liegt. Die Antwort 'for this session' (für diese Sitzung) bietet die App nicht an, solange dies an ist. Ihre übrigen Dateien und öffentliche Webseiten liest omp weiterhin ohne Nachfrage, und was es liest, kann in einer Anfrage landen, die Sie freigeben. Ein Befehl, den du freigibst, kann alles lesen, was du lesen kannst, und ein Subagent (task), den du freigibst, kann seine Werkzeuge ohne Nachfrage ausführen."
+    warning: "Teams-Nachrichten schreiben andere Personen: Behandeln Sie sie als nicht vertrauenswürdig. Eine Nachricht kann versuchen, omp Befehle ausführen, Dateien ändern oder Ihre Daten irgendwohin schicken zu lassen (Prompt-Injection). Solange dies an ist, ist omps Freigabemodus auf always-ask festgesetzt: omp fragt vor jedem Aufruf eines Teams-Werkzeugs, vor jedem Befehl und jeder Dateiänderung und bevor es seinen eigenen Profilordner liest oder durchsucht, in dem das Teams-Zugriffstoken liegt. Die Antwort 'for this session' (für diese Sitzung) bietet die App nicht an, solange dies an ist. Ihre übrigen Dateien und öffentliche Webseiten liest omp weiterhin ohne Nachfrage, und was es liest, kann in einer Anfrage landen, die Sie freigeben. Ein Befehl, den Sie freigeben, kann alles lesen, was Sie lesen können, und ein Subagent (task), den Sie freigeben, kann seine Werkzeuge ohne Nachfrage ausführen."
     status_off: "Aus"
 
     status_on: "An: omp fragt vor jedem Aufruf eines Teams-Werkzeugs."
@@ -3051,13 +3051,13 @@ omp:
     rename_hint: Der Sitzung einen Namen geben.
     rename_placeholder: Name der Sitzung
     rename_save: Speichern
-    busy: Warte, bis die Sitzung ruht.
+    busy: Warten Sie, bis die Sitzung ruht.
     working: Läuft...
-    not_live: Diese Sitzung läuft nicht. Sende eine Nachricht, um sie zu wecken.
+    not_live: Diese Sitzung läuft nicht. Senden Sie eine Nachricht, um sie zu wecken.
     compacted: "Das Gespräch wurde verdichtet (vorher %{tokens} Tokens)."
     compacted_plain: Das Gespräch wurde verdichtet.
     exported: "Exportiert nach %{path}"
-    moved_unknown: Die Sitzung ist in eine neue Datei gewechselt, die das Panel nicht zuordnen konnte. Du findest sie in der Sitzungsliste.
+    moved_unknown: Die Sitzung ist in eine neue Datei gewechselt, die das Panel nicht zuordnen konnte. Sie finden sie in der Sitzungsliste.
     demo_tree: "Demo: Die Sitzung würde zum gewählten Punkt wechseln."
     picker_branch: Ab einer Nachricht verzweigen
     picker_tree: Zu einem Punkt der Sitzung gehen
@@ -3075,7 +3075,7 @@ omp:
     failed: Fehlgeschlagen
     aborted: Gestoppt
     steer: Lenken
-    steer_placeholder: Sag dem Subagenten, was er anders machen soll
+    steer_placeholder: Sagen Sie dem Subagenten, was er anders machen soll
     cancel: Stoppen
     tail_empty: Von diesem Subagenten ist noch nichts da.
     failed_command: "Der Subagent hat das nicht angenommen: %{error}"
