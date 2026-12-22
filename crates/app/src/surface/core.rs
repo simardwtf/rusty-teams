@@ -875,7 +875,10 @@ mod tests {
     fn a_gone_source_shows_retry_and_restarts() {
         let mut f = fixture();
         let mut host = FakeHost::default();
-        f.event(Event::Gone(Ended::NotStarted("The browser ended.".into())), &mut host);
+        f.event(
+            Event::Gone(Ended::NotStarted("The browser ended.".into())),
+            &mut host,
+        );
         assert_eq!(f.core.error(), Some("The browser ended."));
         assert!(!f.core.is_running());
         assert_eq!(f.seen.borrow().starts, 1);
@@ -925,7 +928,8 @@ mod tests {
             reads += 1;
             Some("secret".into())
         }));
-        f.core.mouse_down(1.0, 1.0, Button::Left, Modifiers::default());
+        f.core
+            .mouse_down(1.0, 1.0, Button::Left, Modifiers::default());
         f.core.mouse_move(2.0, 2.0, true, Modifiers::default());
         f.core.scroll(1.0, 1.0, 0.0, 3.0, Modifiers::default());
         f.core.commit("x");
@@ -1049,7 +1053,8 @@ mod tests {
         f.event(list(1), &mut host);
         assert_eq!(f.core.list().map(|l| l.highlighted), Some(1));
         // A click on the picture closes it and is not sent on.
-        f.core.mouse_down(5.0, 5.0, Button::Left, Modifiers::default());
+        f.core
+            .mouse_down(5.0, 5.0, Button::Left, Modifiers::default());
         assert_eq!(f.seen.borrow().selected, [(1, None)]);
         assert_eq!(f.inputs(), []);
         // Keys choose.
@@ -1076,9 +1081,11 @@ mod tests {
     fn a_pointer_drag_goes_on_outside_the_page_and_a_wheel_moves_the_other_way() {
         let mut f = fixture();
         f.core.mouse_move(1.0, 1.0, true, Modifiers::default());
-        f.core.mouse_down(1.0, 1.0, Button::Left, Modifiers::default());
+        f.core
+            .mouse_down(1.0, 1.0, Button::Left, Modifiers::default());
         f.core.mouse_move(900.0, 1.0, false, Modifiers::default());
-        f.core.mouse_up(900.0, 1.0, Button::Left, Modifiers::default());
+        f.core
+            .mouse_up(900.0, 1.0, Button::Left, Modifiers::default());
         f.core.mouse_move(901.0, 1.0, false, Modifiers::default());
         f.core.scroll(3.0, 4.0, 1.0, 20.0, Modifiers::default());
         let inputs = f.inputs();
@@ -1104,7 +1111,11 @@ mod tests {
         f.core.show_anyway();
         assert_eq!(visible(&f), [false, true, false, true]);
         f.core.set_covered(None);
-        assert_eq!(visible(&f), [false, true, false, true], "no change, nothing said");
+        assert_eq!(
+            visible(&f),
+            [false, true, false, true],
+            "no change, nothing said"
+        );
         // A surface started while covered is told at once; one started visible is not told.
         f.core.set_covered(Some(Cover::ScreenShare));
         f.core.stop();
@@ -1190,7 +1201,8 @@ mod tests {
         f.seen.borrow_mut().inputs.clear();
         f.core.set_focused(true);
         assert!(!f.core.key_down(&typed("a"), false, || None));
-        f.core.mouse_down(1.0, 1.0, Button::Left, Modifiers::default());
+        f.core
+            .mouse_down(1.0, 1.0, Button::Left, Modifiers::default());
         f.core.mouse_move(2.0, 2.0, true, Modifiers::default());
         f.core.commit("x");
         assert_eq!(f.inputs(), []);

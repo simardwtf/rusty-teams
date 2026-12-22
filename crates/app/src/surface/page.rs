@@ -443,14 +443,13 @@ impl SurfacePage {
                     this.update(cx, |page, _| {
                         let delta = event.delta.pixel_delta(px(SCROLL_LINE));
                         let (x, y) = page.position(event.position);
-                        page.core
-                            .scroll(
-                                x,
-                                y,
-                                f32::from(delta.x),
-                                f32::from(delta.y),
-                                modifiers(&event.modifiers),
-                            );
+                        page.core.scroll(
+                            x,
+                            y,
+                            f32::from(delta.x),
+                            f32::from(delta.y),
+                            modifiers(&event.modifiers),
+                        );
                     });
                 }
             }
@@ -988,7 +987,10 @@ mod tests {
             .unwrap();
         cx.run_until_parked();
         page.read_with(cx, |page, _| {
-            assert_eq!(page.core.error(), Some(crate::i18n::tr("surface.gone_crashed").as_str()));
+            assert_eq!(
+                page.core.error(),
+                Some(crate::i18n::tr("surface.gone_crashed").as_str())
+            );
             assert!(page.image.is_none(), "the last picture is dropped");
         });
         page.update(cx, |page, cx| {
@@ -1098,7 +1100,10 @@ mod tests {
             })
             .collect();
         assert_eq!(buttons.len(), 2, "{inputs:?}");
-        assert!(buttons.iter().all(|modifiers| modifiers.shift), "{buttons:?}");
+        assert!(
+            buttons.iter().all(|modifiers| modifiers.shift),
+            "{buttons:?}"
+        );
     }
 
     #[gpui_kit::test]

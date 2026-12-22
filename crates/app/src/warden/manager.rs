@@ -334,7 +334,9 @@ async fn run(
         Ok(started) => started,
         Err(failure) => {
             let _ = out
-                .send(Event::Gone(Ended::NotStarted(texts.for_failure(failure).to_owned())))
+                .send(Event::Gone(Ended::NotStarted(
+                    texts.for_failure(failure).to_owned(),
+                )))
                 .await;
             return;
         }
@@ -749,7 +751,10 @@ mod tests {
         source.set_visible(true);
         until("every call", || fake.calls.lock().unwrap().len() >= 4).await;
         let calls = fake.calls.lock().unwrap().clone();
-        assert_eq!(calls, ["resize 800x600", "visible false", "a", "visible true"]);
+        assert_eq!(
+            calls,
+            ["resize 800x600", "visible false", "a", "visible true"]
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]

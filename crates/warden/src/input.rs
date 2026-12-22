@@ -171,14 +171,9 @@ impl InputState {
                 }
             }
             // Off the page: hover states end, no element is under the pointer.
-            Input::Leave => vec![self.mouse(
-                "mouseMoved",
-                -1.0,
-                -1.0,
-                None,
-                0,
-                Modifiers::default(),
-            )],
+            Input::Leave => {
+                vec![self.mouse("mouseMoved", -1.0, -1.0, None, 0, Modifiers::default())]
+            }
             Input::Scroll {
                 x,
                 y,
