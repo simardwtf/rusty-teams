@@ -305,6 +305,10 @@ fn a_custom_key_is_refused_under_a_name_omp_or_the_runtime_already_reads() {
         "NODE_OPTIONS",
         "PI_SMOL_MODEL",
         "RUSTY_TEAMS_OMP_TREE",
+        "GITHUB_TOKEN",
+        "GH_TOKEN",
+        "DEEPSEEK_API_KEY",
+        "MOONSHOT_API_KEY",
     ] {
         assert!(models::reserved_variable(name), "{name}");
         let mut p = provider("lab");

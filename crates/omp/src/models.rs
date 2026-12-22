@@ -223,7 +223,7 @@ const RUNTIME_PREFIXES: &[&str] = &[
 /// What omp reads itself: the "Environment Variables" of `omp --help`,
 /// recorded from omp 19.8.9 (`real_omp.rs` checks it against the installed
 /// omp). A custom provider's key under one of these names would be offered
-/// to that provider or tool.
+/// to that provider or tool. The last entries are not in `omp --help`; omp 19.8.9 names them in its binary.
 const OMP_VARIABLES: &[&str] = &[
     "FOUNDRY_BASE_URL",
     "OPENAI_API_KEY",
@@ -270,6 +270,17 @@ const OMP_VARIABLES: &[&str] = &[
     "SOFYA_API_KEY",
     "FIRECRAWL_API_KEY",
     "TYPESAFE_API_KEY",
+    "GITHUB_TOKEN",
+    "GH_TOKEN",
+    "DEEPSEEK_API_KEY",
+    "MOONSHOT_API_KEY",
+    "SYNTHETIC_API_KEY",
+    "OLLAMA_CLOUD_API_KEY",
+    "CLOUDFLARE_AI_GATEWAY_API_KEY",
+    "NEURALWATT_API_KEY",
+    "KAGI_API_KEY",
+    "JINA_API_KEY",
+    "PARALLEL_API_KEY",
 ];
 /// omp's own settings and the vendor namespaces its providers read more of
 /// than `omp --help` lists (`ANTHROPIC_BASE_URL`, `AWS_ACCESS_KEY_ID`,
