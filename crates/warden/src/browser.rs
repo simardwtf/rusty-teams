@@ -171,7 +171,8 @@ impl Session {
     }
 
     /// A handle that ends the browser process at once, without closing it properly: for a quit
-    /// that cannot wait. Use it only while the session has not finished.
+    /// that cannot wait. After the session has finished it does nothing: it holds the process's
+    /// pidfd, which never names another process.
     pub fn killer(&self) -> impl Fn() + Send + Sync + 'static {
         let pidfd = self.pidfd.clone();
         move || {
@@ -285,11 +286,9 @@ fn arguments(config: &Config) -> Vec<OsString> {
     args
 }
 
-/// Takes the exclusive advisory lock of the profile, kept in a file next to it. Held until the
-/// returned file is dropped (or the process ends).
 /// The exclusive lock on `<profile>.lock` that a session holds while it uses the profile. A caller
 /// that changes the profile folder takes it first: it fails with [`StartError::InUse`] while a
-/// browser has the profile.
+/// browser has the profile. Held until the returned file is dropped or the process ends.
 pub fn lock_profile(profile: &Path) -> Result<std::fs::File, StartError> {
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
