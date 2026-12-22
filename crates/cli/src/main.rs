@@ -1,5 +1,6 @@
 mod cache_commands;
 mod chat_commands;
+mod files_caps;
 mod target;
 
 use std::path::PathBuf;
@@ -77,6 +78,17 @@ enum Command {
         #[arg(long)]
         database: Option<PathBuf>,
     },
+    /// Check which parts of the Graph files API the account may use (OneDrive, SharePoint, versions,
+    /// checkout) and write `files-caps.json` and `files-caps.md`. Reads only, unless `--scratch`.
+    FilesCaps {
+        /// Also create, edit, check out and delete one scratch file `rusty-teams-probe-<8 hex>.txt` in your
+        /// own OneDrive root. Only with the account owner's yes. Ctrl-C during the run can leave the file behind.
+        #[arg(long)]
+        scratch: bool,
+        /// Where the report goes; docs/research/ is local and untracked.
+        #[arg(long, default_value = "docs/research")]
+        out: PathBuf,
+    },
     /// Print new messages as they arrive, for one chat or channel or for all. Runs until Ctrl-C.
     Watch {
         chat: Option<String>,
@@ -133,6 +145,9 @@ async fn run(arguments: Arguments) -> BoxedResult<()> {
             message_id,
             database,
         } => chat_commands::delete(graph, database, &chat, &message_id).await?,
+        Command::FilesCaps { scratch, out } => {
+            files_caps::run(graph.session(), scratch, &out).await?
+        }
         Command::Watch { chat, database } => {
             chat_commands::watch(graph, database, chat.as_deref()).await?
         }

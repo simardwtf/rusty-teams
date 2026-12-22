@@ -46,6 +46,7 @@ app-viewers = { path = "crates/app-viewers" }
 app-widgets = { path = "crates/app-widgets" }
 agents = { path = "crates/agents" }
 session = { path = "crates/session" }
+files = { path = "crates/files" }
 graph = { path = "crates/graph" }
 store = { path = "crates/store" }
 mcp = { path = "crates/mcp" }
