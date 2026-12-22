@@ -330,11 +330,9 @@ async fn the_profile_is_private_and_no_port_listens() {
     h.session.close().await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn typed_and_composed_text_reaches_the_page_once() {
-    let Some(mut h) = open("typing.html").await else {
-        return;
-    };
+/// The typing page, shown at 640x400, with its text field focused.
+async fn typing_page() -> Option<Harness> {
+    let mut h = open("typing.html").await?;
     // A picture of the resized page arrives.
     h.next(|event| match event {
         Event::Frame(frame) if frame.width == 640 && frame.height == 400 => {
@@ -347,6 +345,14 @@ async fn typed_and_composed_text_reaches_the_page_once() {
     h.pause(300).await;
     h.click(100.0, 30.0);
     h.pause(300).await;
+    Some(h)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn typed_and_composed_text_reaches_the_page_once() {
+    let Some(h) = typing_page().await else {
+        return;
+    };
     h.key("a", true);
     h.session.send(Input::Text("a".into()));
     h.key("a", false);
@@ -355,19 +361,34 @@ async fn typed_and_composed_text_reaches_the_page_once() {
     h.wait_log("v:aê").await;
     h.pause(300).await;
     let log = h.site.log.lock().unwrap().clone();
-    assert_eq!(
-        log.iter().filter(|entry| *entry == "kd:a").count(),
-        1,
-        "{log:?}"
-    );
-    let values: Vec<&String> = log.iter().filter(|entry| entry.starts_with("v:")).collect();
-    assert_eq!(values.last().map(|v| v.as_str()), Some("v:aê"), "{log:?}");
-    assert!(
-        values
-            .iter()
-            .all(|v| ["v:a", "v:a^", "v:aê"].contains(&v.as_str())),
-        "text was inserted twice: {log:?}"
-    );
+    assert_eq!(log, ["kd:a", "v:a", "v:a^", "v:aê"]);
+    h.session.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_burst_of_input_reaches_the_page_in_the_order_sent() {
+    let Some(h) = typing_page().await else {
+        return;
+    };
+    let mut value = String::new();
+    let mut expected = Vec::new();
+    let mut send = |input: Input, typed: &str, shown: &str| {
+        h.session.send(input);
+        value.push_str(typed);
+        expected.push(format!("v:{value}{shown}"));
+    };
+    for letter in ["v", "a", "u", "l", "t"] {
+        send(Input::Text(letter.into()), letter, "");
+    }
+    send(Input::Preedit("´".into()), "", "´");
+    send(Input::Text("é".into()), "é", "");
+    send(Input::Paste("-warden".into()), "-warden", "");
+    for digit in ["4", "2"] {
+        send(Input::Text(digit.into()), digit, "");
+    }
+    h.wait_log(&format!("v:{value}")).await;
+    h.pause(300).await;
+    assert_eq!(*h.site.log.lock().unwrap(), expected);
     h.session.close().await;
 }
 
