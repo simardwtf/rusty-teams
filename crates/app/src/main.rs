@@ -25,7 +25,9 @@ pub mod omp;
 pub mod phone;
 mod quit;
 mod sign_out;
+mod surface;
 mod views;
+mod warden;
 mod window_placement;
 
 pub use app_agents::agents;
@@ -422,6 +424,7 @@ fn main() {
             views::shell::install_globals(&state, user_input, cx);
             phone::install(arguments.demo, cx);
             mailcraft::install(&state, cx);
+            warden::install(&state, cx);
             #[cfg(target_os = "macos")]
             mac_terminate::attach(&state, cx);
             #[cfg(target_os = "macos")]

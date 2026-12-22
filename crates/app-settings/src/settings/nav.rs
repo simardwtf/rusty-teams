@@ -19,11 +19,12 @@ pub const TEAMS_GROUP: [SettingsSection; 8] = [
     SettingsSection::CalendarAccounts,
     SettingsSection::Devices,
 ];
-pub const RUSTY_GROUP: [SettingsSection; 4] = [
+pub const RUSTY_GROUP: [SettingsSection; 5] = [
     SettingsSection::Agents,
     SettingsSection::Mcp,
     SettingsSection::Phone,
     SettingsSection::MailCraft,
+    SettingsSection::Warden,
 ];
 const ITEM_MIN_HEIGHT: f32 = 32.;
 const ITEM_PADDING_Y: f32 = 6.;
@@ -56,6 +57,8 @@ const CALENDAR_ACCOUNTS_TERMS: [&str; 12] = [
     "settings.calendar.section_write",
     "settings.calendar.outlook_mailbox",
 ];
+
+const WARDEN_TERMS: [&str; 2] = ["warden.address_label", "warden.forget"];
 
 const PHONE_TERMS: [&str; 13] = [
     "phone.settings.api_password",
@@ -178,6 +181,7 @@ fn search_terms(section: SettingsSection) -> Vec<String> {
             tr("mailcraft.show_badge"),
             tr("mailcraft.show_in_rail"),
         ],
+        SettingsSection::Warden => WARDEN_TERMS.iter().map(|key| tr(key)).collect(),
         SettingsSection::Help => vec![
             tr("settings.help.create_bundle"),
             tr("settings.help.open_issue"),
@@ -197,12 +201,17 @@ pub fn matches(section: SettingsSection, query: &str) -> bool {
             .any(|text| text.to_lowercase().contains(&query))
 }
 
-pub fn first_match(query: &str, agents_available: bool) -> Option<SettingsSection> {
+pub fn first_match(
+    query: &str,
+    agents_available: bool,
+    warden_offered: bool,
+) -> Option<SettingsSection> {
     TEAMS_GROUP
         .into_iter()
         .chain(RUSTY_GROUP)
         .chain([SettingsSection::Help, SettingsSection::About])
         .filter(|section| agents_available || *section != SettingsSection::Agents)
+        .filter(|section| warden_offered || *section != SettingsSection::Warden)
         .find(|section| matches(*section, query))
 }
 
@@ -220,6 +229,7 @@ pub fn label(section: SettingsSection) -> String {
         SettingsSection::Mcp => tr("settings.nav.mcp"),
         SettingsSection::Phone => tr("settings.nav.phone"),
         SettingsSection::MailCraft => tr("mailcraft.settings_title"),
+        SettingsSection::Warden => tr("warden.settings_title"),
         SettingsSection::Help => tr("settings.nav.help"),
         SettingsSection::About => tr("settings.nav.about"),
     }
@@ -239,6 +249,7 @@ fn icon_name(section: SettingsSection) -> IconName {
         SettingsSection::Mcp => IconName::Plug,
         SettingsSection::Phone => IconName::Phone,
         SettingsSection::MailCraft => IconName::Mail,
+        SettingsSection::Warden => IconName::Lock,
         SettingsSection::Help => IconName::BookOpen,
         SettingsSection::About => IconName::Info,
     }
@@ -266,6 +277,7 @@ fn element_id(section: SettingsSection) -> &'static str {
         SettingsSection::Mcp => "settings-nav-mcp",
         SettingsSection::Phone => "settings-nav-phone",
         SettingsSection::MailCraft => "settings-nav-mailcraft",
+        SettingsSection::Warden => "settings-nav-warden",
         SettingsSection::Help => "settings-nav-help",
         SettingsSection::About => "settings-nav-about",
     }
@@ -284,6 +296,7 @@ pub struct NavSearch<'a> {
 pub fn render_nav(
     active: SettingsSection,
     agents_available: bool,
+    warden_offered: bool,
     layout: NavLayout,
     search: NavSearch<'_>,
     on_select: impl Fn(SettingsSection, &mut Window, &mut App) + Clone + 'static,
@@ -298,6 +311,7 @@ pub fn render_nav(
     let rusty: Vec<Stateful<Div>> = RUSTY_GROUP
         .into_iter()
         .filter(|section| agents_available || *section != SettingsSection::Agents)
+        .filter(|section| warden_offered || *section != SettingsSection::Warden)
         .filter(|section| matches(*section, query))
         .map(item)
         .collect();
@@ -475,7 +489,7 @@ mod tests {
             "Everyone in chat @mentions",
         ] {
             assert_eq!(
-                first_match(query, true),
+                first_match(query, true, true),
                 Some(SettingsSection::Notifications),
                 "{query}",
             );
@@ -495,9 +509,12 @@ mod tests {
         assert!(matches(SettingsSection::Mcp, "conversation access"));
         assert!(!matches(SettingsSection::Appearance, "receipts"));
         assert!(matches(SettingsSection::Appearance, "  "));
-        assert_eq!(first_match("noise", true), Some(SettingsSection::Devices));
-        assert_eq!(first_match("claude", false), None);
-        assert_eq!(first_match("xyz", true), None);
+        assert_eq!(
+            first_match("noise", true, true),
+            Some(SettingsSection::Devices)
+        );
+        assert_eq!(first_match("claude", false, true), None);
+        assert_eq!(first_match("xyz", true, true), None);
     }
 
     fn search_term_keys(section: SettingsSection) -> &'static [&'static str] {
@@ -569,6 +586,7 @@ mod tests {
                 "settings.mcp.transcripts",
             ],
             SettingsSection::Phone => &super::PHONE_TERMS,
+            SettingsSection::Warden => &super::WARDEN_TERMS,
             _ => &[],
         }
     }
@@ -599,6 +617,10 @@ mod tests {
             (
                 SettingsSection::Phone,
                 include_str!("../../../app/src/phone/settings_page.rs"),
+            ),
+            (
+                SettingsSection::Warden,
+                include_str!("../../../app/src/warden/settings_page.rs"),
             ),
         ];
         for (section, source) in pages {

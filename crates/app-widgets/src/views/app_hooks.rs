@@ -147,3 +147,30 @@ pub fn email_file(request: EmailFile, window: &mut Window, cx: &mut App) {
         (hooks.email_file)(request, window, cx);
     }
 }
+
+/// What the Warden tab's part of the shell offers. Installed only where the tab can run (Linux,
+/// not in a Flatpak): without it the rail has no Warden item and Settings has no Warden page.
+#[derive(Clone, Copy)]
+pub struct WardenHooks {
+    /// Settings → Warden.
+    pub settings_page: fn(&mut Window, &mut App) -> Option<AnyView>,
+    /// A server address is saved, so the rail shows the tab.
+    pub configured: fn(&App) -> bool,
+}
+
+impl Global for WardenHooks {}
+
+/// This build offers the Warden tab, so Settings lists its page.
+pub fn warden_offered(cx: &App) -> bool {
+    cx.has_global::<WardenHooks>()
+}
+
+pub fn warden_configured(cx: &App) -> bool {
+    cx.try_global::<WardenHooks>()
+        .is_some_and(|hooks| (hooks.configured)(cx))
+}
+
+pub fn warden_settings(window: &mut Window, cx: &mut App) -> Option<AnyView> {
+    let hooks = cx.try_global::<WardenHooks>().copied()?;
+    (hooks.settings_page)(window, cx)
+}

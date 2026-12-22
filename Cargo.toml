@@ -57,6 +57,8 @@ calling = { path = "crates/calling" }
 chatsvc = { path = "crates/chatsvc" }
 webview = { path = "crates/webview" }
 browser = { path = "crates/browser" }
+surface = { path = "crates/surface" }
+warden = { path = "crates/warden" }
 
 [patch.crates-io]
 gpui-base = { path = "vendor/gpui-base" }

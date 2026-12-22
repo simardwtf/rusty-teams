@@ -3274,3 +3274,40 @@ mailcraft:
   attach_failed: "Der Entwurf ist in MailCraft geöffnet, aber die Datei konnte nicht angehängt werden: %{detail}"
   start_failed: "MailCraft wurde nicht gestartet: %{detail}"
   hand_off_failed: "MailCraft hat keine neue Nachricht geöffnet (%{detail}). %{name} liegt in %{folder}."
+surface:
+  stopped: "Angehalten"
+  retry: "Erneut versuchen"
+  covered: "Ausgeblendet, solange Sie Ihren Bildschirm teilen"
+  show_anyway: "Trotzdem anzeigen"
+  unmarked_copy: "Diese Kopie konnte nicht als geheim markiert werden, daher speichern Zwischenablage-Manager sie eventuell. Sie wird 30 Sekunden nach dem Kopieren gelöscht, sobald dieses Fenster wieder den Fokus hat."
+  dismiss: "Schliessen"
+  save_failed: "Die Datei konnte nicht gespeichert werden."
+  ended: "Die Verbindung zur Seite wurde beendet."
+  gone_unreachable: "Der Server ist nicht erreichbar. Prüfen Sie die Adresse und Ihre Verbindung und versuchen Sie es erneut."
+  gone_certificate: "Dem Zertifikat des Servers wird nicht vertraut, daher wurde keine Verbindung hergestellt."
+  gone_load_failed: "Die Seite konnte nicht geladen werden."
+  gone_crashed: "Die Seite ist abgestürzt."
+  gone_closed: "Die Seite wurde geschlossen."
+  gone_stopped: "Der Browser hinter der Seite wurde beendet."
+warden:
+  rail: Warden
+  settings_title: Warden
+  setup_title: Web-Tresor verbinden
+  setup_body: "Tragen Sie in den Einstellungen die Adresse Ihres Warden-Servers ein. Ihr Tresor öffnet sich dann hier, in einem privaten Browser, der nur mit diesem Server spricht."
+  open_settings: Warden-Einstellungen öffnen
+  address_label: Serveradresse
+  address_detail: "Die Adresse Ihres Web-Tresors, zum Beispiel https://vault.example.com. Nur dieser Server wird im Tab angezeigt."
+  address_invalid: Das ist keine Webadresse.
+  address_https: Verwenden Sie eine https-Adresse. Eine einfache http-Adresse funktioniert nur auf diesem Computer.
+  address_demo: Die Demo akzeptiert nur eine Adresse auf diesem Computer.
+  forget: Dieses Gerät vergessen
+  forget_detail: "Beendet den Browser des Tresors und löscht die Sitzung und die Daten, die er auf diesem Gerät gespeichert hat."
+  forget_confirm: Vergessen
+  forget_working: Browser wird beendet ...
+  forget_done: Dieses Gerät wurde vergessen.
+  forget_failed: Einige Dateien konnten nicht entfernt werden.
+  no_browser: Warden braucht Chromium oder Google Chrome. Installieren Sie einen der beiden und versuchen Sie es erneut.
+  in_use: Der Tresor-Browser läuft bereits an anderer Stelle. Beenden Sie ihn und versuchen Sie es erneut.
+  could_not_start: Der Tresor konnte nicht gestartet werden. Versuchen Sie es erneut.
+  address_not_saved: "Die Adresse konnte nicht gespeichert werden."
+  forget_in_use: "Der Tresor-Browser läuft noch (in einem anderen Teams-Fenster oder Programm). Es wurde nichts gelöscht. Beenden Sie ihn und versuchen Sie es erneut."

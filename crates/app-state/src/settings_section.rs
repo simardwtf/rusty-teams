@@ -16,6 +16,7 @@ pub enum SettingsSection {
     Mcp,
     Phone,
     MailCraft,
+    Warden,
     Help,
     About,
 }

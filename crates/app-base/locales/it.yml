@@ -3281,3 +3281,40 @@ mailcraft:
   attach_failed: "The draft is open in MailCraft, but the file could not be attached: %{detail}"
   start_failed: "MailCraft did not start: %{detail}"
   hand_off_failed: "MailCraft did not open a new message (%{detail}). %{name} is in %{folder}."
+surface:
+  stopped: "Interrotto"
+  retry: "Riprova"
+  covered: "Nascosto mentre condividi lo schermo"
+  show_anyway: "Mostra comunque"
+  unmarked_copy: "Questa copia non ha potuto essere contrassegnata come segreta, quindi i gestori degli appunti potrebbero conservarla. Verrà cancellata 30 secondi dopo la copia, alla prossima volta che questa finestra avrà il focus."
+  dismiss: "Chiudi"
+  save_failed: "Impossibile salvare il file."
+  ended: "La connessione con la pagina è terminata."
+  gone_unreachable: "The server could not be reached. Check the address and your connection, then try again."
+  gone_certificate: "The server's certificate is not trusted, so no connection was made."
+  gone_load_failed: "The page could not be loaded."
+  gone_crashed: "The page crashed."
+  gone_closed: "The page was closed."
+  gone_stopped: "The browser behind the page stopped."
+warden:
+  rail: Warden
+  settings_title: Warden
+  setup_title: Connect your web vault
+  setup_body: "Enter the address of your Warden server in Settings. Your vault then opens here, in a private browser that only talks to that server."
+  open_settings: Open Warden settings
+  address_label: Server address
+  address_detail: "The address of your web vault, for example https://vault.example.com. Only this server is shown in the tab."
+  address_invalid: This is not a web address.
+  address_https: Use an https address. A plain http address works only on this computer.
+  address_demo: The demo accepts only an address on this computer.
+  forget: Forget this device
+  forget_detail: "Stops the vault's browser and deletes the session and data it saved on this device."
+  forget_confirm: Forget
+  forget_working: Stopping the browser...
+  forget_done: This device was forgotten.
+  forget_failed: Some files could not be removed.
+  no_browser: Warden needs Chromium or Google Chrome. Install one and try again.
+  in_use: The vault browser is already running somewhere else. Close it and try again.
+  could_not_start: The vault could not be started. Try again.
+  address_not_saved: "The address could not be saved."
+  forget_in_use: "The vault browser is running (in another Teams window or program). Nothing was deleted. Close it and try again."

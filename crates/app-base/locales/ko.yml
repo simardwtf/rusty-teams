@@ -3281,3 +3281,40 @@ mailcraft:
   attach_failed: "The draft is open in MailCraft, but the file could not be attached: %{detail}"
   start_failed: "MailCraft did not start: %{detail}"
   hand_off_failed: "MailCraft did not open a new message (%{detail}). %{name} is in %{folder}."
+surface:
+  stopped: "중지됨"
+  retry: "다시 시도"
+  covered: "화면 공유 중에는 숨겨집니다"
+  show_anyway: "그래도 표시"
+  unmarked_copy: "이 복사본을 비밀로 표시할 수 없어 클립보드 관리자가 보관할 수 있습니다. 복사 30초 후, 이 창이 다음에 포커스를 받을 때 지워집니다."
+  dismiss: "닫기"
+  save_failed: "파일을 저장할 수 없습니다."
+  ended: "페이지와의 연결이 끝났습니다."
+  gone_unreachable: "The server could not be reached. Check the address and your connection, then try again."
+  gone_certificate: "The server's certificate is not trusted, so no connection was made."
+  gone_load_failed: "The page could not be loaded."
+  gone_crashed: "The page crashed."
+  gone_closed: "The page was closed."
+  gone_stopped: "The browser behind the page stopped."
+warden:
+  rail: Warden
+  settings_title: Warden
+  setup_title: Connect your web vault
+  setup_body: "Enter the address of your Warden server in Settings. Your vault then opens here, in a private browser that only talks to that server."
+  open_settings: Open Warden settings
+  address_label: Server address
+  address_detail: "The address of your web vault, for example https://vault.example.com. Only this server is shown in the tab."
+  address_invalid: This is not a web address.
+  address_https: Use an https address. A plain http address works only on this computer.
+  address_demo: The demo accepts only an address on this computer.
+  forget: Forget this device
+  forget_detail: "Stops the vault's browser and deletes the session and data it saved on this device."
+  forget_confirm: Forget
+  forget_working: Stopping the browser...
+  forget_done: This device was forgotten.
+  forget_failed: Some files could not be removed.
+  no_browser: Warden needs Chromium or Google Chrome. Install one and try again.
+  in_use: The vault browser is already running somewhere else. Close it and try again.
+  could_not_start: The vault could not be started. Try again.
+  address_not_saved: "The address could not be saved."
+  forget_in_use: "The vault browser is running (in another Teams window or program). Nothing was deleted. Close it and try again."

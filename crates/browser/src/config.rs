@@ -686,6 +686,15 @@ fn find_named_chrome(
         .find(|candidate| exists(candidate))
 }
 
+/// The first Chromium-family browser on the host's `PATH`, in order of preference.
+pub fn find_chromium() -> Option<PathBuf> {
+    let names: Vec<String> = LINUX_CHROME_NAMES
+        .iter()
+        .map(|name| (*name).to_owned())
+        .collect();
+    find_named_chrome(&names, &crate::host::path_variable(), &crate::host::is_file)
+}
+
 pub(crate) fn find_browser(
     search: &BrowserSearch,
     path_variable: &std::ffi::OsStr,

@@ -63,11 +63,13 @@ phone-store = { path = "../phone-store" }
 phone-voipms = { path = "../phone-voipms" }
 mailcraft-link = { path = "../mailcraft-link" }
 serde_json.workspace = true
+surface.workspace = true
 session.workspace = true
 store.workspace = true
 teams-core.workspace = true
 tempfile.workspace = true
 tokio.workspace = true
+url.workspace = true
 uuid.workspace = true
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
 
@@ -76,6 +78,7 @@ webview.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 browser.workspace = true
+warden.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 browser.workspace = true
