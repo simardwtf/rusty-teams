@@ -17,6 +17,7 @@ use warden::{Config, ServerAddress, Session, StartError};
 const PAGES: &[(&str, &str)] = &[
     ("typing.html", include_str!("pages/typing.html")),
     ("copy.html", include_str!("pages/copy.html")),
+    ("cut.html", include_str!("pages/cut.html")),
     ("frame.html", include_str!("pages/frame.html")),
     ("foreign.html", include_str!("pages/foreign.html")),
     ("sameorigin.html", include_str!("pages/sameorigin.html")),
@@ -387,6 +388,31 @@ async fn a_copy_on_the_page_arrives_as_copy() {
         })
         .await;
     assert_eq!(text, "p4ss-w0rd");
+    h.session.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ctrl_x_arrives_as_one_copy() {
+    let Some(mut h) = open("cut.html").await else { return };
+    h.pause(800).await;
+    h.click(100.0, 30.0);
+    h.pause(300).await;
+    let ctrl = Modifiers { ctrl: true, ..Modifiers::default() };
+    for name in ["a", "x"] {
+        h.session.send(Input::Key { name: name.into(), modifiers: ctrl, down: true });
+        h.session.send(Input::Key { name: name.into(), modifiers: ctrl, down: false });
+    }
+    let text = h
+        .next(|event| match event {
+            Event::Copy(secret) => Some(secret.expose().to_owned()),
+            _ => None,
+        })
+        .await;
+    assert_eq!(text, "cut-me");
+    h.pause(500).await;
+    while let Ok(event) = h.events.try_recv() {
+        assert!(!matches!(event, Event::Copy(_)), "the same copy was reported twice");
+    }
     h.session.close().await;
 }
 

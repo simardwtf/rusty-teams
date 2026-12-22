@@ -36,15 +36,22 @@
     }
     return text;
   };
+  // execCommand('copy') also fires a copy event: report once.
+  let inCommand = false;
   const execCommand = Document.prototype.execCommand;
   Document.prototype.execCommand = function (command) {
     if (command === 'copy' || command === 'cut') copied(selectedText());
-    return execCommand.apply(this, arguments);
+    const before = inCommand;
+    inCommand = true;
+    try { return execCommand.apply(this, arguments); } finally { inCommand = before; }
   };
-  document.addEventListener('copy', (event) => {
-    const data = event.clipboardData && event.clipboardData.getData('text/plain');
-    copied(data || selectedText());
-  }, true);
+  for (const name of ['copy', 'cut']) {
+    document.addEventListener(name, (event) => {
+      if (inCommand) return;
+      const data = event.clipboardData && event.clipboardData.getData('text/plain');
+      copied(data || selectedText());
+    }, true);
+  }
 
   // Pointer shape.
   let cursor = '';
