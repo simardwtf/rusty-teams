@@ -228,19 +228,17 @@ impl Harness {
     }
 
     fn click(&self, x: f32, y: f32) {
-        self.session.send(Input::Move { x, y });
-        self.session.send(Input::Button {
-            x,
-            y,
-            button: Button::Left,
-            down: true,
-        });
-        self.session.send(Input::Button {
-            x,
-            y,
-            button: Button::Left,
-            down: false,
-        });
+        let modifiers = Modifiers::default();
+        self.session.send(Input::Move { x, y, modifiers });
+        for down in [true, false] {
+            self.session.send(Input::Button {
+                x,
+                y,
+                button: Button::Left,
+                down,
+                modifiers,
+            });
+        }
     }
 
     fn key(&self, name: &str, down: bool) {
@@ -514,7 +512,11 @@ async fn a_foreign_link_is_reported_and_not_loaded() {
     h.ready("foreign-page-loaded").await;
     h.pause(300).await;
     // Hovering a link shows the pointer.
-    h.session.send(Input::Move { x: 100.0, y: 30.0 });
+    h.session.send(Input::Move {
+        x: 100.0,
+        y: 30.0,
+        modifiers: Modifiers::default(),
+    });
     h.next(|event| matches!(event, Event::Cursor(Cursor::Pointer)).then_some(()))
         .await;
     h.click(100.0, 30.0);

@@ -148,28 +148,47 @@ impl InputState {
     /// The calls that carry `input` out, in order.
     pub(crate) fn translate(&mut self, input: Input, now: Instant) -> Vec<Call> {
         match input {
-            Input::Move { x, y } => {
+            Input::Move { x, y, modifiers } => {
                 self.position = (x, y);
-                vec![self.mouse("mouseMoved", x, y, None, 0)]
+                vec![self.mouse("mouseMoved", x, y, None, 0, modifiers)]
             }
-            Input::Button { x, y, button, down } => {
+            Input::Button {
+                x,
+                y,
+                button,
+                down,
+                modifiers,
+            } => {
                 self.position = (x, y);
                 if down {
                     let count = self.click_count(now, button, x, y);
                     self.buttons |= button_bit(button);
-                    vec![self.mouse("mousePressed", x, y, Some(button), count)]
+                    vec![self.mouse("mousePressed", x, y, Some(button), count, modifiers)]
                 } else {
                     self.buttons &= !button_bit(button);
                     let count = self.last_click.map_or(1, |click| click.4);
-                    vec![self.mouse("mouseReleased", x, y, Some(button), count)]
+                    vec![self.mouse("mouseReleased", x, y, Some(button), count, modifiers)]
                 }
             }
             // Off the page: hover states end, no element is under the pointer.
-            Input::Leave => vec![self.mouse("mouseMoved", -1.0, -1.0, None, 0)],
-            Input::Scroll { x, y, dx, dy } => vec![call(
+            Input::Leave => vec![self.mouse(
+                "mouseMoved",
+                -1.0,
+                -1.0,
+                None,
+                0,
+                Modifiers::default(),
+            )],
+            Input::Scroll {
+                x,
+                y,
+                dx,
+                dy,
+                modifiers,
+            } => vec![call(
                 "Input.dispatchMouseEvent",
                 json!({"type": "mouseWheel", "x": x, "y": y, "deltaX": dx, "deltaY": dy,
-                       "buttons": self.buttons, "modifiers": self.held_modifiers()}),
+                       "buttons": self.buttons, "modifiers": modifier_bits(modifiers)}),
             )],
             Input::Key {
                 name,
@@ -199,22 +218,22 @@ impl InputState {
         }
     }
 
-    /// The modifier bits of the modifier keys held now, so a Shift-click is one.
-    fn held_modifiers(&self) -> u32 {
-        [("Alt", 1), ("Control", 2), ("Meta", 4), ("Shift", 8)]
-            .into_iter()
-            .filter(|(name, _)| self.held.contains_key(*name))
-            .fold(0, |bits, (_, bit)| bits | bit)
-    }
-
-    fn mouse(&self, kind: &str, x: f32, y: f32, button: Option<Button>, click_count: u32) -> Call {
+    fn mouse(
+        &self,
+        kind: &str,
+        x: f32,
+        y: f32,
+        button: Option<Button>,
+        click_count: u32,
+        modifiers: Modifiers,
+    ) -> Call {
         let button = button.or_else(|| {
             [Button::Left, Button::Right, Button::Middle]
                 .into_iter()
                 .find(|button| self.buttons & button_bit(*button) != 0)
         });
         let mut params = json!({"type": kind, "x": x, "y": y, "buttons": self.buttons,
-                                "modifiers": self.held_modifiers(),
+                                "modifiers": modifier_bits(modifiers),
                                 "button": button.map_or("none", button_name)});
         if click_count > 0 {
             params["clickCount"] = json!(click_count);
@@ -282,7 +301,14 @@ impl InputState {
             if self.buttons & button_bit(button) != 0 {
                 self.buttons &= !button_bit(button);
                 let (x, y) = self.position;
-                calls.push(self.mouse("mouseReleased", x, y, Some(button), 1));
+                calls.push(self.mouse(
+                    "mouseReleased",
+                    x,
+                    y,
+                    Some(button),
+                    1,
+                    Modifiers::default(),
+                ));
             }
         }
         calls
@@ -386,6 +412,7 @@ mod tests {
                 y: 6.0,
                 button: Button::Left,
                 down: true,
+                modifiers: Modifiers::default(),
             },
             now,
         );
@@ -415,6 +442,7 @@ mod tests {
                     y: 1.0,
                     button: Button::Left,
                     down: true,
+                    modifiers: Modifiers::default(),
                 },
                 at,
             )
@@ -431,16 +459,20 @@ mod tests {
     }
 
     #[test]
-    fn a_held_modifier_key_reaches_pointer_events() {
+    fn pointer_events_carry_their_own_modifiers() {
         let mut state = InputState::default();
         let now = Instant::now();
-        state.translate(key("Shift", true), now);
+        let shift = Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        };
         let press = state.translate(
             Input::Button {
                 x: 1.0,
                 y: 1.0,
                 button: Button::Left,
                 down: true,
+                modifiers: shift,
             },
             now,
         );
@@ -451,16 +483,33 @@ mod tests {
                 y: 1.0,
                 dx: 0.0,
                 dy: 5.0,
+                modifiers: shift,
             },
             now,
         );
         assert_eq!(wheel[0].params["modifiers"], 8);
-        state.translate(key("Control", true), now);
-        let moved = state.translate(Input::Move { x: 2.0, y: 2.0 }, now);
+        let both = Modifiers {
+            ctrl: true,
+            ..shift
+        };
+        let moved = state.translate(
+            Input::Move {
+                x: 2.0,
+                y: 2.0,
+                modifiers: both,
+            },
+            now,
+        );
         assert_eq!(moved[0].params["modifiers"], 8 | 2);
-        state.translate(key("Shift", false), now);
-        let moved = state.translate(Input::Move { x: 3.0, y: 3.0 }, now);
-        assert_eq!(moved[0].params["modifiers"], 2);
+        let moved = state.translate(
+            Input::Move {
+                x: 3.0,
+                y: 3.0,
+                modifiers: Modifiers::default(),
+            },
+            now,
+        );
+        assert_eq!(moved[0].params["modifiers"], 0);
     }
 
     #[test]

@@ -52,20 +52,32 @@ pub enum Button {
 /// What the user does to the surface.
 #[derive(Clone, PartialEq)]
 pub enum Input {
-    /// The pointer moved over the surface.
-    Move { x: f32, y: f32 },
+    /// The pointer moved over the surface. `modifiers` are the keys held meanwhile, as for
+    /// buttons and the wheel: a Shift-click is one.
+    Move {
+        x: f32,
+        y: f32,
+        modifiers: Modifiers,
+    },
     /// A pointer button went down or up at this position.
     Button {
         x: f32,
         y: f32,
         button: Button,
         down: bool,
+        modifiers: Modifiers,
     },
     /// The pointer left the surface.
     Leave,
     /// A wheel or touchpad scroll; a positive `dy` scrolls the content down, a positive `dx`
     /// to the right.
-    Scroll { x: f32, y: f32, dx: f32, dy: f32 },
+    Scroll {
+        x: f32,
+        y: f32,
+        dx: f32,
+        dy: f32,
+        modifiers: Modifiers,
+    },
     /// A key went down (`down`, repeated while held) or up. `name` is the DOM key value:
     /// `"Enter"`, `"ArrowLeft"`, `"a"`, `"F5"`. Text typed with printable keys arrives as
     /// [`Input::Text`], not through the key, so a key never inserts text twice.

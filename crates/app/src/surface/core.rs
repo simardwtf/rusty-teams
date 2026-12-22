@@ -409,8 +409,8 @@ impl Core {
     }
 
     /// A button went down at a position inside the surface, in its CSS pixels. While a list is
-    /// open the click only closes it.
-    pub fn mouse_down(&mut self, x: f32, y: f32, button: Button) {
+    /// open the click only closes it. `modifiers` are the keys held with it, as for every pointer event.
+    pub fn mouse_down(&mut self, x: f32, y: f32, button: Button, modifiers: Modifiers) {
         if !self.active() {
             return;
         }
@@ -427,10 +427,11 @@ impl Core {
             y,
             button,
             down: true,
+            modifiers,
         });
     }
 
-    pub fn mouse_up(&mut self, x: f32, y: f32, button: Button) {
+    pub fn mouse_up(&mut self, x: f32, y: f32, button: Button, modifiers: Modifiers) {
         let Some(index) = self.buttons.iter().position(|down| *down == button) else {
             return;
         };
@@ -440,17 +441,18 @@ impl Core {
             y,
             button,
             down: false,
+            modifiers,
         });
     }
 
     /// `hovered`: the pointer is over the surface. A drag goes on outside it.
-    pub fn mouse_move(&mut self, x: f32, y: f32, hovered: bool) {
+    pub fn mouse_move(&mut self, x: f32, y: f32, hovered: bool, modifiers: Modifiers) {
         if !self.active() {
             return;
         }
         if hovered || !self.buttons.is_empty() {
             self.pointer_inside = true;
-            self.send(Input::Move { x, y });
+            self.send(Input::Move { x, y, modifiers });
         } else {
             self.pointer_gone();
         }
@@ -464,13 +466,14 @@ impl Core {
 
     /// The window's wheel delta: positive `dy` moves the content down, which is the reverse of
     /// the web page's scroll.
-    pub fn scroll(&mut self, x: f32, y: f32, dx: f32, dy: f32) {
+    pub fn scroll(&mut self, x: f32, y: f32, dx: f32, dy: f32, modifiers: Modifiers) {
         if self.list.is_none() {
             self.send(Input::Scroll {
                 x,
                 y,
                 dx: -dx,
                 dy: -dy,
+                modifiers,
             });
         }
     }
@@ -835,9 +838,9 @@ mod tests {
             reads += 1;
             Some("secret".into())
         }));
-        f.core.mouse_down(1.0, 1.0, Button::Left);
-        f.core.mouse_move(2.0, 2.0, true);
-        f.core.scroll(1.0, 1.0, 0.0, 3.0);
+        f.core.mouse_down(1.0, 1.0, Button::Left, Modifiers::default());
+        f.core.mouse_move(2.0, 2.0, true, Modifiers::default());
+        f.core.scroll(1.0, 1.0, 0.0, 3.0, Modifiers::default());
         f.core.commit("x");
         assert_eq!(reads, 0);
         assert_eq!(f.inputs(), [Input::FocusLost]);
@@ -959,7 +962,7 @@ mod tests {
         f.event(list(1), &mut host);
         assert_eq!(f.core.list().map(|l| l.highlighted), Some(1));
         // A click on the picture closes it and is not sent on.
-        f.core.mouse_down(5.0, 5.0, Button::Left);
+        f.core.mouse_down(5.0, 5.0, Button::Left, Modifiers::default());
         assert_eq!(f.seen.borrow().selected, [(1, None)]);
         assert_eq!(f.inputs(), []);
         // Keys choose.
@@ -985,12 +988,12 @@ mod tests {
     #[test]
     fn a_pointer_drag_goes_on_outside_the_page_and_a_wheel_moves_the_other_way() {
         let mut f = fixture();
-        f.core.mouse_move(1.0, 1.0, true);
-        f.core.mouse_down(1.0, 1.0, Button::Left);
-        f.core.mouse_move(900.0, 1.0, false);
-        f.core.mouse_up(900.0, 1.0, Button::Left);
-        f.core.mouse_move(901.0, 1.0, false);
-        f.core.scroll(3.0, 4.0, 1.0, 20.0);
+        f.core.mouse_move(1.0, 1.0, true, Modifiers::default());
+        f.core.mouse_down(1.0, 1.0, Button::Left, Modifiers::default());
+        f.core.mouse_move(900.0, 1.0, false, Modifiers::default());
+        f.core.mouse_up(900.0, 1.0, Button::Left, Modifiers::default());
+        f.core.mouse_move(901.0, 1.0, false, Modifiers::default());
+        f.core.scroll(3.0, 4.0, 1.0, 20.0, Modifiers::default());
         let inputs = f.inputs();
         assert!(matches!(inputs[2], Input::Move { x, .. } if x == 900.0));
         assert!(matches!(inputs[4], Input::Leave));
@@ -998,6 +1001,30 @@ mod tests {
             inputs[5],
             Input::Scroll { dx, dy, .. } if dx == -1.0 && dy == -20.0
         ));
+    }
+
+    #[test]
+    fn a_shift_click_and_a_shift_wheel_carry_shift() {
+        let mut f = fixture();
+        let shift = Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        };
+        f.core.mouse_move(1.0, 1.0, true, shift);
+        f.core.mouse_down(1.0, 1.0, Button::Left, shift);
+        f.core.mouse_up(1.0, 1.0, Button::Left, shift);
+        f.core.scroll(1.0, 1.0, 0.0, 3.0, shift);
+        let inputs = f.inputs();
+        assert_eq!(inputs.len(), 4);
+        for input in inputs {
+            let modifiers = match input {
+                Input::Move { modifiers, .. } => modifiers,
+                Input::Button { modifiers, .. } => modifiers,
+                Input::Scroll { modifiers, .. } => modifiers,
+                other => panic!("{other:?}"),
+            };
+            assert_eq!(modifiers, shift);
+        }
     }
 
     #[test]
@@ -1023,7 +1050,7 @@ mod tests {
     #[test]
     fn a_page_that_is_not_shown_takes_no_input() {
         let mut f = fixture();
-        f.core.mouse_move(1.0, 1.0, true);
+        f.core.mouse_move(1.0, 1.0, true, Modifiers::default());
         f.seen.borrow_mut().inputs.clear();
         f.core.set_shown(false);
         // Hiding lets go of focus and pointer before nothing more is sent.
@@ -1031,8 +1058,8 @@ mod tests {
         f.seen.borrow_mut().inputs.clear();
         f.core.set_focused(true);
         assert!(!f.core.key_down(&typed("a"), false, || None));
-        f.core.mouse_down(1.0, 1.0, Button::Left);
-        f.core.mouse_move(2.0, 2.0, true);
+        f.core.mouse_down(1.0, 1.0, Button::Left, Modifiers::default());
+        f.core.mouse_move(2.0, 2.0, true, Modifiers::default());
         f.core.commit("x");
         assert_eq!(f.inputs(), []);
     }

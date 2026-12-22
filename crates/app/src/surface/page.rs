@@ -383,7 +383,8 @@ impl SurfacePage {
                     this.update(cx, |page, cx| {
                         if let Some(button) = mouse_button(event.button) {
                             let (x, y) = page.position(event.position);
-                            page.core.mouse_down(x, y, button);
+                            page.core
+                                .mouse_down(x, y, button, modifiers(&event.modifiers));
                             cx.notify();
                         }
                     });
@@ -397,7 +398,8 @@ impl SurfacePage {
                     this.update(cx, |page, _| {
                         if let Some(button) = mouse_button(event.button) {
                             let (x, y) = page.position(event.position);
-                            page.core.mouse_up(x, y, button);
+                            page.core
+                                .mouse_up(x, y, button, modifiers(&event.modifiers));
                         }
                     });
                 }
@@ -410,7 +412,8 @@ impl SurfacePage {
                     let hovered = hitbox.is_hovered(window);
                     this.update(cx, |page, _| {
                         let (x, y) = page.position(event.position);
-                        page.core.mouse_move(x, y, hovered);
+                        page.core
+                            .mouse_move(x, y, hovered, modifiers(&event.modifiers));
                     });
                 }
             }
@@ -431,7 +434,13 @@ impl SurfacePage {
                         let delta = event.delta.pixel_delta(px(SCROLL_LINE));
                         let (x, y) = page.position(event.position);
                         page.core
-                            .scroll(x, y, f32::from(delta.x), f32::from(delta.y));
+                            .scroll(
+                                x,
+                                y,
+                                f32::from(delta.x),
+                                f32::from(delta.y),
+                                modifiers(&event.modifiers),
+                            );
                     });
                 }
             }
@@ -1031,5 +1040,53 @@ mod tests {
             "{:?} view {view:?}",
             seen.borrow().inputs
         );
+    }
+
+    /// A page in a test window whose surface records what it is sent.
+    fn recorded_page(
+        cx: &mut TestAppContext,
+    ) -> (
+        std::rc::Rc<std::cell::RefCell<Seen>>,
+        gpui_kit::Entity<SurfacePage>,
+        &mut gpui_kit::VisualTestContext,
+    ) {
+        cx.update(gpui_kit::init);
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(Seen::default()));
+        let shared = seen.clone();
+        let (page, cx) = cx.add_window_view(|_, cx| {
+            SurfacePage::new(
+                move || {
+                    let (sender, receiver) = tokio::sync::mpsc::channel(8);
+                    shared.borrow_mut().sender = Some(sender);
+                    Ok((
+                        Box::new(Recording(shared.clone())) as Box<dyn crate::surface::Source>,
+                        receiver,
+                    ))
+                },
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        (seen, page, cx)
+    }
+
+    #[gpui_kit::test]
+    fn a_shift_click_reaches_the_surface_with_shift(cx: &mut TestAppContext) {
+        let (seen, _page, cx) = recorded_page(cx);
+        let view = cx.update(|window, _| window.viewport_size());
+        let middle = gpui_kit::point(view.width / 2., view.height / 2.);
+        seen.borrow_mut().inputs.clear();
+        cx.simulate_mouse_move(middle, None, gpui_kit::Modifiers::shift());
+        cx.simulate_click(middle, gpui_kit::Modifiers::shift());
+        let inputs = seen.borrow().inputs.clone();
+        let buttons: Vec<_> = inputs
+            .iter()
+            .filter_map(|input| match input {
+                ::surface::Input::Button { modifiers, .. } => Some(*modifiers),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(buttons.len(), 2, "{inputs:?}");
+        assert!(buttons.iter().all(|modifiers| modifiers.shift), "{buttons:?}");
     }
 }
