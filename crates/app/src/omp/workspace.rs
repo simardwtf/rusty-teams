@@ -1758,13 +1758,7 @@ where
         .map_err(|error| AskError::Failed(error.to_string()))?;
     let mut env = profile.child_env(std::env::vars_os());
     if let Some(lookup) = provider_keys {
-        env = tokio::time::timeout_at(
-            deadline,
-            ::omp::models::inject_provider_keys(profile.clone(), env, lookup),
-        )
-        .await
-        .map_err(|_| AskError::failed("omp.error.picker_timeout"))?
-        .map_err(|_| AskError::failed("omp.error.not_ready"))?;
+        env = ::omp::models::inject_provider_keys(profile.clone(), env, lookup).await;
     }
     let config = SpawnConfig {
         binary: binary.path,

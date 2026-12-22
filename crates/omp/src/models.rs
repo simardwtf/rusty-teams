@@ -16,6 +16,7 @@
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
 use std::path::PathBuf;
+use std::time::Duration;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -461,30 +462,57 @@ pub fn child_env_with_provider_keys(
     load_key: impl FnMut(&str) -> Option<String>,
 ) -> Vec<(OsString, OsString)> {
     let mut env = profile.child_env(parent);
-    add_provider_keys(profile, &mut env, load_key);
+    let mut keys = Vec::new();
+    add_provider_keys(
+        profile,
+        |name| env.iter().any(|(key, _)| same_env_name(key, name)),
+        &mut keys,
+        load_key,
+    );
+    env.extend(keys);
     env
 }
 
 /// Profile-scoped keyring access, called from the blocking pool.
 pub type ProviderKeyLookup = fn(&ProfileDir, &str) -> Option<String>;
 
+/// Longest a start waits for the key store. A locked OS keyring answers
+/// only once the user unlocks it; a session must not wait that long for a
+/// provider it may never use.
+pub const KEY_LOOKUP_TIMEOUT: Duration = Duration::from_secs(2);
+
 /// Resolve keys for an already filtered child environment without blocking
-/// the caller while the OS keyring is locked.
+/// the caller while the OS keyring is locked: after [`KEY_LOOKUP_TIMEOUT`]
+/// the environment comes back without them, and the next start asks again.
 pub async fn inject_provider_keys(
     profile: ProfileDir,
     mut env: Vec<(OsString, OsString)>,
     lookup: ProviderKeyLookup,
-) -> Result<Vec<(OsString, OsString)>, tokio::task::JoinError> {
-    tokio::task::spawn_blocking(move || {
-        add_provider_keys(&profile, &mut env, |provider| lookup(&profile, provider));
-        env
-    })
-    .await
+) -> Vec<(OsString, OsString)> {
+    // The lookup may outlive this call, so it gets the names only.
+    let set: Vec<OsString> = env.iter().map(|(name, _)| name.clone()).collect();
+    let keys = tokio::task::spawn_blocking(move || {
+        let mut keys = Vec::new();
+        add_provider_keys(
+            &profile,
+            |name| set.iter().any(|key| same_env_name(key, name)),
+            &mut keys,
+            |provider| lookup(&profile, provider),
+        );
+        keys
+    });
+    if let Ok(Ok(keys)) = tokio::time::timeout(KEY_LOOKUP_TIMEOUT, keys).await {
+        env.extend(keys);
+    }
+    env
 }
 
+/// Appends to `keys` the variable and key of each custom provider whose
+/// variable is not `set` already.
 fn add_provider_keys(
     profile: &ProfileDir,
-    env: &mut Vec<(OsString, OsString)>,
+    set: impl Fn(&str) -> bool,
+    keys: &mut Vec<(OsString, OsString)>,
     mut load_key: impl FnMut(&str) -> Option<String>,
 ) {
     let Ok(text) = std::fs::read_to_string(models_path(profile)) else {
@@ -505,12 +533,12 @@ fn add_provider_keys(
         else {
             continue;
         };
-        if env.iter().any(|(key, _)| same_env_name(key, name)) {
+        if set(name) || keys.iter().any(|(key, _)| same_env_name(key, name)) {
             continue;
         }
         if let Some(key) = load_key(&provider).filter(|key| !key.is_empty() && !key.contains('\0'))
         {
-            env.push((name.into(), key.into()));
+            keys.push((name.into(), key.into()));
         }
     }
 }

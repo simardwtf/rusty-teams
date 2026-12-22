@@ -247,6 +247,41 @@ fn custom_provider_key_is_saved_outside_yaml_and_only_supplies_the_missing_child
     );
 }
 
+/// A locked OS keyring answers only once the user does. A start waits
+/// [`models::KEY_LOOKUP_TIMEOUT`] for it and then goes on without the key,
+/// so sessions that never use the provider are not held up.
+#[tokio::test]
+async fn a_key_store_that_does_not_answer_holds_a_start_only_briefly() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static UNLOCKED: AtomicBool = AtomicBool::new(false);
+    fn locked(_: &ProfileDir, _: &str) -> Option<String> {
+        while !UNLOCKED.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        Some("synthetic-provider-key".into())
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let profile = ProfileDir::new(root.path());
+    let mut p = provider("lab");
+    p.key_env = Some("SOME_NAME".into());
+    models::write_custom_provider(&profile, &p).unwrap();
+    let parent = vec![("PATH".into(), "/usr/bin".into())];
+
+    let started = std::time::Instant::now();
+    let env = models::inject_provider_keys(profile.clone(), parent.clone(), locked).await;
+    let waited = started.elapsed();
+    // Lets the lookup's thread end, or the runtime waits for it.
+    UNLOCKED.store(true, Ordering::Relaxed);
+
+    assert_eq!(env, parent, "the start goes on with what it had");
+    assert!(waited >= models::KEY_LOOKUP_TIMEOUT, "{waited:?}");
+    assert!(waited < models::KEY_LOOKUP_TIMEOUT * 4, "{waited:?}");
+    // The store answers now: a later start gets the key.
+    let env = models::inject_provider_keys(profile, parent, locked).await;
+    assert!(env.contains(&("SOME_NAME".into(), "synthetic-provider-key".into())));
+}
+
 #[test]
 fn custom_provider_key_cannot_restore_filtered_environment_variables() {
     let root = tempfile::tempdir().unwrap();

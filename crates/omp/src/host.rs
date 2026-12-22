@@ -766,17 +766,7 @@ impl OmpHost {
         }
         let mut env = inner.child_env();
         if let Some(lookup) = inner.provider_keys {
-            env = timeout(
-                inner.limits.open_timeout,
-                crate::models::inject_provider_keys(inner.profile.clone(), env, lookup),
-            )
-            .await
-            .map_err(|_| HostError::OpenTimeout)?
-            .map_err(|_| {
-                HostError::Profile(std::io::Error::other(
-                    "could not read custom provider credentials",
-                ))
-            })?;
+            env = crate::models::inject_provider_keys(inner.profile.clone(), env, lookup).await;
         }
         let cfg = SpawnConfig {
             binary: inner.binary.path.clone(),
