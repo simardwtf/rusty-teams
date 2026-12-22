@@ -392,6 +392,39 @@ async fn a_burst_of_input_reaches_the_page_in_the_order_sent() {
     h.session.close().await;
 }
 
+/// A named key sent down and up back to back, with no time between, still does what it does:
+/// the warden side drops none of them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_named_key_pressed_and_released_at_once_takes_effect() {
+    let Some(h) = typing_page().await else {
+        return;
+    };
+    h.session.send(Input::Text("abc".into()));
+    h.wait_log("v:abc").await;
+    for _ in 0..2 {
+        h.key("Backspace", true);
+        h.key("Backspace", false);
+    }
+    h.wait_log("v:a").await;
+    h.key("Tab", true);
+    h.key("Tab", false);
+    h.wait_log("focus:g").await;
+    let log = h.site.log.lock().unwrap().clone();
+    assert_eq!(
+        log,
+        [
+            "v:abc",
+            "kd:Backspace",
+            "v:ab",
+            "kd:Backspace",
+            "v:a",
+            "kd:Tab",
+            "focus:g"
+        ]
+    );
+    h.session.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_copy_on_the_page_arrives_as_copy() {
     let Some(mut h) = open("copy.html").await else {
