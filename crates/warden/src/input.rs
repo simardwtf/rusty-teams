@@ -160,7 +160,7 @@ impl InputState {
             Input::Scroll { x, y, dx, dy } => vec![call(
                 "Input.dispatchMouseEvent",
                 json!({"type": "mouseWheel", "x": x, "y": y, "deltaX": dx, "deltaY": dy,
-                       "buttons": self.buttons}),
+                       "buttons": self.buttons, "modifiers": self.held_modifiers()}),
             )],
             Input::Key {
                 name,
@@ -197,6 +197,7 @@ impl InputState {
                 .find(|button| self.buttons & button_bit(*button) != 0)
         });
         let mut params = json!({"type": kind, "x": x, "y": y, "buttons": self.buttons,
+                                "modifiers": self.held_modifiers(),
                                 "button": button.map_or("none", button_name)});
         if click_count > 0 {
             params["clickCount"] = json!(click_count);
@@ -396,6 +397,39 @@ mod tests {
             press(&mut state, now + Duration::from_secs(2))[0].params["clickCount"],
             1
         );
+    }
+
+    #[test]
+    fn a_held_modifier_key_reaches_pointer_events() {
+        let mut state = InputState::default();
+        let now = Instant::now();
+        state.translate(key("Shift", true), now);
+        let press = state.translate(
+            Input::Button {
+                x: 1.0,
+                y: 1.0,
+                button: Button::Left,
+                down: true,
+            },
+            now,
+        );
+        assert_eq!(press[0].params["modifiers"], 8);
+        let wheel = state.translate(
+            Input::Scroll {
+                x: 1.0,
+                y: 1.0,
+                dx: 0.0,
+                dy: 5.0,
+            },
+            now,
+        );
+        assert_eq!(wheel[0].params["modifiers"], 8);
+        state.translate(key("Control", true), now);
+        let moved = state.translate(Input::Move { x: 2.0, y: 2.0 }, now);
+        assert_eq!(moved[0].params["modifiers"], 8 | 2);
+        state.translate(key("Shift", false), now);
+        let moved = state.translate(Input::Move { x: 3.0, y: 3.0 }, now);
+        assert_eq!(moved[0].params["modifiers"], 2);
     }
 
     #[test]
