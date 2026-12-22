@@ -194,6 +194,8 @@ const BLOCKS: [&str; 20] = [
 ];
 const HEADINGS: [&str; 8] = ["h1", "h2", "h3", "h4", "h5", "h6", "legend", "summary"];
 const CONTROLS: &str = "input, select, textarea";
+/// Deepest nesting a form is read to.
+const MAX_DEPTH: usize = 256;
 
 /// Appends `text` with every run of whitespace as one space, none at the
 /// start of a line.
@@ -594,6 +596,14 @@ impl Form {
             .select(&selector("form"))
             .next()
             .unwrap_or_else(|| document.root_element());
+        // The walk below recurses once per level: a deeper form is refused.
+        let mut pending = vec![(*root, 0)];
+        while let Some((node, depth)) = pending.pop() {
+            if depth > MAX_DEPTH {
+                return None;
+            }
+            pending.extend(node.children().map(|child| (child, depth + 1)));
+        }
         let controls = selector(CONTROLS);
         let ids: HashSet<&str> = root
             .select(&controls)
@@ -1526,6 +1536,21 @@ the backups</textarea>
         );
         // No <form> around it: omp reads the controls all the same.
         assert!(form(r#"<p>Name?</p><input name="a">"#).is_some());
+    }
+
+    /// The HTML comes from a model: a form nested without end must be
+    /// refused, not walked until the stack runs out.
+    #[test]
+    fn a_form_nested_too_deep_is_not_shown() {
+        let nested = |depth| {
+            format!(
+                r#"<form>{}<input name="a">{}</form>"#,
+                "<div>".repeat(depth),
+                "</div>".repeat(depth)
+            )
+        };
+        assert!(form(&nested(40)).is_some());
+        assert!(form(&nested(20_000)).is_none());
     }
 
     /// An ask dialog's answer: the chosen labels, and the typed text, which
