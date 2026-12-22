@@ -3281,3 +3281,12 @@ mailcraft:
   attach_failed: "The draft is open in MailCraft, but the file could not be attached: %{detail}"
   start_failed: "MailCraft did not start: %{detail}"
   hand_off_failed: "MailCraft did not open a new message (%{detail}). %{name} is in %{folder}."
+surface:
+  stopped: "Arrêté"
+  retry: "Réessayer"
+  covered: "Masqué pendant le partage d’écran"
+  show_anyway: "Afficher quand même"
+  unmarked_copy: "Cette copie n’a pas pu être marquée comme secrète ; les gestionnaires de presse-papiers peuvent la conserver. Elle sera effacée 30 secondes après la copie, dès que cette fenêtre aura le focus."
+  dismiss: "Fermer"
+  save_failed: "Le fichier n’a pas pu être enregistré."
+  ended: "La connexion avec la page s’est terminée."

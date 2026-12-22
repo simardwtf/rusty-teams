@@ -848,3 +848,12 @@ shared_tab:
   copy_links: "Koppelingen kopiëren (%{count})"
 attachments:
   files_external: Bestanden kunnen niet worden verzonden in chats met mensen buiten je organisatie.
+surface:
+  stopped: "Gestopt"
+  retry: "Opnieuw proberen"
+  covered: "Verborgen tijdens het delen van je scherm"
+  show_anyway: "Toch tonen"
+  unmarked_copy: "Deze kopie kon niet als geheim worden gemarkeerd, dus klembordbeheerders kunnen haar bewaren. Ze wordt 30 seconden na het kopiëren gewist, zodra dit venster weer focus heeft."
+  dismiss: "Sluiten"
+  save_failed: "Het bestand kon niet worden opgeslagen."
+  ended: "De verbinding met de pagina is beëindigd."

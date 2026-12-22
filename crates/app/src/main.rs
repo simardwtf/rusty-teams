@@ -25,6 +25,9 @@ pub mod omp;
 pub mod phone;
 mod quit;
 mod sign_out;
+// The Warden tab (a later task) is its first user.
+#[allow(dead_code, reason = "no tab shows a surface yet")]
+mod surface;
 mod views;
 mod window_placement;
 

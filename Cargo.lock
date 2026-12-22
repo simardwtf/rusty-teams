@@ -318,6 +318,7 @@ dependencies = [
  "serde_json",
  "session",
  "store",
+ "surface",
  "teams-core",
  "tempfile",
  "tokio",

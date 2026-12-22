@@ -3274,3 +3274,12 @@ mailcraft:
   attach_failed: "Der Entwurf ist in MailCraft geöffnet, aber die Datei konnte nicht angehängt werden: %{detail}"
   start_failed: "MailCraft wurde nicht gestartet: %{detail}"
   hand_off_failed: "MailCraft hat keine neue Nachricht geöffnet (%{detail}). %{name} liegt in %{folder}."
+surface:
+  stopped: "Angehalten"
+  retry: "Erneut versuchen"
+  covered: "Ausgeblendet, solange Sie Ihren Bildschirm teilen"
+  show_anyway: "Trotzdem anzeigen"
+  unmarked_copy: "Diese Kopie konnte nicht als geheim markiert werden, daher speichern Zwischenablage-Manager sie eventuell. Sie wird 30 Sekunden nach dem Kopieren gelöscht, sobald dieses Fenster wieder den Fokus hat."
+  dismiss: "Schliessen"
+  save_failed: "Die Datei konnte nicht gespeichert werden."
+  ended: "Die Verbindung zur Seite wurde beendet."

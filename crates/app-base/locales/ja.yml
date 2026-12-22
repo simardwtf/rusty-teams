@@ -2655,3 +2655,12 @@ errors:
     devtools: "devtools: %{error}"
     parse: "予期しない応答: %{error}"
     launch: "起動に失敗しました: %{error}"
+surface:
+  stopped: "停止しました"
+  retry: "再試行"
+  covered: "画面共有中は非表示です"
+  show_anyway: "それでも表示"
+  unmarked_copy: "このコピーは機密として扱えなかったため、クリップボードマネージャーに残る可能性があります。コピーの30秒後、このウィンドウに次にフォーカスが戻ったときに消去されます。"
+  dismiss: "閉じる"
+  save_failed: "ファイルを保存できませんでした。"
+  ended: "ページとの接続が終了しました。"

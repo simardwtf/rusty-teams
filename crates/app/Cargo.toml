@@ -63,6 +63,7 @@ phone-store = { path = "../phone-store" }
 phone-voipms = { path = "../phone-voipms" }
 mailcraft-link = { path = "../mailcraft-link" }
 serde_json.workspace = true
+surface.workspace = true
 session.workspace = true
 store.workspace = true
 teams-core.workspace = true

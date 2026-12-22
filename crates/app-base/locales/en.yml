@@ -3274,3 +3274,12 @@ mailcraft:
   attach_failed: "The draft is open in MailCraft, but the file could not be attached: %{detail}"
   start_failed: "MailCraft did not start: %{detail}"
   hand_off_failed: "MailCraft did not open a new message (%{detail}). %{name} is in %{folder}."
+surface:
+  stopped: "Stopped"
+  retry: "Try again"
+  covered: "Hidden while you share your screen"
+  show_anyway: "Show anyway"
+  unmarked_copy: "This copy could not be marked secret, so clipboard managers may keep it. It will be cleared 30 seconds after copying, the next time this window has focus."
+  dismiss: "Dismiss"
+  save_failed: "The file could not be saved."
+  ended: "The connection to the page ended."

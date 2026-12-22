@@ -3277,3 +3277,12 @@ mailcraft:
   attach_failed: "The draft is open in MailCraft, but the file could not be attached: %{detail}"
   start_failed: "MailCraft did not start: %{detail}"
   hand_off_failed: "MailCraft did not open a new message (%{detail}). %{name} is in %{folder}."
+surface:
+  stopped: "已停止"
+  retry: "重试"
+  covered: "共享屏幕时已隐藏"
+  show_anyway: "仍然显示"
+  unmarked_copy: "此次复制无法标记为机密，剪贴板管理器可能会保留它。复制 30 秒后，在此窗口下次获得焦点时将被清除。"
+  dismiss: "关闭"
+  save_failed: "无法保存该文件。"
+  ended: "与页面的连接已结束。"

@@ -876,3 +876,12 @@ shared_tab:
   copy_links: "Copiar links (%{count})"
 attachments:
   files_external: Não é possível enviar arquivos em chats com pessoas de fora da sua organização.
+surface:
+  stopped: "Parado"
+  retry: "Tentar novamente"
+  covered: "Oculto enquanto você compartilha a tela"
+  show_anyway: "Mostrar mesmo assim"
+  unmarked_copy: "Esta cópia não pôde ser marcada como secreta, então gerenciadores da área de transferência podem guardá-la. Ela será apagada 30 segundos após a cópia, na próxima vez que esta janela tiver o foco."
+  dismiss: "Dispensar"
+  save_failed: "Não foi possível salvar o arquivo."
+  ended: "A conexão com a página foi encerrada."

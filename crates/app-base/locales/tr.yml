@@ -3281,3 +3281,12 @@ mailcraft:
   attach_failed: "The draft is open in MailCraft, but the file could not be attached: %{detail}"
   start_failed: "MailCraft did not start: %{detail}"
   hand_off_failed: "MailCraft did not open a new message (%{detail}). %{name} is in %{folder}."
+surface:
+  stopped: "Durdu"
+  retry: "Yeniden dene"
+  covered: "Ekranınızı paylaşırken gizlenir"
+  show_anyway: "Yine de göster"
+  unmarked_copy: "Bu kopya gizli olarak işaretlenemedi; pano yöneticileri onu saklayabilir. Kopyalamadan 30 saniye sonra, bu pencere bir sonraki sefer odak aldığında silinecek."
+  dismiss: "Kapat"
+  save_failed: "Dosya kaydedilemedi."
+  ended: "Sayfayla bağlantı sona erdi."

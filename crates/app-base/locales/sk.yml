@@ -3277,3 +3277,12 @@ mailcraft:
   attach_failed: "The draft is open in MailCraft, but the file could not be attached: %{detail}"
   start_failed: "MailCraft did not start: %{detail}"
   hand_off_failed: "MailCraft did not open a new message (%{detail}). %{name} is in %{folder}."
+surface:
+  stopped: "Zastavené"
+  retry: "Skúsiť znova"
+  covered: "Skryté počas zdieľania obrazovky"
+  show_anyway: "Napriek tomu zobraziť"
+  unmarked_copy: "Túto kópiu sa nepodarilo označiť ako tajnú, preto ju správcovia schránky môžu uchovať. Vymaže sa 30 sekúnd po skopírovaní, keď toto okno nabudúce získa fokus."
+  dismiss: "Zavrieť"
+  save_failed: "Súbor sa nepodarilo uložiť."
+  ended: "Spojenie so stránkou sa skončilo."
