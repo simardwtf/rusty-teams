@@ -15,7 +15,7 @@ libc = "0.2"
 log = "0.4"
 png = "0.17"
 serde_json.workspace = true
-surface = { path = "../surface" }
+surface.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
 tokio.workspace = true

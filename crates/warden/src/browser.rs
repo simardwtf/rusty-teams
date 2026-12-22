@@ -1,0 +1,1084 @@
+//! The vault browser: Chromium on a debugging pipe, one tab, shown as a `surface`.
+//!
+//! Nothing here logs typed text, copied text, pictures or addresses beyond the origin.
+
+use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
+use std::io::Cursor;
+use std::path::{Path, PathBuf};
+use std::process::Child;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use base64::Engine as _;
+use browser::PipeConnection;
+use serde_json::{Value, json};
+use surface::{Cursor as Pointer, Event, Frame, Input, Secret, Size};
+use tokio::sync::{mpsc, oneshot};
+use tokio::task::JoinHandle;
+
+use crate::address::ServerAddress;
+use crate::input::InputState;
+
+const PAGE_SCRIPT: &str = include_str!("page_script.js");
+const BINDING: &str = "__wardenReport";
+const SETUP_TIMEOUT: Duration = Duration::from_secs(20);
+const EVENT_QUEUE: usize = 32;
+/// The most text a page may copy or list in one report.
+const MAX_COPY: usize = 4 * 1024 * 1024;
+const MAX_OPTIONS: usize = 2000;
+const MAX_OPTION_LABEL: usize = 500;
+const START_SIZE: (u32, u32) = (1280, 800);
+
+pub struct Config {
+    /// The Chromium-family browser to start; `None` looks one up on `PATH`.
+    pub executable: Option<PathBuf>,
+    /// The browser's profile folder: the web vault's own session and encrypted data. Created
+    /// private (mode 0700).
+    pub profile: PathBuf,
+    pub address: ServerAddress,
+    /// The device scale factor the browser starts with; it cannot change without a restart.
+    pub scale: f32,
+    /// A certificate public key (base64 SHA-256 of its SPKI) the browser trusts besides its own
+    /// roots. Only the demo and tests on loopback set it.
+    pub test_spki: Option<String>,
+    /// Extra environment for the browser process (tests give it a temporary HOME).
+    pub env: Vec<(OsString, OsString)>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum StartError {
+    #[error("no Chromium-family browser is installed")]
+    NoBrowser,
+    #[error("the browser profile cannot be prepared: {0}")]
+    Profile(std::io::Error),
+    #[error("the browser could not be started: {0}")]
+    Launch(std::io::Error),
+    #[error("the browser did not start properly: {0}")]
+    Setup(String),
+}
+
+enum Command {
+    Resize(Size),
+    Input(Input),
+    FilesPicked(u64, Vec<PathBuf>),
+    Selected(u64, Option<usize>),
+    Close(oneshot::Sender<()>),
+}
+
+/// A running vault browser. Dropping it stops the browser; [`Session::close`] also waits.
+pub struct Session {
+    commands: mpsc::UnboundedSender<Command>,
+    task: JoinHandle<()>,
+}
+
+impl Session {
+    /// Starts the browser and loads the server address. Problems reaching the server arrive as
+    /// [`Event::Gone`]. Must run inside a Tokio runtime.
+    pub async fn start(config: Config) -> Result<(Session, mpsc::Receiver<Event>), StartError> {
+        let executable = config
+            .executable
+            .clone()
+            .or_else(browser::find_chromium)
+            .filter(|path| path.is_file())
+            .ok_or(StartError::NoBrowser)?;
+        prepare_profile(&config.profile).map_err(StartError::Profile)?;
+        let downloads = tempfile::Builder::new()
+            .prefix("warden-download-")
+            .tempdir()
+            .map_err(StartError::Profile)?;
+        let args = arguments(&config);
+        let (child, pipe) = browser::spawn_chromium_on_pipe(&executable, &args, &config.env)
+            .map_err(StartError::Launch)?;
+        let mut running = Running { child, pipe };
+        let page = match tokio::time::timeout(
+            SETUP_TIMEOUT,
+            setup(&running.pipe, downloads.path(), config.scale),
+        )
+        .await
+        {
+            Ok(Ok(page)) => page,
+            Ok(Err(reason)) => {
+                running.stop().await;
+                return Err(StartError::Setup(reason));
+            }
+            Err(_) => {
+                running.stop().await;
+                return Err(StartError::Setup("no answer in time".into()));
+            }
+        };
+        let (events, receiver) = mpsc::channel(EVENT_QUEUE);
+        let (commands, command_receiver) = mpsc::unbounded_channel();
+        let quiet = Arc::new(AtomicBool::new(false));
+        let frames = spawn_frames(&running.pipe, &page.session, events.clone(), quiet.clone());
+        let calls = spawn_ordered_calls(&running.pipe, &page.session);
+        let (internal, internal_receiver) = mpsc::unbounded_channel();
+        let actor = Actor {
+            running,
+            tx: events,
+            address: config.address,
+            session: page.session,
+            window: page.window,
+            scale: config.scale,
+            target: page.target,
+            known_targets: page.known,
+            input: InputState::default(),
+            downloads,
+            contexts: HashMap::new(),
+            choosers: HashMap::new(),
+            pending_downloads: HashMap::new(),
+            select: None,
+            next_id: 1,
+            gone: false,
+            quiet,
+            frames,
+            calls,
+            internal,
+        };
+        let task = tokio::spawn(actor.run(
+            command_receiver,
+            page.events,
+            page.browser_events,
+            internal_receiver,
+        ));
+        Ok((Session { commands, task }, receiver))
+    }
+
+    /// The area the surface is shown in changed.
+    pub fn resize(&self, size: Size) {
+        let _ = self.commands.send(Command::Resize(size));
+    }
+
+    pub fn send(&self, input: Input) {
+        let _ = self.commands.send(Command::Input(input));
+    }
+
+    /// The answer to [`Event::PickFiles`]; no paths cancels the prompt.
+    pub fn files_picked(&self, id: u64, paths: Vec<PathBuf>) {
+        let _ = self.commands.send(Command::FilesPicked(id, paths));
+    }
+
+    /// The answer to [`Event::Select`]: the chosen option, or `None` to close the list.
+    pub fn selected(&self, id: u64, choice: Option<usize>) {
+        let _ = self.commands.send(Command::Selected(id, choice));
+    }
+
+    /// Stops the browser and waits until its process has ended and the download folder is gone.
+    pub async fn close(self) {
+        let (done, finished) = oneshot::channel();
+        let _ = self.commands.send(Command::Close(done));
+        let _ = finished.await;
+        let _ = self.task.await;
+    }
+}
+
+fn arguments(config: &Config) -> Vec<OsString> {
+    let mut args: Vec<OsString> = [
+        "--headless=new",
+        "--remote-debugging-pipe",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--disable-extensions",
+        "--disable-sync",
+        "--disable-background-networking",
+        "--disable-component-update",
+        "--disable-breakpad",
+        "--no-pings",
+        // Never the desktop keyring: a headless browser would wait for a prompt nobody sees.
+        "--password-store=basic",
+        "--disable-save-password-bubble",
+        "--disable-features=PasswordManagerOnboarding,Translate,MediaRouter,NavigationPredictor,Prerender2,SpeculationRulesPrefetch",
+        // No guessing at links the user has not opened: a hovered foreign link is not contacted.
+        "--dns-prefetch-disable",
+    ]
+    .into_iter()
+    .map(OsString::from)
+    .collect();
+    let mut user_data = OsString::from("--user-data-dir=");
+    user_data.push(&config.profile);
+    args.push(user_data);
+    args.push(format!("--window-size={},{}", START_SIZE.0, START_SIZE.1).into());
+    args.push(format!("--force-device-scale-factor={}", config.scale).into());
+    if let Some(spki) = &config.test_spki {
+        args.push(format!("--ignore-certificate-errors-spki-list={spki}").into());
+    }
+    args
+}
+
+/// Creates the profile folder private, and turns Chromium's password saving and autofill off in
+/// its preferences so it never offers to store what is typed into the vault.
+fn prepare_profile(profile: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(profile)?;
+    std::fs::set_permissions(profile, std::fs::Permissions::from_mode(0o700))?;
+    let default = profile.join("Default");
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&default)?;
+    let file = default.join("Preferences");
+    let mut preferences: Value = std::fs::read(&file)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({}));
+    let wanted = json!({
+        "credentials_enable_service": false,
+        "credentials_enable_autosignin": false,
+        "profile": {"password_manager_enabled": false},
+        "autofill": {"profile_enabled": false, "credit_card_enabled": false},
+        "net": {"network_prediction_options": 2},
+    });
+    merge(&mut preferences, wanted);
+    let temporary = default.join("Preferences.warden");
+    std::fs::write(&temporary, serde_json::to_vec(&preferences)?)?;
+    std::fs::set_permissions(&temporary, std::fs::Permissions::from_mode(0o600))?;
+    std::fs::rename(temporary, file)
+}
+
+fn merge(into: &mut Value, from: Value) {
+    match (into, from) {
+        (Value::Object(into), Value::Object(from)) => {
+            for (key, value) in from {
+                merge(into.entry(key).or_insert(Value::Null), value);
+            }
+        }
+        (into, from) => *into = from,
+    }
+}
+
+/// The browser process and its pipe.
+struct Running {
+    child: Child,
+    pipe: PipeConnection,
+}
+
+impl Running {
+    /// Asks the browser to quit, then closes its command stream, then SIGTERM, then SIGKILL;
+    /// returns when the process is gone and reaped.
+    async fn stop(&mut self) {
+        let _ = tokio::time::timeout(
+            Duration::from_secs(1),
+            self.pipe.call("Browser.close", json!({}), None),
+        )
+        .await;
+        self.pipe.shutdown();
+        if self.exited_within(Duration::from_secs(3)).await {
+            return;
+        }
+        // SAFETY: plain kill(2) on our own child, which only this value waits for.
+        unsafe { libc::kill(self.child.id() as libc::pid_t, libc::SIGTERM) };
+        if self.exited_within(Duration::from_secs(3)).await {
+            return;
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+
+    async fn exited_within(&mut self, limit: Duration) -> bool {
+        let give_up = Instant::now() + limit;
+        loop {
+            if matches!(self.child.try_wait(), Ok(Some(_)) | Err(_)) {
+                return true;
+            }
+            if Instant::now() >= give_up {
+                return false;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    }
+}
+
+struct PageHandle {
+    target: String,
+    session: String,
+    window: i64,
+    known: HashSet<String>,
+    events: mpsc::UnboundedReceiver<Value>,
+    browser_events: mpsc::UnboundedReceiver<Value>,
+}
+
+async fn cdp(
+    pipe: &PipeConnection,
+    method: &str,
+    params: Value,
+    session: Option<&str>,
+) -> Result<Value, String> {
+    pipe.call(method, params, session)
+        .await
+        .map_err(|error| format!("{method}: {error}"))
+}
+
+async fn setup(pipe: &PipeConnection, downloads: &Path, scale: f32) -> Result<PageHandle, String> {
+    let browser_events = pipe.subscribe_browser();
+    cdp(
+        pipe,
+        "Target.setDiscoverTargets",
+        json!({"discover": true}),
+        None,
+    )
+    .await?;
+    let created = cdp(
+        pipe,
+        "Target.createTarget",
+        json!({"url": "about:blank"}),
+        None,
+    )
+    .await?;
+    let target = created["targetId"].as_str().ok_or("no target")?.to_owned();
+    let known: HashSet<String> = cdp(pipe, "Target.getTargets", json!({}), None)
+        .await?
+        .pointer("/targetInfos")
+        .and_then(Value::as_array)
+        .map(|infos| {
+            infos
+                .iter()
+                .filter_map(|info| info["targetId"].as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default();
+    let attached = cdp(
+        pipe,
+        "Target.attachToTarget",
+        json!({"targetId": target, "flatten": true}),
+        None,
+    )
+    .await?;
+    let session = attached["sessionId"]
+        .as_str()
+        .ok_or("no session")?
+        .to_owned();
+    let events = pipe.subscribe_session(&session);
+    // New windows start paused, so they can be closed before they load anything. A window is a
+    // new top-level target: only the browser's own auto-attach sees it.
+    cdp(
+        pipe,
+        "Target.setAutoAttach",
+        json!({"autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true}),
+        None,
+    )
+    .await?;
+    let on = Some(session.as_str());
+    for method in ["Page.enable", "Runtime.enable", "DOM.enable"] {
+        cdp(pipe, method, json!({}), on).await?;
+    }
+    cdp(pipe, "Runtime.addBinding", json!({"name": BINDING}), on).await?;
+    cdp(
+        pipe,
+        "Page.addScriptToEvaluateOnNewDocument",
+        json!({"source": PAGE_SCRIPT}),
+        on,
+    )
+    .await?;
+    cdp(
+        pipe,
+        "Page.setInterceptFileChooserDialog",
+        json!({"enabled": true}),
+        on,
+    )
+    .await?;
+    cdp(
+        pipe,
+        "Browser.setDownloadBehavior",
+        json!({"behavior": "allowAndName", "downloadPath": downloads, "eventsEnabled": true}),
+        None,
+    )
+    .await?;
+    cdp(
+        pipe,
+        "Fetch.enable",
+        json!({"patterns": [{"resourceType": "Document", "requestStage": "Request"}]}),
+        on,
+    )
+    .await?;
+    // Without a window of its own the page would count as unfocused: no caret, no focus styles.
+    let _ = cdp(
+        pipe,
+        "Emulation.setFocusEmulationEnabled",
+        json!({"enabled": true}),
+        on,
+    )
+    .await;
+    let window = cdp(
+        pipe,
+        "Browser.getWindowForTarget",
+        json!({"targetId": target}),
+        None,
+    )
+    .await?["windowId"]
+        .as_i64()
+        .ok_or("no window")?;
+    for (method, params, browser_level) in viewport_calls(window, scale, START_SIZE.0, START_SIZE.1)
+    {
+        cdp(pipe, method, params, if browser_level { None } else { on }).await?;
+    }
+    cdp(
+        pipe,
+        "Page.startScreencast",
+        json!({"format": "png", "everyNthFrame": 1}),
+        on,
+    )
+    .await?;
+    Ok(PageHandle {
+        target,
+        session,
+        window,
+        known,
+        events,
+        browser_events,
+    })
+}
+
+/// The calls that make the page lay out at `width` by `height` CSS pixels, each with whether it
+/// goes to the browser instead of the page. The window must be as big as the picture, or the
+/// page is cut to it. The device scale stays the browser's own (`scale`): screencast frames
+/// ignore an emulated one.
+fn viewport_calls(
+    window: i64,
+    scale: f32,
+    width: u32,
+    height: u32,
+) -> [(&'static str, Value, bool); 2] {
+    let device = |css: u32| (css as f32 * scale).ceil() as u32;
+    [
+        (
+            "Browser.setWindowBounds",
+            json!({"windowId": window,
+                   "bounds": {"windowState": "normal", "width": device(width), "height": device(height)}}),
+            true,
+        ),
+        (
+            "Emulation.setDeviceMetricsOverride",
+            json!({"width": width, "height": height, "deviceScaleFactor": 0, "mobile": false}),
+            false,
+        ),
+    ]
+}
+
+/// Decodes and delivers screencast frames in order, acknowledging each one only after the
+/// consumer took it, so a slow consumer slows the browser instead of piling up pictures.
+fn spawn_frames(
+    pipe: &PipeConnection,
+    session: &str,
+    tx: mpsc::Sender<Event>,
+    quiet: Arc<AtomicBool>,
+) -> mpsc::UnboundedSender<(i64, String)> {
+    let (sender, mut receiver) = mpsc::unbounded_channel::<(i64, String)>();
+    let pipe = pipe.clone();
+    let session = session.to_owned();
+    tokio::spawn(async move {
+        while let Some((ack, data)) = receiver.recv().await {
+            if !quiet.load(Ordering::Relaxed) {
+                let decoded = tokio::task::spawn_blocking(move || decode_png(&data)).await;
+                // The decode takes a while; the session may have ended meanwhile.
+                if let Ok(Some(frame)) = decoded
+                    && !quiet.load(Ordering::Relaxed)
+                    && tx.send(Event::Frame(frame)).await.is_err()
+                {
+                    break;
+                }
+            }
+            let _ = pipe
+                .call(
+                    "Page.screencastFrameAck",
+                    json!({"sessionId": ack}),
+                    Some(&session),
+                )
+                .await;
+        }
+    });
+    sender
+}
+
+/// Runs the calls it is given one after the other, so keystrokes and pointer moves reach the page
+/// in order without the actor waiting for the page to answer each one: a page stuck in a dialog
+/// holds its answers back.
+fn spawn_ordered_calls(
+    pipe: &PipeConnection,
+    session: &str,
+) -> mpsc::UnboundedSender<(&'static str, Value, bool)> {
+    let (sender, mut receiver) = mpsc::unbounded_channel::<(&'static str, Value, bool)>();
+    let pipe = pipe.clone();
+    let session = session.to_owned();
+    tokio::spawn(async move {
+        while let Some((method, params, browser_level)) = receiver.recv().await {
+            let target = if browser_level {
+                None
+            } else {
+                Some(session.as_str())
+            };
+            if pipe.call(method, params, target).await.is_err() && pipe.is_closed() {
+                break;
+            }
+        }
+    });
+    sender
+}
+
+fn decode_png(data: &str) -> Option<Frame> {
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data)
+        .ok()?;
+    let mut decoder = png::Decoder::new(Cursor::new(bytes));
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut reader = decoder.read_info().ok()?;
+    let mut buffer = vec![0; reader.output_buffer_size()];
+    let info = reader.next_frame(&mut buffer).ok()?;
+    buffer.truncate(info.buffer_size());
+    let bgra = match info.color_type {
+        png::ColorType::Rgba => {
+            for pixel in buffer.as_chunks_mut::<4>().0 {
+                pixel.swap(0, 2);
+            }
+            buffer
+        }
+        png::ColorType::Rgb => {
+            let mut bgra = Vec::with_capacity(buffer.len() / 3 * 4);
+            for pixel in buffer.as_chunks::<3>().0 {
+                bgra.extend_from_slice(&[pixel[2], pixel[1], pixel[0], 255]);
+            }
+            bgra
+        }
+        _ => return None,
+    };
+    Some(Frame {
+        width: info.width,
+        height: info.height,
+        bgra,
+    })
+}
+
+enum Internal {
+    Navigated(Result<Value, String>),
+}
+
+struct Context {
+    frame: String,
+    default: bool,
+    origin: String,
+}
+
+struct Actor {
+    running: Running,
+    tx: mpsc::Sender<Event>,
+    address: ServerAddress,
+    session: String,
+    window: i64,
+    scale: f32,
+    target: String,
+    known_targets: HashSet<String>,
+    input: InputState,
+    downloads: tempfile::TempDir,
+    contexts: HashMap<i64, Context>,
+    choosers: HashMap<u64, i64>,
+    pending_downloads: HashMap<String, String>,
+    select: Option<u64>,
+    next_id: u64,
+    gone: bool,
+    quiet: Arc<AtomicBool>,
+    frames: mpsc::UnboundedSender<(i64, String)>,
+    calls: mpsc::UnboundedSender<(&'static str, Value, bool)>,
+    internal: mpsc::UnboundedSender<Internal>,
+}
+
+impl Actor {
+    async fn run(
+        mut self,
+        mut commands: mpsc::UnboundedReceiver<Command>,
+        mut page: mpsc::UnboundedReceiver<Value>,
+        mut browser: mpsc::UnboundedReceiver<Value>,
+        mut internal: mpsc::UnboundedReceiver<Internal>,
+    ) {
+        let mut closing = None;
+        self.navigate(self.address.start_url().to_owned());
+        loop {
+            tokio::select! {
+                command = commands.recv() => match command {
+                    None => break,
+                    Some(Command::Close(done)) => {
+                        closing = Some(done);
+                        break;
+                    }
+                    Some(command) => self.command(command),
+                },
+                event = page.recv() => match event {
+                    Some(event) => self.page_event(event).await,
+                    None => {
+                        self.gone("the browser stopped").await;
+                        break;
+                    }
+                },
+                event = browser.recv() => match event {
+                    Some(event) => self.browser_event(event).await,
+                    None => {
+                        self.gone("the browser stopped").await;
+                        break;
+                    }
+                },
+                Some(Internal::Navigated(result)) = internal.recv() => self.navigated(result).await,
+                () = self.tx.closed() => break,
+            }
+        }
+        self.quiet.store(true, Ordering::Relaxed);
+        self.running.stop().await;
+        drop(self.downloads);
+        if let Some(done) = closing {
+            let _ = done.send(());
+        }
+    }
+
+    /// Runs after the calls queued before it, in order.
+    fn queue(&self, method: &'static str, params: Value) {
+        let _ = self.calls.send((method, params, false));
+    }
+
+    /// Runs at once, not behind the queue: for answers a stuck page waits for.
+    fn now(&self, method: &'static str, params: Value) {
+        let pipe = self.running.pipe.clone();
+        let session = self.session.clone();
+        tokio::spawn(async move {
+            let _ = pipe.call(method, params, Some(&session)).await;
+        });
+    }
+
+    fn navigate(&self, url: String) {
+        let pipe = self.running.pipe.clone();
+        let session = self.session.clone();
+        let internal = self.internal.clone();
+        tokio::spawn(async move {
+            let result = cdp(
+                &pipe,
+                "Page.navigate",
+                json!({ "url": url }),
+                Some(&session),
+            )
+            .await;
+            let _ = internal.send(Internal::Navigated(result));
+        });
+    }
+
+    async fn navigated(&mut self, result: Result<Value, String>) {
+        match result {
+            Ok(value) => {
+                if let Some(error) = value["errorText"].as_str() {
+                    let reason = format!("the server could not be reached ({error})");
+                    self.gone(&reason).await;
+                }
+            }
+            Err(_) => self.gone("the browser could not load the page").await,
+        }
+    }
+
+    async fn emit(&self, event: Event) {
+        let _ = self.tx.send(event).await;
+    }
+
+    async fn gone(&mut self, reason: &str) {
+        if self.gone {
+            return;
+        }
+        self.gone = true;
+        self.quiet.store(true, Ordering::Relaxed);
+        self.queue("Page.stopScreencast", json!({}));
+        self.emit(Event::Gone(reason.to_owned())).await;
+    }
+
+    fn command(&mut self, command: Command) {
+        match command {
+            Command::Resize(size) => {
+                let scale = if size.scale > 0.0 { size.scale } else { 1.0 };
+                let width = ((size.width as f32 / scale).round() as u32).max(1);
+                let height = ((size.height as f32 / scale).round() as u32).max(1);
+                for (method, params, browser_level) in
+                    viewport_calls(self.window, self.scale, width, height)
+                {
+                    let _ = self.calls.send((method, params, browser_level));
+                }
+            }
+            Command::Input(input) => {
+                for call in self.input.translate(input, Instant::now()) {
+                    self.queue(call.method, call.params);
+                }
+            }
+            Command::FilesPicked(id, paths) => {
+                if let Some(node) = self.choosers.remove(&id) {
+                    let files: Vec<&str> = paths.iter().filter_map(|path| path.to_str()).collect();
+                    self.now(
+                        "DOM.setFileInputFiles",
+                        json!({"files": files, "backendNodeId": node}),
+                    );
+                }
+            }
+            Command::Selected(id, choice) => {
+                if self.select == Some(id) {
+                    self.select = None;
+                    if let Some(index) = choice {
+                        self.queue(
+                            "Runtime.evaluate",
+                            json!({"expression": format!("window.__wardenPick({index})"),
+                                   "userGesture": true}),
+                        );
+                    }
+                }
+            }
+            Command::Close(_) => {}
+        }
+    }
+
+    async fn page_event(&mut self, event: Value) {
+        let params = &event["params"];
+        match event["method"].as_str().unwrap_or_default() {
+            "Page.screencastFrame" => {
+                if let (Some(ack), Some(data)) =
+                    (params["sessionId"].as_i64(), params["data"].as_str())
+                {
+                    let _ = self.frames.send((ack, data.to_owned()));
+                }
+            }
+            "Runtime.executionContextCreated" => {
+                let context = &params["context"];
+                if let Some(id) = context["id"].as_i64() {
+                    self.contexts.insert(
+                        id,
+                        Context {
+                            frame: context["auxData"]["frameId"]
+                                .as_str()
+                                .unwrap_or_default()
+                                .to_owned(),
+                            default: context["auxData"]["isDefault"].as_bool().unwrap_or(false),
+                            origin: context["origin"].as_str().unwrap_or_default().to_owned(),
+                        },
+                    );
+                }
+            }
+            "Runtime.executionContextDestroyed" => {
+                if let Some(id) = params["executionContextId"].as_i64() {
+                    self.contexts.remove(&id);
+                }
+            }
+            "Runtime.executionContextsCleared" => self.contexts.clear(),
+            "Runtime.bindingCalled" => self.binding(params).await,
+            "Fetch.requestPaused" => self.request_paused(params).await,
+            "Page.windowOpen" => {
+                if let Some(url) = params["url"].as_str() {
+                    self.leave_for(url).await;
+                }
+            }
+            "Page.frameNavigated" => {
+                let frame = &params["frame"];
+                if frame["id"].as_str() == Some(&self.target) && frame.get("parentId").is_none() {
+                    let url = frame["url"].as_str().unwrap_or_default();
+                    if url.starts_with("chrome-error:") {
+                        self.gone("the server could not be reached").await;
+                    } else if url != "about:blank" && !self.address.allows(url) {
+                        self.navigate(self.address.start_url().to_owned());
+                    }
+                }
+            }
+            "Page.fileChooserOpened" => {
+                if let Some(node) = params["backendNodeId"].as_i64() {
+                    let id = self.take_id();
+                    self.choosers.insert(id, node);
+                    let multiple = params["mode"].as_str() == Some("selectMultiple");
+                    self.emit(Event::PickFiles { id, multiple }).await;
+                }
+            }
+            // A dialog holds the page (and its answers to input) until someone closes it; the
+            // vault uses none, so close it unanswered.
+            "Page.javascriptDialogOpening" => {
+                self.now("Page.handleJavaScriptDialog", json!({"accept": false}));
+            }
+            "Inspector.targetCrashed" => self.gone("the page crashed").await,
+            _ => {}
+        }
+    }
+
+    async fn browser_event(&mut self, event: Value) {
+        let params = &event["params"];
+        match event["method"].as_str().unwrap_or_default() {
+            "Target.targetCreated" => {
+                let info = &params["targetInfo"];
+                let id = info["targetId"].as_str().unwrap_or_default();
+                if info["type"].as_str() == Some("page")
+                    && !id.is_empty()
+                    && !self.known_targets.contains(id)
+                {
+                    // A new window: never shown. `Page.windowOpen` told us where it went.
+                    let pipe = self.running.pipe.clone();
+                    let id = id.to_owned();
+                    tokio::spawn(async move {
+                        let _ = pipe
+                            .call("Target.closeTarget", json!({"targetId": id}), None)
+                            .await;
+                    });
+                }
+            }
+            "Target.attachedToTarget" => self.attached(params),
+            "Target.targetCrashed" => {
+                if params["targetId"].as_str() == Some(&self.target) {
+                    self.gone("the page crashed").await;
+                }
+            }
+            "Target.detachedFromTarget" => {
+                if params["sessionId"].as_str() == Some(&self.session) {
+                    self.gone("the page was closed").await;
+                }
+            }
+            "Browser.downloadWillBegin" => {
+                if let Some(guid) = params["guid"].as_str() {
+                    let name = clean_file_name(params["suggestedFilename"].as_str().unwrap_or(""));
+                    self.pending_downloads.insert(guid.to_owned(), name);
+                }
+            }
+            "Browser.downloadProgress" => {
+                let guid = params["guid"].as_str().unwrap_or_default();
+                match params["state"].as_str() {
+                    Some("completed") => {
+                        if let Some(name) = self.pending_downloads.remove(guid) {
+                            let id = self.take_id();
+                            let temp = self.downloads.path().join(guid);
+                            self.emit(Event::SaveFile { id, name, temp }).await;
+                        }
+                    }
+                    Some("canceled") => {
+                        self.pending_downloads.remove(guid);
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// A target the page opened, paused before it runs. A window is closed unseen; a frame of
+    /// another site or a worker has to be let go on, or it would wait for a debugger forever.
+    fn attached(&self, params: &Value) {
+        let pipe = self.running.pipe.clone();
+        let info = &params["targetInfo"];
+        if info["type"].as_str() == Some("page") {
+            let id = info["targetId"]
+                .as_str()
+                .filter(|id| !self.known_targets.contains(*id));
+            if let Some(id) = id {
+                let id = id.to_owned();
+                tokio::spawn(async move {
+                    let _ = pipe
+                        .call("Target.closeTarget", json!({"targetId": id}), None)
+                        .await;
+                });
+            }
+        } else if params["waitingForDebugger"].as_bool().unwrap_or(false)
+            && let Some(session) = params["sessionId"].as_str()
+        {
+            let session = session.to_owned();
+            tokio::spawn(async move {
+                let _ = pipe
+                    .call("Runtime.runIfWaitingForDebugger", json!({}), Some(&session))
+                    .await;
+            });
+        }
+    }
+
+    fn take_id(&mut self) -> u64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        id
+    }
+
+    /// The page wants to go to `url` in a window of its own, or the top frame wants to leave:
+    /// the server's own origin loads here, another https address goes to the system browser,
+    /// anything else is dropped.
+    async fn leave_for(&mut self, url: &str) {
+        if self.address.allows(url) {
+            self.navigate(url.to_owned());
+        } else if url.starts_with("https://") {
+            self.emit(Event::OpenUrl(url.to_owned())).await;
+        }
+    }
+
+    async fn request_paused(&mut self, params: &Value) {
+        let Some(request) = params["requestId"].as_str() else {
+            return;
+        };
+        let url = params["request"]["url"].as_str().unwrap_or_default();
+        let top = params["frameId"].as_str() == Some(&self.target);
+        if top && !self.address.allows(url) {
+            // An empty answer makes the navigation a no-op: the page stays where it is.
+            self.now(
+                "Fetch.fulfillRequest",
+                json!({"requestId": request, "responseCode": 204, "responseHeaders": []}),
+            );
+            if url.starts_with("https://") {
+                self.emit(Event::OpenUrl(url.to_owned())).await;
+            }
+        } else {
+            self.now("Fetch.continueRequest", json!({"requestId": request}));
+        }
+    }
+
+    /// A report of the page script. Only the server's own top frame is believed.
+    async fn binding(&mut self, params: &Value) {
+        if params["name"].as_str() != Some(BINDING) {
+            return;
+        }
+        let trusted = params["executionContextId"]
+            .as_i64()
+            .and_then(|id| self.contexts.get(&id))
+            .is_some_and(|context| {
+                context.default
+                    && context.frame == self.target
+                    && context.origin == self.address.origin()
+            });
+        if !trusted {
+            return;
+        }
+        let Some(report) = params["payload"]
+            .as_str()
+            .filter(|payload| payload.len() <= MAX_COPY + 1024)
+            .and_then(|payload| serde_json::from_str::<Value>(payload).ok())
+        else {
+            return;
+        };
+        match report["k"].as_str() {
+            Some("copy") => {
+                if let Some(text) = report["text"]
+                    .as_str()
+                    .filter(|text| text.len() <= MAX_COPY)
+                {
+                    self.emit(Event::Copy(Secret::new(text.to_owned()))).await;
+                }
+            }
+            Some("cursor") => {
+                let cursor = pointer(report["v"].as_str().unwrap_or_default());
+                self.emit(Event::Cursor(cursor)).await;
+            }
+            Some("ime") => {
+                let area = rect(&report["rect"]);
+                self.emit(Event::ImeArea(area)).await;
+            }
+            Some("select") => {
+                let (Some(options), Some(rect)) =
+                    (report["options"].as_array(), rect(&report["rect"]))
+                else {
+                    return;
+                };
+                let options: Vec<String> = options
+                    .iter()
+                    .take(MAX_OPTIONS)
+                    .map(|label| {
+                        label
+                            .as_str()
+                            .unwrap_or_default()
+                            .chars()
+                            .take(MAX_OPTION_LABEL)
+                            .collect()
+                    })
+                    .collect();
+                let selected = report["selected"].as_u64().unwrap_or(0) as usize;
+                let id = self.take_id();
+                self.select = Some(id);
+                self.emit(Event::Select {
+                    id,
+                    options,
+                    selected,
+                    rect,
+                })
+                .await;
+            }
+            _ => {}
+        }
+    }
+}
+
+fn rect(value: &Value) -> Option<[f32; 4]> {
+    let numbers = value.as_array()?;
+    if numbers.len() != 4 {
+        return None;
+    }
+    let mut out = [0.0; 4];
+    for (slot, number) in out.iter_mut().zip(numbers) {
+        *slot = number.as_f64().filter(|number| number.is_finite())? as f32;
+    }
+    Some(out)
+}
+
+fn pointer(css: &str) -> Pointer {
+    match css {
+        "pointer" => Pointer::Pointer,
+        "text" | "vertical-text" => Pointer::Text,
+        "crosshair" => Pointer::Crosshair,
+        "grab" => Pointer::Grab,
+        "grabbing" => Pointer::Grabbing,
+        "col-resize" | "ew-resize" | "e-resize" | "w-resize" => Pointer::ResizeColumn,
+        "row-resize" | "ns-resize" | "n-resize" | "s-resize" => Pointer::ResizeRow,
+        "not-allowed" | "no-drop" => Pointer::NotAllowed,
+        "none" => Pointer::None,
+        _ => Pointer::Default,
+    }
+}
+
+/// A file name the server suggested, reduced to a plain name: no folders, no control characters.
+fn clean_file_name(suggested: &str) -> String {
+    let name: String = Path::new(suggested)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect();
+    let name = name.trim().trim_start_matches('.').to_owned();
+    if name.is_empty() {
+        "download".to_owned()
+    } else {
+        name
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn config(test_spki: Option<&str>) -> Config {
+        Config {
+            executable: None,
+            profile: PathBuf::from("/tmp/p"),
+            address: ServerAddress::parse("https://vault.example.test", false).unwrap(),
+            scale: 1.5,
+            test_spki: test_spki.map(str::to_owned),
+            env: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn the_browser_is_started_on_a_pipe_without_keyring_or_port() {
+        let args: Vec<String> = arguments(&config(None))
+            .iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert!(args.contains(&"--remote-debugging-pipe".to_owned()));
+        assert!(args.contains(&"--password-store=basic".to_owned()));
+        assert!(args.contains(&"--force-device-scale-factor=1.5".to_owned()));
+        assert!(args.contains(&"--user-data-dir=/tmp/p".to_owned()));
+        assert!(!args.iter().any(|arg| arg.contains("remote-debugging-port")));
+        assert!(!args.iter().any(|arg| arg.contains("spki")));
+        let with: Vec<String> = arguments(&config(Some("abc=")))
+            .iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert!(with.contains(&"--ignore-certificate-errors-spki-list=abc=".to_owned()));
+    }
+
+    #[test]
+    fn a_suggested_download_name_cannot_leave_its_folder() {
+        assert_eq!(clean_file_name("../../etc/passwd"), "passwd");
+        assert_eq!(clean_file_name("/abs/x.txt"), "x.txt");
+        assert_eq!(clean_file_name(".."), "download");
+        assert_eq!(clean_file_name(""), "download");
+        assert_eq!(clean_file_name("att-up.bin"), "att-up.bin");
+        assert_eq!(clean_file_name(".bashrc"), "bashrc");
+    }
+}

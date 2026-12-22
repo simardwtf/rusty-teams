@@ -35,9 +35,9 @@ pub use launch::{
     ArgumentSpec, LaunchRequest, Launcher, Owner, SystemLauncher, chrome_arguments,
     firefox_arguments, firefox_port, own_port, own_port_with_fallbacks, user_agent,
 };
+pub use pipe::PipeConnection;
 #[cfg(unix)]
 pub use pipe::spawn_chromium_on_pipe;
-pub use pipe::PipeConnection;
 pub use pipe_transport::PipeTransport;
 pub use process::stop_browsers_holding;
 pub use session::PersonalSignIn;

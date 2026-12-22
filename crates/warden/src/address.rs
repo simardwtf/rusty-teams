@@ -97,8 +97,16 @@ mod tests {
 
     #[test]
     fn plain_http_elsewhere_is_refused() {
-        for text in ["http://vault.example.test", "http://192.168.1.5", "http://localhost.evil.test"] {
-            assert_eq!(ServerAddress::parse(text, false), Err(AddressError::InsecureHttp), "{text}");
+        for text in [
+            "http://vault.example.test",
+            "http://192.168.1.5",
+            "http://localhost.evil.test",
+        ] {
+            assert_eq!(
+                ServerAddress::parse(text, false),
+                Err(AddressError::InsecureHttp),
+                "{text}"
+            );
         }
     }
 
@@ -112,10 +120,18 @@ mod tests {
             ServerAddress::parse("https://me@vault.example.test", false),
             Err(AddressError::Userinfo)
         );
-        for text in ["file:///etc/passwd", "ftp://vault.example.test", "data:text/html,x", "javascript:alert(1)"] {
+        for text in [
+            "file:///etc/passwd",
+            "ftp://vault.example.test",
+            "data:text/html,x",
+            "javascript:alert(1)",
+        ] {
             assert!(ServerAddress::parse(text, false).is_err(), "{text}");
         }
-        assert_eq!(ServerAddress::parse("vault.example.test", false), Err(AddressError::Invalid));
+        assert_eq!(
+            ServerAddress::parse("vault.example.test", false),
+            Err(AddressError::Invalid)
+        );
         assert_eq!(ServerAddress::parse("", false), Err(AddressError::Invalid));
     }
 

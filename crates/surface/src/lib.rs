@@ -151,9 +151,16 @@ pub enum Event {
     /// The surface wants this address opened outside it.
     OpenUrl(String),
     /// The surface wants files; answer with `files_picked(id, ..)`.
-    PickFiles { id: u64, multiple: bool },
+    PickFiles {
+        id: u64,
+        multiple: bool,
+    },
     /// A download finished into `temp`; `name` is the file name the server suggested.
-    SaveFile { id: u64, name: String, temp: PathBuf },
+    SaveFile {
+        id: u64,
+        name: String,
+        temp: PathBuf,
+    },
     /// Where the text caret is, so the input method can place its window; `None` without one.
     ImeArea(Option<[f32; 4]>),
     /// The surface ended and cannot continue; the text says why, without addresses.
