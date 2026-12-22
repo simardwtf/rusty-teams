@@ -232,6 +232,25 @@ fn kill_process(pidfd: &std::os::fd::OwnedFd) {
     };
 }
 
+/// Google's domains do not resolve: the browser contacts them on its own (time, optimization
+/// hints, sign-in) whatever the background-networking switches say. The vault's own host is
+/// excluded first, so a vault served from one of these domains still works; the hosts the web
+/// vault itself uses stay reachable.
+fn resolver_rules(address: &ServerAddress) -> String {
+    let mut rules = vec![format!("EXCLUDE {}", address.host())];
+    for domain in [
+        "google.com",
+        "googleapis.com",
+        "gstatic.com",
+        "gvt1.com",
+        "googleusercontent.com",
+    ] {
+        rules.push(format!("MAP {domain} ~NOTFOUND"));
+        rules.push(format!("MAP *.{domain} ~NOTFOUND"));
+    }
+    rules.join(", ")
+}
+
 fn arguments(config: &Config) -> Vec<OsString> {
     let mut args: Vec<OsString> = [
         "--headless=new",
@@ -254,6 +273,7 @@ fn arguments(config: &Config) -> Vec<OsString> {
     .into_iter()
     .map(OsString::from)
     .collect();
+    args.push(format!("--host-resolver-rules={}", resolver_rules(&config.address)).into());
     let mut user_data = OsString::from("--user-data-dir=");
     user_data.push(&config.profile);
     args.push(user_data);
@@ -1329,6 +1349,46 @@ mod tests {
             .map(|arg| arg.to_string_lossy().into_owned())
             .collect();
         assert!(with.contains(&"--ignore-certificate-errors-spki-list=abc=".to_owned()));
+    }
+
+    fn resolver_rules(address: &str) -> String {
+        let mut config = config(None);
+        config.address = ServerAddress::parse(address, false).unwrap();
+        arguments(&config)
+            .iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .find_map(|arg| {
+                arg.strip_prefix("--host-resolver-rules=")
+                    .map(str::to_owned)
+            })
+            .expect("the browser starts with resolver rules")
+    }
+
+    #[test]
+    fn googles_domains_do_not_resolve_but_the_vault_host_always_does() {
+        let rules = resolver_rules("https://vault.example.test");
+        for domain in [
+            "google.com",
+            "googleapis.com",
+            "gstatic.com",
+            "gvt1.com",
+            "googleusercontent.com",
+        ] {
+            assert!(
+                rules.contains(&format!("MAP {domain} ~NOTFOUND")),
+                "{domain}"
+            );
+            assert!(
+                rules.contains(&format!("MAP *.{domain} ~NOTFOUND")),
+                "*.{domain}"
+            );
+        }
+        assert!(rules.contains("EXCLUDE vault.example.test"));
+        // The vault on one of those domains: its exclusion comes before the blocks.
+        let rules = resolver_rules("https://vault.googleusercontent.com:8443/");
+        let exclude = rules.find("EXCLUDE vault.googleusercontent.com").unwrap();
+        assert!(exclude < rules.find("MAP ").unwrap());
+        assert!(!rules.contains("8443"));
     }
 
     #[test]

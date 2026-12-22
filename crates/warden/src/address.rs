@@ -63,6 +63,11 @@ impl ServerAddress {
         self.0.as_str()
     }
 
+    /// The host name, without port.
+    pub fn host(&self) -> String {
+        self.0.host_str().unwrap_or_default().to_owned()
+    }
+
     /// `scheme://host[:port]`, the form the browser reports as an origin.
     pub fn origin(&self) -> String {
         self.0.origin().ascii_serialization()
