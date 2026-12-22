@@ -75,7 +75,9 @@ enum Command {
 pub struct Session {
     commands: mpsc::UnboundedSender<Command>,
     task: JoinHandle<()>,
-    pid: u32,
+    /// A handle on the browser process that stays valid for it alone: a kill through it can never
+    /// hit another process that got the pid after the browser was reaped.
+    pidfd: Option<Arc<std::os::fd::OwnedFd>>,
 }
 
 impl Session {
@@ -102,7 +104,7 @@ impl Session {
         let (child, pipe) =
             browser::spawn_chromium_on_pipe(&executable, &args, &config.env, WITHOUT_DESKTOP)
                 .map_err(StartError::Launch)?;
-        let pid = child.id();
+        let pidfd = pidfd_open(child.id());
         let mut running = Running { child, pipe };
         let page = match tokio::time::timeout(
             SETUP_TIMEOUT,
@@ -162,7 +164,7 @@ impl Session {
             Session {
                 commands,
                 task,
-                pid,
+                pidfd,
             },
             receiver,
         ))
@@ -171,8 +173,12 @@ impl Session {
     /// A handle that ends the browser process at once, without closing it properly: for a quit
     /// that cannot wait. Use it only while the session has not finished.
     pub fn killer(&self) -> impl Fn() + Send + Sync + 'static {
-        let pid = self.pid;
-        move || kill_process(pid)
+        let pidfd = self.pidfd.clone();
+        move || {
+            if let Some(pidfd) = &pidfd {
+                kill_process(pidfd);
+            }
+        }
     }
 
     /// The area the surface is shown in changed.
@@ -203,10 +209,27 @@ impl Session {
     }
 }
 
-/// SIGKILL to the browser we started (a process of ours that is not reaped yet).
-fn kill_process(pid: u32) {
-    // SAFETY: plain kill(2); the actor reaps the child only after it has exited.
-    unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
+fn pidfd_open(pid: u32) -> Option<Arc<std::os::fd::OwnedFd>> {
+    use std::os::fd::FromRawFd;
+    // SAFETY: pidfd_open(2) returns a new descriptor that nothing else owns, or -1.
+    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::pid_t, 0) };
+    // SAFETY: `fd` is a fresh, valid descriptor.
+    (fd >= 0).then(|| Arc::new(unsafe { std::os::fd::OwnedFd::from_raw_fd(fd as i32) }))
+}
+
+/// SIGKILL through the pidfd: after the browser was reaped this fails with ESRCH, harmlessly.
+fn kill_process(pidfd: &std::os::fd::OwnedFd) {
+    use std::os::fd::AsRawFd;
+    // SAFETY: pidfd_send_signal(2) on a descriptor we own; no siginfo.
+    unsafe {
+        libc::syscall(
+            libc::SYS_pidfd_send_signal,
+            pidfd.as_raw_fd(),
+            libc::SIGKILL,
+            std::ptr::null::<libc::siginfo_t>(),
+            0,
+        )
+    };
 }
 
 fn arguments(config: &Config) -> Vec<OsString> {

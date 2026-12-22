@@ -380,6 +380,14 @@ fn shell_event(event: &AppEvent) -> bool {
 }
 
 impl AppShell {
+    /// The window is no longer the one on screen: its tabs that share one thing with the other
+    /// windows (the Warden page) let go.
+    pub fn release_tabs(&mut self, cx: &mut Context<Self>) {
+        self.warden_panel.update(cx, |panel, cx| panel.release(cx));
+    }
+}
+
+impl AppShell {
     #[cfg(test)]
     pub(crate) fn switcher_open(&self) -> bool {
         self.switcher.is_some()

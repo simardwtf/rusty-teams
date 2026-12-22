@@ -555,6 +555,9 @@ impl MainRoot {
                         shell
                     }
                 };
+                if self.shown != shell {
+                    self.shown.update(cx, |old, cx| old.release_tabs(cx));
+                }
                 self.shown = shell;
                 cx.notify();
             }

@@ -120,6 +120,20 @@ impl WardenPanel {
         })
     }
 
+    /// Drawn with the tab open: takes the page, which another window may have had since this
+    /// one was last drawn.
+    pub fn claim(&mut self, cx: &mut Context<Self>) {
+        if self.shown {
+            self.report_shown(cx);
+        }
+    }
+
+    /// The window is no longer the one on screen, whatever tab it is on.
+    pub fn release(&mut self, cx: &mut Context<Self>) {
+        self.shown = false;
+        self.report_shown(cx);
+    }
+
     /// Tells the one page whether this window has the tab on screen. Every window has a panel,
     /// but the page is shared: the service lets only the window that shows it decide.
     fn report_shown(&self, cx: &mut Context<Self>) {
@@ -186,6 +200,7 @@ impl WardenPanel {
 
 impl Render for WardenPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.claim(cx);
         let page = self
             .warden
             .clone()
@@ -298,5 +313,37 @@ mod tests {
         cx.update(|_| drop(panel));
         cx.run_until_parked();
         assert!(!is_shown(&page, cx));
+    }
+
+    /// A kept window comes back to the Warden tab already marked as showing it (another window
+    /// had the page meanwhile): drawing it takes the page again.
+    #[gpui_kit::test]
+    fn a_kept_window_that_comes_back_takes_the_page_again(cx: &mut TestAppContext) {
+        let (_warden, state, page) = setup(cx);
+        let first = cx.new(|cx| WardenPanel::new(state.clone(), cx));
+        let second = cx.new(|cx| WardenPanel::new(state.clone(), cx));
+        first.update(cx, |panel, cx| panel.set_shown(true, cx));
+        second.update(cx, |panel, cx| panel.set_shown(true, cx));
+        // The user leaves the tab in the second window: the page is hidden.
+        second.update(cx, |panel, cx| panel.set_shown(false, cx));
+        assert!(!is_shown(&page, cx));
+        // Back in the first window, which still thinks it shows the tab: its next draw claims.
+        first.update(cx, |panel, cx| panel.claim(cx));
+        assert!(is_shown(&page, cx));
+    }
+
+    /// Switching to another org's window without leaving the tab: the window that goes gives
+    /// the page up at once.
+    #[gpui_kit::test]
+    fn a_window_that_is_switched_away_from_releases_the_page(cx: &mut TestAppContext) {
+        let (_warden, state, page) = setup(cx);
+        let panel = cx.new(|cx| WardenPanel::new(state.clone(), cx));
+        panel.update(cx, |panel, cx| panel.set_shown(true, cx));
+        assert!(is_shown(&page, cx));
+        panel.update(cx, |panel, cx| panel.release(cx));
+        assert!(!is_shown(&page, cx));
+        // Switched back: the shell reports the open tab again.
+        panel.update(cx, |panel, cx| panel.set_shown(true, cx));
+        assert!(is_shown(&page, cx));
     }
 }

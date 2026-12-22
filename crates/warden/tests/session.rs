@@ -666,6 +666,27 @@ async fn closing_leaves_no_browser_process() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_killer_ends_the_browser_and_is_harmless_after_the_close() {
+    let Some(h) = open("typing.html").await else {
+        return;
+    };
+    h.pause(500).await;
+    let profile = h.profile.clone();
+    let kill = h.session.killer();
+    kill();
+    for _ in 0..100 {
+        if processes_of(&profile).is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(processes_of(&profile).is_empty(), "the browser survived");
+    h.session.close().await;
+    // Reaped: a late kill does nothing (and hits no other process).
+    kill();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_unreachable_server_is_gone_not_a_browser_error_page() {
     if !have_browser() {
         return;
