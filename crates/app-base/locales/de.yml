@@ -2998,7 +2998,7 @@ omp:
     custom_key_env: Umgebungsvariable mit dem Schlüssel (optional)
     custom_key_env_placeholder: MEIN_GATEWAY_SCHLUESSEL
     custom_key: API-Schlüssel (optional)
-    custom_key_hint: Wenn Sie einen Schlüssel eingeben, speichert ihn die App im Schlüsselbund. Wenn Sie keinen Variablennamen angeben, erzeugt die App einen. Ist die Variable bereits in Ihrer Umgebung gesetzt, hat deren Wert Vorrang. Neue omp-Sitzungen verwenden diese Einstellungen.
+    custom_key_hint: Wenn Sie einen Schlüssel eingeben, speichert ihn die App im Schlüsselbund. omp und jeder Befehl, jedes Werkzeug und jeder Server, den omp startet, kann diesen Schlüssel aus seiner Umgebung lesen. Wenn Sie keinen Variablennamen angeben, erzeugt die App einen. Ist die Variable bereits in Ihrer Umgebung gesetzt, hat deren Wert Vorrang. Neue omp-Sitzungen verwenden diese Einstellungen.
     custom_keyring_unavailable: Der Schlüsselbund ist nicht verfügbar. Anbieter und Schlüssel wurden nicht gespeichert.
     custom_save: Anbieter speichern
     custom_saved: Anbieter in models.yml gespeichert.
