@@ -3032,6 +3032,7 @@ omp:
     reasserted: Etwas hat den Freigabemodus von omp geändert. Er ist wieder always-ask.
     overridden: "%{layer} setzt den Freigabemodus von omp ebenfalls. Sitzungen starten trotzdem mit always-ask."
     restarted: "%{count} offene Sitzungen für die Änderung neu gestartet."
+    stopped: "%{count} offene Sitzungen wegen dieser Regel gestoppt."
     failed: "Die Teams-Brücke liess sich nicht umschalten: %{error}"
   actions:
     menu: Sitzungsaktionen

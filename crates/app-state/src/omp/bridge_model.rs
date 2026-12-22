@@ -58,6 +58,7 @@ pub struct BridgeModel {
     error: Option<String>,
     notice: Option<BridgeNotice>,
     restarted: usize,
+    stopped: usize,
 }
 
 impl BridgeModel {
@@ -113,7 +114,7 @@ impl BridgeModel {
         } else {
             BridgePhase::TurningOff
         };
-        self.error = None;
+        self.set_error(None);
         self.notice = None;
         self.restarted = 0;
         true
@@ -141,7 +142,7 @@ impl BridgeModel {
                     Some(Restored::Nothing) | None => self.notice.take(),
                 }
             }
-            Err(error) => self.error = Some(error),
+            Err(error) => self.set_error(Some(error)),
         }
     }
 
@@ -155,6 +156,21 @@ impl BridgeModel {
 
     pub fn set_error(&mut self, error: Option<String>) {
         self.error = error;
+        self.stopped = 0;
+    }
+
+    /// The profile has a rule the bridge refuses, and `stopped` pinned
+    /// sessions were stopped for it. The count adds up over the looks that
+    /// find such a rule: a later look stops nothing more, and the sessions
+    /// stopped before are still stopped.
+    pub fn rule_refused(&mut self, error: String, stopped: usize) {
+        self.error = Some(error);
+        self.stopped += stopped;
+    }
+
+    /// Pinned sessions stopped for the rule [`Self::error`] names.
+    pub fn stopped(&self) -> usize {
+        self.stopped
     }
 
     pub fn sessions_restarted(&mut self, count: usize) {

@@ -3036,6 +3036,7 @@ omp:
     reasserted: Something changed omp's approval mode. It is always-ask again.
     overridden: "%{layer} also sets omp's approval mode. Sessions still start in always-ask."
     restarted: "Restarted %{count} open sessions for the change."
+    stopped: "Stopped %{count} open sessions because of this rule."
     failed: "Could not change the Teams bridge: %{error}"
   actions:
     menu: Session actions

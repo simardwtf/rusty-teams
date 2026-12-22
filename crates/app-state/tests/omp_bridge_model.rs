@@ -153,3 +153,32 @@ fn restarts_are_counted_for_the_card() {
     assert!(model.begin(false));
     assert_eq!(model.restarted(), 0);
 }
+
+/// The watch looks again every minute and at every config change. The
+/// sessions it stopped the first time are still stopped, and the card goes
+/// on saying how many, until the error is another one or gone.
+#[test]
+fn stopped_sessions_stay_counted_while_the_same_rule_is_refused() {
+    let mut model = BridgeModel::new(true, held());
+    assert_eq!(model.stopped(), 0);
+    model.rule_refused("tools.approval allows bash".to_owned(), 2);
+    assert_eq!(model.error(), Some("tools.approval allows bash"));
+    assert_eq!(model.stopped(), 2);
+    // The next look finds the rule still there and nothing left to stop.
+    model.rule_refused("tools.approval allows bash".to_owned(), 0);
+    assert_eq!(model.stopped(), 2);
+    // A session that was opening at the first look.
+    model.rule_refused("tools.approval allows bash, edit".to_owned(), 1);
+    assert_eq!(model.error(), Some("tools.approval allows bash, edit"));
+    assert_eq!(model.stopped(), 3);
+    // Another failure, or none: nothing was stopped for it.
+    model.set_error(Some("config.yml could not be written".to_owned()));
+    assert_eq!(model.stopped(), 0);
+    model.rule_refused("bash.patterns allows ls".to_owned(), 1);
+    model.set_error(None);
+    assert_eq!(model.stopped(), 0);
+    // A new change starts clean.
+    model.rule_refused("bash.patterns allows ls".to_owned(), 1);
+    assert!(model.begin(false));
+    assert_eq!(model.stopped(), 0);
+}

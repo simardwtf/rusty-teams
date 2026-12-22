@@ -356,9 +356,7 @@ fn watch(cx: &mut Context<OmpWorkspace>) -> Task<()> {
                     Err(BridgeError::Overridden(layer)) => ws.bridge_model.overridden(layer),
                     Err(error @ (BridgeError::UnaskedTools(_) | BridgeError::BashPatterns(_))) => {
                         let stopped = ws.stop_pinned_sessions(cx);
-                        ws.bridge_model.set_error(Some(format!(
-                            "{error} ({stopped} pinned sessions stopped)"
-                        )));
+                        ws.bridge_model.rule_refused(error.to_string(), stopped);
                     }
                     Err(error) => ws.bridge_model.set_error(Some(error.to_string())),
                 }
@@ -498,6 +496,15 @@ pub(super) fn card(workspace: &Entity<OmpWorkspace>, cx: &App) -> Div {
         .when_some(model.error(), |card, error| {
             card.child(line(
                 tr_with("omp.bridge.failed", &[("error", error)]),
+                theme::red_soft(),
+            ))
+        })
+        .when(model.stopped() > 0, |card| {
+            card.child(line(
+                tr_with(
+                    "omp.bridge.stopped",
+                    &[("count", model.stopped().to_string().as_str())],
+                ),
                 theme::red_soft(),
             ))
         })
