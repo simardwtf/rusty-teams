@@ -103,6 +103,11 @@ impl SurfacePage {
         }
     }
 
+    #[cfg(test)]
+    pub fn is_shown(&self) -> bool {
+        self.core.is_shown()
+    }
+
     pub fn focus_handle(&self) -> &FocusHandle {
         &self.focus
     }

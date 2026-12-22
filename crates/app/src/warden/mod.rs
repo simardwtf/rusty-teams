@@ -11,12 +11,11 @@ mod manager;
 mod panel;
 mod settings_page;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::*;
-use store::Store;
 use url::Url;
 
 use self::manager::{Launch, Manager, Texts};
@@ -28,13 +27,14 @@ use crate::i18n::tr;
 use crate::surface::SurfacePage;
 use crate::views::app_hooks::WardenHooks;
 
-/// The store key of the server address.
-pub const ADDRESS_KEY: &str = "warden.address";
+/// The server address, in a small file beside the profile. It is not in the cache database:
+/// signing out removes that, and the profile (and so the vault's session) stays.
+pub(crate) const ADDRESS_FILE: &str = "warden-address";
 pub(crate) const PROFILE_FOLDER: &str = "warden-browser";
 /// The variable that gives the demo the key of its own test certificate.
 const TEST_SPKI_VARIABLE: &str = "RUSTY_WARDEN_TEST_SPKI";
 /// A quit waits this long for the browser to go before the process ends anyway.
-const QUIT_WAIT: Duration = Duration::from_secs(6);
+const QUIT_WAIT: Duration = Duration::from_secs(3);
 
 struct WardenService(Entity<Warden>);
 
@@ -46,14 +46,17 @@ pub enum Forgetting {
     Idle,
     Working,
     Done,
+    /// A browser (another Teams) has the profile: nothing was deleted.
+    InUse,
     Failed,
 }
 
 pub struct Warden {
-    store: Arc<Store>,
     demo: bool,
     /// `<account data folder>/warden-browser`; `None` without a data folder.
     profile: Option<PathBuf>,
+    /// Where the address is kept; `None` in the demo, which keeps it in memory.
+    address_file: Option<PathBuf>,
     address: Option<String>,
     manager: Arc<Manager>,
     /// Whether a browser is installed; a test says yes without one.
@@ -61,6 +64,8 @@ pub struct Warden {
     /// The page for `address`: one for every window, so a window that is rebuilt (an org
     /// switch) does not restart the browser.
     page: Option<(String, Entity<SurfacePage>)>,
+    /// The tab on screen that has the page shown. Another window's hidden tab never hides it.
+    shown_by: Option<EntityId>,
     forgetting: Forgetting,
 }
 
@@ -93,9 +98,11 @@ impl Warden {
         if address == self.address {
             return Ok(());
         }
-        let _ = self
-            .store
-            .set_meta(ADDRESS_KEY, address.as_deref().unwrap_or(""));
+        if let Some(file) = &self.address_file
+            && write_address(file, address.as_deref()).is_err()
+        {
+            return Err("warden.address_not_saved");
+        }
         self.address = address;
         // A page of the old address goes, and its browser with it.
         self.page = None;
@@ -147,8 +154,26 @@ impl Warden {
                 cx,
             )
         });
+        let shown = self.shown_by.is_some();
+        page.update(cx, |page, cx| page.set_shown(shown, cx));
         self.page = Some((address, page.clone()));
         Some(page)
+    }
+
+    /// A window says its Warden tab is on screen or not. Only the window that has it on screen
+    /// shows the page; a window that never did, or lost it to another, changes nothing.
+    pub fn set_shown(&mut self, window: EntityId, shown: bool, cx: &mut Context<Self>) {
+        if shown {
+            self.shown_by = Some(window);
+        } else if self.shown_by == Some(window) {
+            self.shown_by = None;
+        } else {
+            return;
+        }
+        if let Some(page) = self.existing_page() {
+            let shown = self.shown_by.is_some();
+            page.update(cx, |page, cx| page.set_shown(shown, cx));
+        }
     }
 
     /// The page, if one was made.
@@ -173,13 +198,15 @@ impl Warden {
         let manager = self.manager.clone();
         let done = app_base::runtime::spawn(async move { manager.forget(&profile).await });
         cx.spawn(async move |this, cx| {
-            let removed = matches!(done.await, Ok(Ok(())));
+            let outcome = match done.await {
+                Ok(Ok(())) => Forgetting::Done,
+                Ok(Err(error)) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    Forgetting::InUse
+                }
+                _ => Forgetting::Failed,
+            };
             let _ = this.update(cx, |this, cx| {
-                this.forgetting = if removed {
-                    Forgetting::Done
-                } else {
-                    Forgetting::Failed
-                };
+                this.forgetting = outcome;
                 cx.notify();
             });
         })
@@ -211,26 +238,78 @@ fn hooks() -> WardenHooks {
     }
 }
 
-/// Installs the tab on the store of `state`, when this build can run it.
+/// The browser profile: in the account's data folder, except in the demo, which uses a
+/// throwaway folder so it never touches (or deletes) a real profile.
+fn profile_for(
+    demo: bool,
+    data_dir: Option<PathBuf>,
+    scratch: Option<&PathBuf>,
+) -> Option<PathBuf> {
+    let root = if demo { scratch.cloned() } else { data_dir };
+    root.map(|root| root.join(PROFILE_FOLDER))
+}
+
+fn read_address(file: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(file).ok()?;
+    Some(text.trim().to_owned()).filter(|text| !text.is_empty())
+}
+
+/// Saves the address (private to the user) or, with `None`, removes it.
+fn write_address(file: &Path, address: Option<&str>) -> std::io::Result<()> {
+    let Some(address) = address else {
+        return match std::fs::remove_file(file) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        };
+    };
+    if let Some(parent) = file.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut temporary = file.as_os_str().to_owned();
+    temporary.push(".tmp");
+    let temporary = PathBuf::from(temporary);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let written = options.open(&temporary).and_then(|mut out| {
+        std::io::Write::write_all(&mut out, address.as_bytes())?;
+        out.sync_all()
+    });
+    written
+        .and_then(|()| std::fs::rename(&temporary, file))
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&temporary);
+        })
+}
+
+/// Installs the tab, when this build can run it.
 pub fn install(state: &Entity<AppState>, cx: &mut App) {
-    let (store, demo, profile) = {
+    let (demo, data_dir) = {
         let state = state.read(cx);
-        (
-            state.store.clone(),
-            state.mode.demo,
-            state
-                .account
-                .data_local_dir()
-                .map(|folder| folder.join(PROFILE_FOLDER)),
-        )
+        (state.mode.demo, state.account.data_local_dir())
     };
     let Some(engine) = engine::chromium(demo) else {
         return;
     };
+    let scratch = demo
+        .then(|| {
+            tempfile::Builder::new()
+                .prefix("rusty-teams-warden-demo-")
+                .tempdir()
+                .ok()
+                .map(tempfile::TempDir::keep)
+        })
+        .flatten();
+    let profile = profile_for(demo, data_dir.clone(), scratch.as_ref());
+    let address_file = (!demo)
+        .then(|| data_dir.map(|folder| folder.join(ADDRESS_FILE)))
+        .flatten();
     install_with(
-        store,
         demo,
         profile,
+        address_file,
+        scratch,
         Manager::new(engine, app_base::runtime::handle()),
         engine::browser_installed,
         cx,
@@ -238,26 +317,24 @@ pub fn install(state: &Entity<AppState>, cx: &mut App) {
 }
 
 fn install_with(
-    store: Arc<Store>,
     demo: bool,
     profile: Option<PathBuf>,
+    address_file: Option<PathBuf>,
+    scratch: Option<PathBuf>,
     manager: Arc<Manager>,
     browser_present: fn() -> bool,
     cx: &mut App,
 ) -> Entity<Warden> {
-    let address = store
-        .meta(ADDRESS_KEY)
-        .ok()
-        .flatten()
-        .filter(|text| !text.is_empty());
+    let address = address_file.as_deref().and_then(read_address);
     let warden = cx.new(|_| Warden {
-        store,
         demo,
         profile,
+        address_file,
         address,
         manager: manager.clone(),
         browser_present,
         page: None,
+        shown_by: None,
         forgetting: Forgetting::Idle,
     });
     cx.set_global(WardenService(warden.clone()));
@@ -265,6 +342,9 @@ fn install_with(
     // Every way out of the app ends here, so the browser is never left running on its profile.
     cx.on_app_quit(move |_| {
         manager.shutdown_blocking(QUIT_WAIT);
+        if let Some(scratch) = &scratch {
+            let _ = std::fs::remove_dir_all(scratch);
+        }
         async {}
     })
     .detach();
@@ -272,8 +352,57 @@ fn install_with(
 }
 
 #[cfg(test)]
+fn never_manager() -> Arc<Manager> {
+    use self::manager::{BoxFuture, Engine, Failure, Started};
+
+    struct Never;
+
+    impl Engine for Never {
+        fn lock_profile(&self, _: &Path) -> Result<Box<dyn Send>, Failure> {
+            Ok(Box::new(()))
+        }
+
+        fn start(&self, _: Launch) -> BoxFuture<Result<Started, Failure>> {
+            Box::pin(std::future::pending())
+        }
+    }
+
+    Manager::new(Arc::new(Never), app_base::runtime::handle())
+}
+
+/// A tab for tests of the window: the saved `address` (if any), an engine whose browser never
+/// comes up, and no browser needed. Nothing real is started.
+#[cfg(test)]
+pub(crate) fn install_for_test(
+    _state: &Entity<AppState>,
+    address: Option<&str>,
+    cx: &mut App,
+) -> Entity<Warden> {
+    let root = tempfile::tempdir().unwrap().keep();
+    let file = root.join(ADDRESS_FILE);
+    if let Some(address) = address {
+        write_address(&file, Some(address)).unwrap();
+    }
+    install_with(
+        true,
+        Some(root.join(PROFILE_FOLDER)),
+        Some(file),
+        None,
+        never_manager(),
+        || true,
+        cx,
+    )
+}
+
+#[cfg(test)]
 mod tests {
-    use super::test_spki;
+    use std::path::PathBuf;
+
+    use gpui_kit::TestAppContext;
+
+    use super::{
+        ADDRESS_FILE, PROFILE_FOLDER, install_with, never_manager, profile_for, test_spki,
+    };
 
     #[test]
     fn the_test_certificate_is_trusted_only_by_the_demo_on_a_loopback_https_address() {
@@ -290,44 +419,89 @@ mod tests {
         assert_eq!(test_spki(true, local, None), None);
         assert_eq!(test_spki(true, local, Some("  ")), None);
     }
-}
 
-/// A tab for tests of the window: the saved `address` (if any), an engine whose browser never
-/// comes up, and no browser needed. Nothing real is started.
-#[cfg(test)]
-pub(crate) fn install_for_test(
-    state: &Entity<AppState>,
-    address: Option<&str>,
-    cx: &mut App,
-) -> Entity<Warden> {
-    use self::manager::{BoxFuture, Engine, Failure, Started};
-
-    struct Never;
-
-    impl Engine for Never {
-        fn start(&self, _: Launch) -> BoxFuture<Result<Started, Failure>> {
-            Box::pin(std::future::pending())
-        }
+    #[test]
+    fn the_demo_never_uses_the_accounts_data_folder() {
+        let data = Some(PathBuf::from("/home/me/.local/share/RustyTeams"));
+        let scratch = PathBuf::from("/tmp/rusty-teams-warden-demo-x");
+        assert_eq!(
+            profile_for(true, data.clone(), Some(&scratch)),
+            Some(scratch.join(PROFILE_FOLDER))
+        );
+        assert_eq!(profile_for(true, data.clone(), None), None);
+        assert_eq!(
+            profile_for(false, data, Some(&scratch)),
+            Some(PathBuf::from("/home/me/.local/share/RustyTeams").join(PROFILE_FOLDER))
+        );
     }
 
-    let (store, profile) = {
-        let state = state.read(cx);
-        (
-            state.store.clone(),
-            std::env::temp_dir()
-                .join("rusty-teams-warden-test")
-                .join(PROFILE_FOLDER),
-        )
-    };
-    if let Some(address) = address {
-        store.set_meta(ADDRESS_KEY, address).unwrap();
+    #[gpui_kit::test]
+    fn the_address_is_kept_in_a_private_file_and_read_back(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join(ADDRESS_FILE);
+        let warden = cx.update(|cx| {
+            install_with(
+                false,
+                None,
+                Some(file.clone()),
+                None,
+                never_manager(),
+                || true,
+                cx,
+            )
+        });
+        assert!(warden.read_with(cx, |warden, _| warden.address().is_none()));
+        warden
+            .update(cx, |warden, cx| {
+                warden.set_address("https://vault.example.test/", cx)
+            })
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "https://vault.example.test/"
+        );
+        #[cfg(unix)]
+        assert_eq!(
+            std::os::unix::fs::PermissionsExt::mode(
+                &std::fs::metadata(&file).unwrap().permissions()
+            ) & 0o777,
+            0o600
+        );
+        // A new start (after a sign-out removed the cache) finds it.
+        let again = cx.update(|cx| {
+            install_with(
+                false,
+                None,
+                Some(file.clone()),
+                None,
+                never_manager(),
+                || true,
+                cx,
+            )
+        });
+        assert_eq!(
+            again.read_with(cx, |warden, _| warden.address().map(str::to_owned)),
+            Some("https://vault.example.test/".to_owned())
+        );
+        again
+            .update(cx, |warden, cx| warden.set_address("", cx))
+            .unwrap();
+        assert!(!file.exists());
     }
-    install_with(
-        store,
-        true,
-        Some(profile),
-        Manager::new(Arc::new(Never), app_base::runtime::handle()),
-        || true,
-        cx,
-    )
+
+    #[gpui_kit::test]
+    fn a_failed_save_returns_an_error_and_changes_nothing(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        // The folder for the file is a file: nothing can be written there.
+        std::fs::write(root.path().join("blocker"), "x").unwrap();
+        let file = root.path().join("blocker").join(ADDRESS_FILE);
+        let warden = cx
+            .update(|cx| install_with(false, None, Some(file), None, never_manager(), || true, cx));
+        let result = warden.update(cx, |warden, cx| {
+            warden.set_address("https://vault.example.test/", cx)
+        });
+        assert_eq!(result, Err("warden.address_not_saved"));
+        assert!(warden.read_with(cx, |warden, _| warden.address().is_none()));
+        assert!(!cx.update(|cx| crate::views::app_hooks::warden_configured(cx)));
+    }
 }

@@ -3303,3 +3303,5 @@ warden:
   no_browser: Warden needs Chromium or Google Chrome. Install one and try again.
   in_use: The vault browser is already running somewhere else. Close it and try again.
   could_not_start: The vault could not be started. Try again.
+  address_not_saved: "The address could not be saved."
+  forget_in_use: "The vault browser is running (in another Teams window or program). Nothing was deleted. Close it and try again."

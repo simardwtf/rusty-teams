@@ -76,6 +76,14 @@ impl WardenPanel {
             call_watch: Vec::new(),
         };
         panel.watch_calls(cx);
+        // A window that goes away (an org switch) gives the page up.
+        let window = cx.entity_id();
+        cx.on_release(move |panel, cx| {
+            if let Some(warden) = panel.warden.clone() {
+                warden.update(cx, |warden, cx| warden.set_shown(window, false, cx));
+            }
+        })
+        .detach();
         panel
     }
 
@@ -84,6 +92,7 @@ impl WardenPanel {
         if self.shown != shown {
             self.shown = shown;
             self.focus_page = shown;
+            self.report_shown(cx);
             self.sync(cx);
         }
     }
@@ -111,7 +120,17 @@ impl WardenPanel {
         })
     }
 
-    /// Hands the page what the window knows: shown or not, and covered or not.
+    /// Tells the one page whether this window has the tab on screen. Every window has a panel,
+    /// but the page is shared: the service lets only the window that shows it decide.
+    fn report_shown(&self, cx: &mut Context<Self>) {
+        if let Some(warden) = self.warden.clone() {
+            let (window, shown) = (cx.entity_id(), self.shown);
+            warden.update(cx, |warden, cx| warden.set_shown(window, shown, cx));
+        }
+    }
+
+    /// Hands the page the cover. A window that is not on screen covers it too: its call may be
+    /// the one that shares the screen.
     fn sync(&mut self, cx: &mut Context<Self>) {
         let Some(warden) = self.warden.clone() else {
             return;
@@ -119,11 +138,8 @@ impl WardenPanel {
         let Some(page) = warden.read(cx).existing_page() else {
             return;
         };
-        let (shown, cover) = (self.shown, cover_for(self.sharing(cx)));
-        page.update(cx, |page, cx| {
-            page.set_shown(shown, cx);
-            page.set_covered(cover, cx);
-        });
+        let cover = cover_for(self.sharing(cx));
+        page.update(cx, |page, cx| page.set_covered(cover, cx));
     }
 
     fn setup_card(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -198,5 +214,89 @@ impl Render for WardenPanel {
             .bg(theme::surface())
             .overflow_hidden()
             .child(body)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use gpui_kit::{AppContext as _, Entity, TestAppContext};
+
+    use super::WardenPanel;
+    use crate::app_state::AppState;
+    use crate::surface::SurfacePage;
+    use crate::warden::Warden;
+
+    fn app(cx: &mut TestAppContext) -> Entity<AppState> {
+        cx.update(|cx| {
+            let store = Arc::new(store::Store::open_in_memory().unwrap());
+            cx.new(|_| {
+                AppState::new(
+                    store,
+                    crate::app_state::Mode {
+                        demo: true,
+                        ..Default::default()
+                    },
+                )
+            })
+        })
+    }
+
+    fn setup(cx: &mut TestAppContext) -> (Entity<Warden>, Entity<AppState>, Entity<SurfacePage>) {
+        let state = app(cx);
+        let warden = cx.update(|cx| {
+            crate::warden::install_for_test(&state, Some("https://127.0.0.1:18790/"), cx)
+        });
+        let page = warden
+            .update(cx, |warden, cx| warden.page(cx))
+            .expect("a page for the address");
+        (warden, state, page)
+    }
+
+    fn is_shown(page: &Entity<SurfacePage>, cx: &mut TestAppContext) -> bool {
+        page.read_with(cx, |page, _| page.is_shown())
+    }
+
+    /// Every org's window has a Warden panel, and they all feed the one page. Only the window
+    /// that has the tab on screen may show it.
+    #[gpui_kit::test]
+    fn a_window_that_is_not_showing_the_tab_never_hides_the_page(cx: &mut TestAppContext) {
+        let (_warden, state, page) = setup(cx);
+        let shown = cx.new(|cx| WardenPanel::new(state.clone(), cx));
+        let other = cx.new(|cx| WardenPanel::new(state.clone(), cx));
+        shown.update(cx, |panel, cx| panel.set_shown(true, cx));
+        assert!(is_shown(&page, cx));
+        other.update(cx, |panel, cx| {
+            panel.set_shown(false, cx);
+            panel.sync(cx);
+        });
+        assert!(is_shown(&page, cx));
+    }
+
+    #[gpui_kit::test]
+    fn the_window_that_takes_the_tab_over_keeps_the_page_when_the_first_lets_go(
+        cx: &mut TestAppContext,
+    ) {
+        let (_warden, state, page) = setup(cx);
+        let first = cx.new(|cx| WardenPanel::new(state.clone(), cx));
+        let second = cx.new(|cx| WardenPanel::new(state.clone(), cx));
+        first.update(cx, |panel, cx| panel.set_shown(true, cx));
+        second.update(cx, |panel, cx| panel.set_shown(true, cx));
+        first.update(cx, |panel, cx| panel.set_shown(false, cx));
+        assert!(is_shown(&page, cx));
+        second.update(cx, |panel, cx| panel.set_shown(false, cx));
+        assert!(!is_shown(&page, cx));
+    }
+
+    #[gpui_kit::test]
+    fn a_window_that_goes_away_gives_the_page_up(cx: &mut TestAppContext) {
+        let (_warden, state, page) = setup(cx);
+        let panel = cx.new(|cx| WardenPanel::new(state.clone(), cx));
+        panel.update(cx, |panel, cx| panel.set_shown(true, cx));
+        assert!(is_shown(&page, cx));
+        cx.update(|_| drop(panel));
+        cx.run_until_parked();
+        assert!(!is_shown(&page, cx));
     }
 }

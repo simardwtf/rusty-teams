@@ -20,13 +20,15 @@ pub fn browser_installed() -> bool {
 
 #[cfg(target_os = "linux")]
 mod imp {
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::sync::Arc;
 
     use surface::{Input, Size};
     use warden::{AddressError, Config, ServerAddress, Session, StartError};
 
-    use crate::warden::manager::{BoxFuture, Engine, Failure, Launch, Running, Started};
+    use crate::warden::manager::{
+        BoxFuture, Engine, Failure, KillHandle, Launch, Running, Started,
+    };
 
     struct Chromium {
         demo: bool,
@@ -52,6 +54,14 @@ mod imp {
     }
 
     impl Engine for Chromium {
+        fn lock_profile(&self, profile: &Path) -> Result<Box<dyn Send>, Failure> {
+            match warden::lock_profile(profile) {
+                Ok(lock) => Ok(Box::new(lock)),
+                Err(StartError::InUse) => Err(Failure::InUse),
+                Err(_) => Err(Failure::Other),
+            }
+        }
+
         fn start(&self, launch: Launch) -> BoxFuture<Result<Started, Failure>> {
             let demo = self.demo;
             Box::pin(async move {
@@ -82,6 +92,10 @@ mod imp {
     struct Live(Session);
 
     impl Running for Live {
+        fn kill_handle(&self) -> KillHandle {
+            Arc::new(self.0.killer())
+        }
+
         fn resize(&self, size: Size) {
             self.0.resize(size);
         }

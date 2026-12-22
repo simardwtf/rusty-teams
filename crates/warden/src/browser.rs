@@ -75,6 +75,7 @@ enum Command {
 pub struct Session {
     commands: mpsc::UnboundedSender<Command>,
     task: JoinHandle<()>,
+    pid: u32,
 }
 
 impl Session {
@@ -101,6 +102,7 @@ impl Session {
         let (child, pipe) =
             browser::spawn_chromium_on_pipe(&executable, &args, &config.env, WITHOUT_DESKTOP)
                 .map_err(StartError::Launch)?;
+        let pid = child.id();
         let mut running = Running { child, pipe };
         let page = match tokio::time::timeout(
             SETUP_TIMEOUT,
@@ -156,7 +158,21 @@ impl Session {
             page.browser_events,
             internal_receiver,
         ));
-        Ok((Session { commands, task }, receiver))
+        Ok((
+            Session {
+                commands,
+                task,
+                pid,
+            },
+            receiver,
+        ))
+    }
+
+    /// A handle that ends the browser process at once, without closing it properly: for a quit
+    /// that cannot wait. Use it only while the session has not finished.
+    pub fn killer(&self) -> impl Fn() + Send + Sync + 'static {
+        let pid = self.pid;
+        move || kill_process(pid)
     }
 
     /// The area the surface is shown in changed.
@@ -185,6 +201,12 @@ impl Session {
         let _ = finished.await;
         let _ = self.task.await;
     }
+}
+
+/// SIGKILL to the browser we started (a process of ours that is not reaped yet).
+fn kill_process(pid: u32) {
+    // SAFETY: plain kill(2); the actor reaps the child only after it has exited.
+    unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
 }
 
 fn arguments(config: &Config) -> Vec<OsString> {
@@ -222,7 +244,10 @@ fn arguments(config: &Config) -> Vec<OsString> {
 
 /// Takes the exclusive advisory lock of the profile, kept in a file next to it. Held until the
 /// returned file is dropped (or the process ends).
-fn lock_profile(profile: &Path) -> Result<std::fs::File, StartError> {
+/// The exclusive lock on `<profile>.lock` that a session holds while it uses the profile. A caller
+/// that changes the profile folder takes it first: it fails with [`StartError::InUse`] while a
+/// browser has the profile.
+pub fn lock_profile(profile: &Path) -> Result<std::fs::File, StartError> {
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
     let mut name = profile

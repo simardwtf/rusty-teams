@@ -82,6 +82,7 @@ impl WardenSettings {
         let working = state == Forgetting::Working;
         let detail = match state {
             Forgetting::Done => tr("warden.forget_done"),
+            Forgetting::InUse => tr("warden.forget_in_use"),
             Forgetting::Failed => tr("warden.forget_failed"),
             Forgetting::Working => tr("warden.forget_working"),
             Forgetting::Idle => tr("warden.forget_detail"),

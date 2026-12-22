@@ -858,12 +858,14 @@ mod tests {
         std::fs::create_dir(root.path().join(format!("{profile}.downloads"))).unwrap();
         std::fs::write(root.path().join(format!("{profile}.lock")), b"").unwrap();
         std::fs::write(root.path().join("cache.sqlite3"), b"x").unwrap();
+        std::fs::write(root.path().join(crate::warden::ADDRESS_FILE), b"x").unwrap();
         let names: Vec<String> = account_paths(root.path())
             .iter()
             .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
             .collect();
         assert_eq!(names, ["cache.sqlite3"]);
         assert!(!is_account_entry(profile));
+        assert!(!is_account_entry(crate::warden::ADDRESS_FILE));
     }
 
     #[test]

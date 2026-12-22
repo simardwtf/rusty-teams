@@ -6,4 +6,4 @@ mod browser;
 mod input;
 
 pub use address::{AddressError, ServerAddress};
-pub use browser::{Config, Session, StartError};
+pub use browser::{Config, Session, StartError, lock_profile};

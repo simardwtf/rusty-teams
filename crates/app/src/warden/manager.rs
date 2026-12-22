@@ -60,12 +60,16 @@ impl Texts {
     }
 }
 
+/// Ends the browser process at once; callable from any thread.
+pub type KillHandle = Arc<dyn Fn() + Send + Sync>;
+
 /// A running browser.
 pub trait Running: Send {
     fn resize(&self, size: Size);
     fn send(&self, input: Input);
     fn files_picked(&self, id: u64, paths: Vec<PathBuf>);
     fn selected(&self, id: u64, index: Option<usize>);
+    fn kill_handle(&self) -> KillHandle;
     /// Stops the browser and waits until it is gone.
     fn close(self: Box<Self>) -> BoxFuture<()>;
 }
@@ -73,6 +77,9 @@ pub trait Running: Send {
 pub type Started = (Box<dyn Running>, mpsc::Receiver<Event>);
 
 pub trait Engine: Send + Sync {
+    /// Takes the lock a browser holds on the profile; held until dropped. [`Failure::InUse`] when
+    /// a browser has it.
+    fn lock_profile(&self, profile: &Path) -> Result<Box<dyn Send>, Failure>;
     fn start(&self, launch: Launch) -> BoxFuture<Result<Started, Failure>>;
 }
 
@@ -121,6 +128,8 @@ pub struct Manager {
     turn: Arc<AsyncMutex<()>>,
     /// The newest session; a new one or a forget ends it.
     current: Mutex<Option<Arc<watch::Sender<bool>>>>,
+    /// Kills the running browser, for a quit that cannot wait.
+    kill: Arc<Mutex<Option<KillHandle>>>,
 }
 
 impl Manager {
@@ -130,6 +139,7 @@ impl Manager {
             runtime,
             turn: Arc::new(AsyncMutex::new(())),
             current: Mutex::new(None),
+            kill: Arc::new(Mutex::new(None)),
         })
     }
 
@@ -143,7 +153,10 @@ impl Manager {
         let (out, events) = mpsc::channel(2);
         self.runtime.spawn(run(
             self.engine.clone(),
-            self.turn.clone(),
+            Turn {
+                turn: self.turn.clone(),
+                kill: self.kill.clone(),
+            },
             launch,
             texts,
             command_receiver,
@@ -169,6 +182,16 @@ impl Manager {
     pub async fn forget(&self, profile: &Path) -> io::Result<()> {
         self.end_current(None);
         let _turn = self.turn.lock().await;
+        // The same lock a session holds: never delete under another holder (another Teams).
+        let _lock = self
+            .engine
+            .lock_profile(profile)
+            .map_err(|failure| match failure {
+                Failure::InUse => {
+                    io::Error::new(io::ErrorKind::WouldBlock, "the profile is in use")
+                }
+                _ => io::Error::other("the profile cannot be locked"),
+            })?;
         let mut result = Ok(());
         for path in owned_paths(profile) {
             let removed = match tokio::fs::symlink_metadata(&path).await {
@@ -198,7 +221,13 @@ impl Manager {
             manager.shutdown().await;
             let _ = done.send(());
         });
-        let _ = finished.recv_timeout(limit);
+        if finished.recv_timeout(limit).is_err() {
+            // The browser did not go in time: the process ends right after this.
+            let kill = self.kill.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            if let Some(kill) = kill {
+                kill();
+            }
+        }
     }
 }
 
@@ -212,9 +241,15 @@ pub fn owned_paths(profile: &Path) -> [PathBuf; 3] {
     [profile.to_owned(), beside(".downloads"), beside(".lock")]
 }
 
+/// What a session task shares with the manager: the turn on the profile and the kill switch.
+struct Turn {
+    turn: Arc<AsyncMutex<()>>,
+    kill: Arc<Mutex<Option<KillHandle>>>,
+}
+
 async fn run(
     engine: Arc<dyn Engine>,
-    turn: Arc<AsyncMutex<()>>,
+    shared: Turn,
     mut launch: Launch,
     texts: Texts,
     mut commands: mpsc::UnboundedReceiver<Command>,
@@ -222,6 +257,7 @@ async fn run(
     mut cancelled: watch::Receiver<bool>,
 ) {
     // Behind the session before this one: it has the profile until its browser is gone.
+    let Turn { turn, kill } = shared;
     let _turn = turn.lock_owned().await;
     if *cancelled.borrow() {
         return;
@@ -243,7 +279,12 @@ async fn run(
             },
         }
     }
-    let started = engine.start(launch).await;
+    // Dropping a start in progress ends its browser (a dropped session kills its child).
+    let started = tokio::select! {
+        biased;
+        _ = cancelled.wait_for(|ended| *ended) => return,
+        started = engine.start(launch) => started,
+    };
     let (running, mut events) = match started {
         Ok(started) => started,
         Err(failure) => {
@@ -253,6 +294,7 @@ async fn run(
             return;
         }
     };
+    *kill.lock().unwrap_or_else(|e| e.into_inner()) = Some(running.kill_handle());
     while let Ok(command) = commands.try_recv() {
         queued.push(command);
     }
@@ -289,6 +331,7 @@ async fn run(
         }
     }
     running.close().await;
+    *kill.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
 enum Next {
@@ -325,6 +368,21 @@ mod tests {
         /// Holds a start until released.
         hold: Mutex<Option<Arc<Notify>>>,
         fail: Mutex<Option<Failure>>,
+        /// Another holder has the profile.
+        locked: std::sync::atomic::AtomicBool,
+        killed: AtomicUsize,
+        slow_close: std::sync::atomic::AtomicBool,
+        dropped_starts: AtomicUsize,
+    }
+
+    struct StartGuard(Arc<Fake>, bool);
+
+    impl Drop for StartGuard {
+        fn drop(&mut self) {
+            if !self.1 {
+                self.0.dropped_starts.fetch_add(1, Ordering::SeqCst);
+            }
+        }
     }
 
     struct FakeRunning {
@@ -357,10 +415,22 @@ mod tests {
             self.fake.calls.lock().unwrap().push(format!("select {id}"));
         }
 
+        fn kill_handle(&self) -> KillHandle {
+            let fake = self.fake.clone();
+            Arc::new(move || {
+                fake.killed.fetch_add(1, Ordering::SeqCst);
+            })
+        }
+
         fn close(self: Box<Self>) -> BoxFuture<()> {
             Box::pin(async move {
                 // The browser takes a moment to go.
-                tokio::time::sleep(Duration::from_millis(30)).await;
+                let wait = if self.fake.slow_close.load(Ordering::SeqCst) {
+                    Duration::from_secs(30)
+                } else {
+                    Duration::from_millis(30)
+                };
+                tokio::time::sleep(wait).await;
                 self.fake.running.fetch_sub(1, Ordering::SeqCst);
                 self.fake.closed.fetch_add(1, Ordering::SeqCst);
             })
@@ -370,18 +440,29 @@ mod tests {
     struct FakeEngine(Arc<Fake>);
 
     impl Engine for FakeEngine {
+        fn lock_profile(&self, _: &Path) -> Result<Box<dyn Send>, Failure> {
+            if self.0.locked.load(Ordering::SeqCst) {
+                Err(Failure::InUse)
+            } else {
+                Ok(Box::new(()))
+            }
+        }
+
         fn start(&self, launch: Launch) -> BoxFuture<Result<Started, Failure>> {
             let fake = self.0.clone();
             Box::pin(async move {
                 fake.starts.fetch_add(1, Ordering::SeqCst);
+                let mut guard = StartGuard(fake.clone(), false);
                 fake.scales.lock().unwrap().push(launch.scale);
                 let hold = fake.hold.lock().unwrap().clone();
                 if let Some(hold) = hold {
                     hold.notified().await;
                 }
                 if let Some(failure) = *fake.fail.lock().unwrap() {
+                    guard.1 = true;
                     return Err(failure);
                 }
+                guard.1 = true;
                 let now = fake.running.fetch_add(1, Ordering::SeqCst) + 1;
                 fake.most_running.fetch_max(now, Ordering::SeqCst);
                 let (events, receiver) = mpsc::channel(2);
@@ -546,14 +627,15 @@ mod tests {
             let profile = profile.clone();
             tokio::spawn(async move { manager.forget(&profile).await })
         };
-        // The start is still under way: the forget waits for it.
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        assert!(!forgetting.is_finished());
-        assert!(profile.exists());
-        hold.notify_one();
-        forgetting.await.unwrap().unwrap();
+        // The start is dropped, so the forget does not wait for the browser to come up (its
+        // child dies with the dropped start); it is never released.
+        tokio::time::timeout(Duration::from_secs(5), forgetting)
+            .await
+            .expect("the forget waits for a start nobody wants")
+            .unwrap()
+            .unwrap();
+        assert_eq!(fake.dropped_starts.load(Ordering::SeqCst), 1);
         assert_eq!(fake.running.load(Ordering::SeqCst), 0);
-        assert_eq!(fake.closed.load(Ordering::SeqCst), 1);
         assert!(!profile.exists());
         drop(source);
         // A session asked for after a forget starts fresh.
@@ -643,5 +725,42 @@ mod tests {
         })
         .await;
         assert_eq!(fake.most_running.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn forget_refuses_while_another_holder_has_the_profile() {
+        let fake = Arc::new(Fake::default());
+        fake.locked.store(true, Ordering::SeqCst);
+        let manager = manager(&fake);
+        let root = tempfile::tempdir().unwrap();
+        let profile = root.path().join("warden-browser");
+        std::fs::create_dir(&profile).unwrap();
+        std::fs::write(profile.join("Local State"), "x").unwrap();
+        let error = manager.forget(&profile).await.unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+        assert!(profile.join("Local State").exists());
+        // Free again: the same call deletes.
+        fake.locked.store(false, Ordering::SeqCst);
+        manager.forget(&profile).await.unwrap();
+        assert!(!profile.exists());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_quit_that_cannot_wait_kills_the_browser() {
+        let fake = Arc::new(Fake::default());
+        fake.slow_close.store(true, Ordering::SeqCst);
+        let manager = manager(&fake);
+        let dir = tempfile::tempdir().unwrap();
+        let (mut source, _events) = manager.open(launch(dir.path()), texts());
+        source.resize(size(800, 1.));
+        until("the browser", || fake.running.load(Ordering::SeqCst) == 1).await;
+        let waiting = manager.clone();
+        let started = std::time::Instant::now();
+        tokio::task::spawn_blocking(move || waiting.shutdown_blocking(Duration::from_millis(300)))
+            .await
+            .unwrap();
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert_eq!(fake.killed.load(Ordering::SeqCst), 1);
+        drop(source);
     }
 }

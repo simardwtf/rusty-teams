@@ -3303,3 +3303,5 @@ warden:
   no_browser: Warden braucht Chromium oder Google Chrome. Installieren Sie einen der beiden und versuchen Sie es erneut.
   in_use: Der Tresor-Browser läuft bereits an anderer Stelle. Beenden Sie ihn und versuchen Sie es erneut.
   could_not_start: Der Tresor konnte nicht gestartet werden. Versuchen Sie es erneut.
+  address_not_saved: "Die Adresse konnte nicht gespeichert werden."
+  forget_in_use: "Der Tresor-Browser läuft noch (in einem anderen Teams-Fenster oder Programm). Es wurde nichts gelöscht. Beenden Sie ihn und versuchen Sie es erneut."
