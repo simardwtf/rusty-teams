@@ -136,6 +136,8 @@ pub struct Manager {
     current: Mutex<Option<Arc<watch::Sender<bool>>>>,
     /// Kills the running browser, for a quit that cannot wait.
     kill: Arc<Mutex<Option<KillHandle>>>,
+    /// How many forgets are asked for and not done; a new session waits until there are none.
+    forgets: Arc<watch::Sender<usize>>,
 }
 
 impl Manager {
@@ -146,6 +148,7 @@ impl Manager {
             turn: Arc::new(AsyncMutex::new(())),
             current: Mutex::new(None),
             kill: Arc::new(Mutex::new(None)),
+            forgets: Arc::new(watch::channel(0).0),
         })
     }
 
@@ -162,6 +165,7 @@ impl Manager {
             Turn {
                 turn: self.turn.clone(),
                 kill: self.kill.clone(),
+                forgets: self.forgets.subscribe(),
             },
             launch,
             texts,
@@ -182,35 +186,40 @@ impl Manager {
         }
     }
 
-    /// "Forget this device": ends the session, waits until the browser is gone and deletes the
-    /// profile folder with its `.downloads` and `.lock` siblings, nothing else. A session that
-    /// is asked for meanwhile waits behind it.
-    pub async fn forget(&self, profile: &Path) -> io::Result<()> {
+    /// "Forget this device": ends the session at once. The future it returns waits until the
+    /// browser is gone and deletes the profile folder with its `.downloads` and `.lock`
+    /// siblings, nothing else. A session asked for after this call, even before the future
+    /// runs, waits until the forget is done and then starts on the fresh profile.
+    pub fn forget(&self, profile: &Path) -> impl Future<Output = io::Result<()>> + Send + 'static {
         self.end_current(None);
-        let _turn = self.turn.lock().await;
-        // The same lock a session holds: never delete under another holder (another Teams).
-        let _lock = self
-            .engine
-            .lock_profile(profile)
-            .map_err(|failure| match failure {
-                Failure::InUse => {
-                    io::Error::new(io::ErrorKind::WouldBlock, "the profile is in use")
+        let pending = PendingForget::new(self.forgets.clone());
+        let (engine, turn, profile) = (self.engine.clone(), self.turn.clone(), profile.to_owned());
+        async move {
+            let _pending = pending;
+            let _turn = turn.lock().await;
+            // The same lock a session holds: never delete under another holder (another Teams).
+            let _lock = engine
+                .lock_profile(&profile)
+                .map_err(|failure| match failure {
+                    Failure::InUse => {
+                        io::Error::new(io::ErrorKind::WouldBlock, "the profile is in use")
+                    }
+                    _ => io::Error::other("the profile cannot be locked"),
+                })?;
+            let mut result = Ok(());
+            for path in owned_paths(&profile) {
+                let removed = match tokio::fs::symlink_metadata(&path).await {
+                    Ok(meta) if meta.is_dir() => tokio::fs::remove_dir_all(&path).await,
+                    Ok(_) => tokio::fs::remove_file(&path).await,
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+                    Err(error) => Err(error),
+                };
+                if let Err(error) = removed {
+                    result = Err(error);
                 }
-                _ => io::Error::other("the profile cannot be locked"),
-            })?;
-        let mut result = Ok(());
-        for path in owned_paths(profile) {
-            let removed = match tokio::fs::symlink_metadata(&path).await {
-                Ok(meta) if meta.is_dir() => tokio::fs::remove_dir_all(&path).await,
-                Ok(_) => tokio::fs::remove_file(&path).await,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-                Err(error) => Err(error),
-            };
-            if let Err(error) = removed {
-                result = Err(error);
             }
+            result
         }
-        result
     }
 
     /// Ends the session and waits until its browser is gone.
@@ -247,10 +256,30 @@ pub fn owned_paths(profile: &Path) -> [PathBuf; 3] {
     [profile.to_owned(), beside(".downloads"), beside(".lock")]
 }
 
-/// What a session task shares with the manager: the turn on the profile and the kill switch.
+/// What a session task shares with the manager: the turn on the profile, the forgets ahead of it
+/// and the kill switch.
 struct Turn {
     turn: Arc<AsyncMutex<()>>,
     kill: Arc<Mutex<Option<KillHandle>>>,
+    /// How many forgets are asked for and not done yet.
+    forgets: watch::Receiver<usize>,
+}
+
+/// A forget that was asked for and is not done. While one is, a new session waits before it takes
+/// its turn, so it never gets the profile ahead of a forget asked for before it.
+struct PendingForget(Arc<watch::Sender<usize>>);
+
+impl PendingForget {
+    fn new(pending: Arc<watch::Sender<usize>>) -> PendingForget {
+        pending.send_modify(|count| *count += 1);
+        PendingForget(pending)
+    }
+}
+
+impl Drop for PendingForget {
+    fn drop(&mut self) {
+        self.0.send_modify(|count| *count -= 1);
+    }
 }
 
 async fn run(
@@ -262,8 +291,18 @@ async fn run(
     out: mpsc::Sender<Event>,
     mut cancelled: watch::Receiver<bool>,
 ) {
+    let Turn {
+        turn,
+        kill,
+        mut forgets,
+    } = shared;
+    // A forget asked for before this session goes first: the browser starts on the fresh profile.
+    tokio::select! {
+        biased;
+        _ = cancelled.wait_for(|ended| *ended) => return,
+        _ = forgets.wait_for(|pending| *pending == 0) => {}
+    }
     // Behind the session before this one: it has the profile until its browser is gone.
-    let Turn { turn, kill } = shared;
     let _turn = turn.lock_owned().await;
     if *cancelled.borrow() {
         return;
@@ -711,6 +750,34 @@ mod tests {
         until("every call", || fake.calls.lock().unwrap().len() >= 4).await;
         let calls = fake.calls.lock().unwrap().clone();
         assert_eq!(calls, ["resize 800x600", "visible false", "a", "visible true"]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_page_opened_right_after_a_forget_starts_once_the_forget_is_done() {
+        let fake = Arc::new(Fake::default());
+        let manager = manager(&fake);
+        let root = tempfile::tempdir().unwrap();
+        let profile = root.path().join("warden-browser");
+        std::fs::create_dir(&profile).unwrap();
+        std::fs::write(profile.join("Local State"), "x").unwrap();
+        let (mut source, _events) = manager.open(launch(&profile), texts());
+        source.resize(size(800, 1.));
+        until("the browser", || fake.running.load(Ordering::SeqCst) == 1).await;
+        // Forget drops the page and the tab makes a new one at once, on the same thread, before
+        // the forget's own task has run.
+        let forgetting = manager.forget(&profile);
+        drop(source);
+        let (mut again, mut events) = manager.open(launch(&profile), texts());
+        again.resize(size(800, 1.));
+        forgetting.await.unwrap();
+        assert!(!profile.exists());
+        // The new page is not cancelled by the forget: its browser starts after it.
+        until("the new browser", || {
+            fake.starts.load(Ordering::SeqCst) == 2 && fake.running.load(Ordering::SeqCst) == 1
+        })
+        .await;
+        assert_eq!(fake.most_running.load(Ordering::SeqCst), 1);
+        assert!(events.try_recv().is_err(), "the new page ended");
     }
 
     #[tokio::test(flavor = "multi_thread")]

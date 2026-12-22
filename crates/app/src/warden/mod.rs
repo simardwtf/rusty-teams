@@ -193,10 +193,12 @@ impl Warden {
             return;
         }
         self.forgetting = Forgetting::Working;
+        // Before the page goes: the tab makes a new one at once, and its session must wait
+        // behind this forget instead of being ended by it.
+        let forgetting = self.manager.forget(&profile);
         self.page = None;
         cx.notify();
-        let manager = self.manager.clone();
-        let done = app_base::runtime::spawn(async move { manager.forget(&profile).await });
+        let done = app_base::runtime::spawn(forgetting);
         cx.spawn(async move |this, cx| {
             let outcome = match done.await {
                 Ok(Ok(())) => Forgetting::Done,
