@@ -252,11 +252,12 @@ impl Core {
         if self.shown == shown {
             return;
         }
-        self.shown = shown;
         if !shown {
+            // Let go while the page still takes input.
             self.set_focused(false);
             self.pointer_gone();
         }
+        self.shown = shown;
     }
 
     pub fn is_shown(&self) -> bool {
@@ -1026,7 +1027,11 @@ mod tests {
     #[test]
     fn a_page_that_is_not_shown_takes_no_input() {
         let mut f = fixture();
+        f.core.mouse_move(1.0, 1.0, true);
+        f.seen.borrow_mut().inputs.clear();
         f.core.set_shown(false);
+        // Hiding lets go of focus and pointer before nothing more is sent.
+        assert_eq!(f.inputs(), [Input::FocusLost, Input::Leave]);
         f.seen.borrow_mut().inputs.clear();
         f.core.set_focused(true);
         assert!(!f.core.key_down(&typed("a"), false, || None));

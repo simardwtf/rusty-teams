@@ -239,7 +239,7 @@ impl SurfacePage {
                 }
                 Err(_) => (None, true),
             };
-            // Whatever the user did, the private copy is moved or deleted.
+            // Moved to the chosen path, or deleted when nothing was chosen; a failed move keeps it.
             let moved = cx
                 .background_executor()
                 .spawn(async move { finish_save(&temp, chosen.as_deref()) })
@@ -754,45 +754,61 @@ fn drop_later(image: Arc<RenderImage>, cx: &mut App) {
 }
 
 /// The one thread that clears a copied secret. It keeps only the newest copy's timer, lives as
-/// long as the app and does not depend on any page: clearing blocks, and a copy is cleared whether
-/// the page is on screen or not, or still there.
-fn marked_clear_worker() -> &'static std::sync::mpsc::Sender<ClearTimer> {
-    static WORKER: std::sync::OnceLock<std::sync::mpsc::Sender<ClearTimer>> =
-        std::sync::OnceLock::new();
-    WORKER.get_or_init(|| {
-        let (sender, offers) = std::sync::mpsc::channel::<ClearTimer>();
-        let spawned = std::thread::Builder::new()
-            .name("surface-clipboard-clear".into())
-            .spawn(move || {
-                let mut newest = NewestTimer::default();
-                loop {
-                    let now = Instant::now();
-                    let offer = match newest.wait(now) {
-                        None => offers.recv().map_err(|_| false),
-                        Some(wait) => offers.recv_timeout(wait).map_err(|error| {
-                            matches!(error, std::sync::mpsc::RecvTimeoutError::Timeout)
-                        }),
-                    };
-                    match offer {
-                        Ok(timer) => newest.offer(timer, Instant::now()),
-                        Err(true) => {
-                            if let Some(timer) = newest.take_due(Instant::now())
-                                && clear_secret_if_unchanged(&timer) == ClearOutcome::Unavailable
-                            {
-                                log::warn!(
-                                    "a copied secret could not be cleared from the clipboard"
-                                );
+/// long as the app and does not depend on any page. Each clipboard read or clear runs on a
+/// helper thread the worker does not wait for, so one that hangs cannot stop later clears.
+fn marked_clear_worker() -> std::sync::mpsc::Sender<ClearTimer> {
+    static WORKER: std::sync::Mutex<Option<std::sync::mpsc::Sender<ClearTimer>>> =
+        std::sync::Mutex::new(None);
+    let mut slot = WORKER
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(sender) = slot.as_ref() {
+        return sender.clone();
+    }
+    let (sender, offers) = std::sync::mpsc::channel::<ClearTimer>();
+    let spawned = std::thread::Builder::new()
+        .name("surface-clipboard-clear".into())
+        .spawn(move || {
+            let mut newest = NewestTimer::default();
+            loop {
+                let offer = match newest.wait(Instant::now()) {
+                    None => offers.recv().map_err(|_| false),
+                    Some(wait) => offers.recv_timeout(wait).map_err(|error| {
+                        matches!(error, std::sync::mpsc::RecvTimeoutError::Timeout)
+                    }),
+                };
+                match offer {
+                    Ok(timer) => newest.offer(timer, Instant::now()),
+                    Err(true) => {
+                        if let Some(timer) = newest.take_due(Instant::now()) {
+                            let helper = std::thread::Builder::new()
+                                .name("surface-clipboard-clear-once".into())
+                                .spawn(move || {
+                                    if clear_secret_if_unchanged(&timer)
+                                        == ClearOutcome::Unavailable
+                                    {
+                                        log::warn!(
+                                            "a copied secret could not be cleared from the clipboard"
+                                        );
+                                    }
+                                });
+                            if let Err(error) = helper {
+                                log::warn!("the clipboard clearing helper did not start: {error}");
                             }
                         }
-                        Err(false) => break,
                     }
+                    Err(false) => break,
                 }
-            });
-        if let Err(error) = spawned {
-            log::warn!("the clipboard clearing thread did not start: {error}");
+            }
+        });
+    match spawned {
+        Ok(_) => {
+            // Only a worker that runs is kept; otherwise the next copy tries again.
+            *slot = Some(sender.clone());
         }
-        sender
-    })
+        Err(error) => log::warn!("the clipboard clearing thread did not start: {error}"),
+    }
+    sender
 }
 
 /// The desktop behind the page.
@@ -811,7 +827,9 @@ impl Host for SystemHost<'_> {
     }
 
     fn clear_marked_later(&mut self, timer: ClearTimer) {
-        marked_clear_worker().send(timer).ok();
+        if marked_clear_worker().send(timer).is_err() {
+            log::warn!("a copied secret will not be cleared: no clearing thread");
+        }
     }
 
     fn clear_plain_when_focused(&mut self, clear: PlainClear) {
