@@ -2846,7 +2846,8 @@ omp:
     decline: "No"
   banner:
     unsafe: "Tools would run without asking: omp's tools.approvalMode is %{mode}. Sessions stay closed until it asks again."
-    unasked: "Tools would run without asking: %{setting} allows it. Sessions stay closed until that rule asks or denies."
+    unasked: "Tools run without asking: %{setting} allows it."
+    unasked_pinned: "Tools would run without asking: %{setting} allows it. Sessions stay closed until that rule asks or denies."
     no_model: "omp has no model yet, so no session can start. Sign in to a provider, or add a local or custom model."
     no_enabled_models: "No session can start: omp's enabledModels setting matches no model of a provider you are signed in to. Change enabledModels in the settings, or sign in to a provider it allows."
   dialog:

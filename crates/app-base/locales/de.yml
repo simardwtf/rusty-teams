@@ -2846,7 +2846,8 @@ omp:
     decline: Nein
   banner:
     unsafe: "Werkzeuge würden ohne Nachfrage laufen: tools.approvalMode von omp ist %{mode}. Sitzungen bleiben geschlossen, bis wieder gefragt wird."
-    unasked: "Werkzeuge würden ohne Nachfrage laufen: %{setting} erlaubt es. Sitzungen bleiben geschlossen, bis die Regel fragt oder ablehnt."
+    unasked: "Werkzeuge laufen ohne Nachfrage: %{setting} erlaubt es."
+    unasked_pinned: "Werkzeuge würden ohne Nachfrage laufen: %{setting} erlaubt es. Sitzungen bleiben geschlossen, bis die Regel fragt oder ablehnt."
     no_model: "omp hat noch kein Modell, darum startet keine Sitzung. Bei einem Anbieter anmelden oder ein lokales oder eigenes Modell hinzufügen."
     no_enabled_models: "Keine Sitzung kann starten: Die omp-Einstellung enabledModels passt zu keinem Modell eines Anbieters, bei dem Sie angemeldet sind. enabledModels in den Einstellungen anpassen oder bei einem erlaubten Anbieter anmelden."
   dialog:

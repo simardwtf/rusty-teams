@@ -591,7 +591,7 @@ pub struct OmpWorkspace {
 impl EventEmitter<WorkspaceEvent> for OmpWorkspace {}
 
 impl OmpWorkspace {
-    fn new(app: Entity<AppState>, demo: bool, cx: &mut Context<Self>) -> Self {
+    pub(super) fn new(app: Entity<AppState>, demo: bool, cx: &mut Context<Self>) -> Self {
         let quit_hook = cx.on_app_quit(|this, _| {
             let closed = this.close_on_exit();
             async move {
@@ -1881,6 +1881,18 @@ pub fn unsafe_banner(mode: &str) -> String {
     tr_with("omp.banner.unsafe", &[("mode", mode)])
 }
 
+/// The red banner's text for an allow rule in `setting`. Only a pinned start
+/// (the Teams bridge on) is refused for such a rule, so only then does the
+/// banner say that sessions stay closed.
+pub fn unasked_banner(setting: &str, pinned: bool) -> String {
+    let key = if pinned {
+        "omp.banner.unasked_pinned"
+    } else {
+        "omp.banner.unasked"
+    };
+    tr_with(key, &[("setting", setting)])
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
@@ -1895,7 +1907,7 @@ mod tests {
     use super::{
         AskError, Effect, OmpSession, Phase, ProbeSet, QuitPhase, QuitStep, SESSION_NAME_CHARS,
         close_probes, describe, name_from_prompt, no_model, picker_rows, probe_models,
-        probes_in_flight, probes_lock, shows, unsafe_banner,
+        probes_in_flight, probes_lock, shows, unasked_banner, unsafe_banner,
     };
 
     fn session() -> OmpSession {
@@ -2270,6 +2282,21 @@ mod tests {
             HostError::OpenTimeout,
         ] {
             assert!(describe(&error).1.is_none(), "{error}");
+        }
+    }
+
+    /// An allow rule keeps sessions closed only while the Teams bridge pins
+    /// the approval mode: without the pin the host checks no rule, and the
+    /// banner must not say that sessions stay closed.
+    #[test]
+    fn the_allow_rule_banner_promises_closed_sessions_only_while_pinned() {
+        let closed = "Sessions stay closed";
+        let pinned = unasked_banner("bash.patterns", true);
+        let plain = unasked_banner("bash.patterns", false);
+        assert!(pinned.contains(closed), "{pinned}");
+        assert!(!plain.contains(closed), "{plain}");
+        for banner in [&pinned, &plain] {
+            assert!(banner.contains("bash.patterns"), "{banner}");
         }
     }
 

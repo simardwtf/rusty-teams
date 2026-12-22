@@ -19,11 +19,12 @@ use super::new_session_dialog::{DialogPurpose, NewSessionDialog, NewSessionDialo
 use super::providers_page::{OmpProvidersEvent, OmpProvidersPage};
 use super::settings_page::{OmpSettingsEvent, OmpSettingsPage};
 use super::workspace::{
-    OmpWorkspace, Phase, QuitPhase, Status, WorkspaceEvent, unsafe_banner, workspace_or_install,
+    OmpWorkspace, Phase, QuitPhase, Status, WorkspaceEvent, unasked_banner, unsafe_banner,
+    workspace_or_install,
 };
 use super::{HEADER_TAG, PANEL_TAG, SESSION_TAG};
 use crate::app_state::AppState;
-use crate::i18n::{tr, tr_with};
+use crate::i18n::tr;
 use crate::render::blocks::Block;
 use crate::theme;
 use crate::views::widgets::icon;
@@ -542,10 +543,13 @@ impl OmpPanel {
                     .bg(theme::red())
                     .text_color(theme::white())
                     .child(icon(IconName::TriangleAlert, 16., theme::white()))
-                    .child(div().flex_1().min_w_0().text_size(px(13.)).child(tr_with(
-                        "omp.banner.unasked",
-                        &[("setting", setting.as_str())],
-                    )))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(13.))
+                            .child(unasked_banner(setting, workspace.bridge_model.switch_on())),
+                    )
                     .child(
                         Button::new("omp-unasked-settings")
                             .small()

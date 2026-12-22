@@ -244,7 +244,9 @@ impl OmpSettingsPage {
         cx.emit(OmpSettingsEvent::Close);
     }
 
-    /// The panel's red banner follows the effective approval mode.
+    /// The panel's red banners follow the effective approval mode and the
+    /// allow rules (`tools.approval`, `bash.patterns`), after every load,
+    /// write and reset.
     fn sync_unsafe_banner(&mut self, cx: &mut Context<Self>) {
         let mode = self.model.unsafe_mode().map(str::to_owned);
         let unasked = self.model.unasked_rules().map(str::to_owned);
@@ -325,9 +327,7 @@ impl OmpSettingsPage {
                 {
                     line.update(cx, |input, cx| input.set_value("", window, cx));
                 }
-                if key == APPROVAL_MODE_KEY {
-                    self.sync_unsafe_banner(cx);
-                }
+                self.sync_unsafe_banner(cx);
             }
             Err(error) => {
                 if error.is_invalid_config() {
@@ -366,24 +366,35 @@ impl OmpSettingsPage {
         let key = key.to_owned();
         cx.spawn(async move |this, cx| {
             let result = done.await;
-            this.update(cx, |this, cx| {
-                this.resetting.remove(&key);
-                match result {
-                    Ok(Ok(entry)) => {
-                        this.model.apply_reset(entry);
-                        this.set_status(&key, RowStatus::Saved);
-                        if key == APPROVAL_MODE_KEY {
-                            this.sync_unsafe_banner(cx);
-                        }
-                    }
-                    Ok(Err(error)) => this.set_status(&key, RowStatus::Failed(error.to_string())),
-                    Err(_) => this.set_status(&key, RowStatus::Failed(tr("omp.error.not_ready"))),
+            this.update(cx, |this, cx| match result {
+                Ok(result) => this.reset_done(&key, result, cx),
+                Err(_) => {
+                    this.resetting.remove(&key);
+                    this.set_status(&key, RowStatus::Failed(tr("omp.error.not_ready")));
+                    cx.notify();
                 }
-                cx.notify();
             })
             .ok();
         })
         .detach();
+    }
+
+    fn reset_done(
+        &mut self,
+        key: &str,
+        result: Result<SettingEntry, ConfigError>,
+        cx: &mut Context<Self>,
+    ) {
+        self.resetting.remove(key);
+        match result {
+            Ok(entry) => {
+                self.model.apply_reset(entry);
+                self.set_status(key, RowStatus::Saved);
+                self.sync_unsafe_banner(cx);
+            }
+            Err(error) => self.set_status(key, RowStatus::Failed(error.to_string())),
+        }
+        cx.notify();
     }
 
     fn apply_line(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -1071,4 +1082,73 @@ fn centered(text: String) -> Div {
         .text_size(px(13.))
         .text_color(theme::text_muted())
         .child(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use ::omp::{SetOutcome, SettingEntry, SettingType};
+    use gpui_kit::{AppContext as _, TestAppContext};
+    use serde_json::json;
+    use store::Store;
+
+    use super::OmpSettingsPage;
+    use crate::app_state::{AppState, Mode};
+    use crate::omp::workspace::{OmpWorkspace, SetupProblem, Status};
+
+    fn record(key: &str) -> SettingEntry {
+        SettingEntry {
+            key: key.into(),
+            value: None,
+            ty: SettingType::Record,
+            description: String::new(),
+            redacted: false,
+        }
+    }
+
+    /// The panel's allow-rule banner follows the rule the settings page just
+    /// wrote or reset, not only the approval mode.
+    #[gpui_kit::test]
+    fn the_panel_banner_follows_a_written_and_a_reset_allow_rule(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::apply(cx);
+        });
+        let store = Arc::new(Store::open_in_memory().expect("in-memory store"));
+        let (page, cx) = cx.add_window_view(|window, cx| {
+            let app = cx.new(|_| AppState::new(store, Mode::default()));
+            // omp was looked for and not found: the page starts nothing.
+            let workspace = cx.new(|cx| {
+                let mut workspace = OmpWorkspace::new(app, false, cx);
+                workspace.status = Status::Setup(SetupProblem::NotFound);
+                workspace
+            });
+            let mut page = OmpSettingsPage::new(workspace, window, cx);
+            page.adopt(vec![record("tools.approval")], None, cx);
+            page
+        });
+        let banner = |cx: &mut gpui_kit::VisualTestContext| {
+            cx.update(|_, cx| page.read(cx).workspace.read(cx).unasked_rules.clone())
+        };
+        assert_eq!(banner(cx), None);
+
+        cx.update(|window, cx| {
+            page.update(cx, |page, cx| {
+                let outcome = SetOutcome {
+                    written: Some(json!({"bash": "allow"})),
+                    overridden_by: None,
+                };
+                page.written("tools.approval", Ok(outcome), window, cx);
+            });
+        });
+        assert_eq!(banner(cx).as_deref(), Some("tools.approval"));
+
+        cx.update(|_, cx| {
+            page.update(cx, |page, cx| {
+                page.reset_done("tools.approval", Ok(record("tools.approval")), cx);
+            });
+        });
+        assert_eq!(banner(cx), None);
+    }
 }
