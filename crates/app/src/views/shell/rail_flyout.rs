@@ -64,11 +64,22 @@ impl AppShell {
             .bg(theme::surface())
             .shadow(theme::toast_shadow())
             // A press on the panel must not reach the backdrop, which closes on mouse down; the
-            // app under the pointer handles the click first and the release closes the flyout.
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            // app under the pointer handles the click first and the release closes the flyout. The
+            // rail's scrollbar keeps its press to itself, so the end of a drag closes nothing.
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.rail_flyout_pressed = true;
+                    cx.stop_propagation();
+                }),
+            )
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _, _, cx| this.close_rail_flyout(cx)),
+                cx.listener(|this, _, _, cx| {
+                    if std::mem::take(&mut this.rail_flyout_pressed) {
+                        this.close_rail_flyout(cx);
+                    }
+                }),
             )
             .child(self.rail.clone());
         Some(

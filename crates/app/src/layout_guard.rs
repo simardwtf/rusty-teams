@@ -2475,6 +2475,9 @@ pub(crate) mod frames {
                     visual.simulate_click(button.center(), Default::default());
                     expected.push(RAIL_FLYOUT_TAG);
                 }
+                collect(&mut visual, Some(LAUNCHER_TAG));
+                // A short window shows the launcher once the rail is scrolled to its end.
+                scroll_rail(&mut visual, -1000.);
                 if shows_badge {
                     expected.push(BADGE_TAG);
                 }
@@ -2498,6 +2501,167 @@ pub(crate) mod frames {
                 }
             }
         }
+    }
+
+    /// All the rail's entries, top to bottom.
+    const RAIL_ENTRIES: [&str; 9] = [
+        "rail/activity",
+        "rail/chats",
+        "rail/channels",
+        "rail/calendar",
+        "rail/calls",
+        "rail/agents",
+        "rail/omp",
+        "rail/phone",
+        crate::mailcraft::launcher::LAUNCHER_TAG,
+    ];
+
+    /// Turns the wheel over the rail; a negative `by` scrolls towards the last entry.
+    fn scroll_rail(visual: &mut VisualTestContext, by: f32) {
+        let rail = visual.debug_bounds(RAIL_TAG).expect("rail rendered");
+        visual.simulate_event(ScrollWheelEvent {
+            position: rail.center(),
+            delta: ScrollDelta::Pixels(point(px(0.), px(by))),
+            ..Default::default()
+        });
+        collect(visual, None);
+    }
+
+    /// The rail's entries that no scroll position shows whole.
+    fn unreachable_rail_entries(visual: &mut VisualTestContext) -> Vec<String> {
+        let mut unreachable = Vec::new();
+        for by in [1000., -1000.] {
+            scroll_rail(visual, by);
+            let rail = visual.debug_bounds(RAIL_TAG).expect("rail rendered");
+            let hidden = RAIL_ENTRIES.iter().filter_map(|entry| {
+                let bounds = visual.debug_bounds(entry).expect("every entry rendered");
+                (!contains(rail, bounds))
+                    .then(|| format!("{entry} {} leaves {}", describe(bounds), describe(rail)))
+            });
+            unreachable.push(hidden.collect::<Vec<_>>());
+        }
+        let entry_of = |line: &String| line.split(' ').next().map(str::to_owned);
+        let at_the_end: HashSet<_> = unreachable[1].iter().filter_map(entry_of).collect();
+        unreachable[0].retain(|line| entry_of(line).is_some_and(|it| at_the_end.contains(&it)));
+        unreachable.swap_remove(0)
+    }
+
+    /// With every feature on, the rail is taller than the smallest window: it scrolls, in place
+    /// and in the folded rail's flyout, and the entries stay whole and clickable.
+    #[gpui_kit::test]
+    fn every_rail_entry_can_be_reached_in_the_smallest_window(cx: &mut TestAppContext) {
+        use crate::views::shell::rail_flyout::{RAIL_FLYOUT_TAG, SHOW_APPS_TAG};
+        let (handle, _) = mount(cx);
+        let mut visual = VisualTestContext::from_window(handle, cx);
+        let height = crate::WINDOW_MIN_HEIGHT;
+        for width in [
+            app_ui_kit::layout::RAIL_COLLAPSE_WIDTH,
+            crate::WINDOW_MIN_WIDTH,
+        ] {
+            visual.simulate_resize(size(px(width), px(height)));
+            let folded = app_ui_kit::layout::rail_collapsed(width);
+            if folded {
+                collect(&mut visual, Some(SHOW_APPS_TAG));
+                let button = visual.debug_bounds(SHOW_APPS_TAG).expect("menu button");
+                visual.simulate_click(button.center(), Default::default());
+            }
+            collect(&mut visual, Some(RAIL_TAG));
+            let rail = visual.debug_bounds(RAIL_TAG).expect("rail rendered");
+            assert!(contains(rectangle(0., 0., width, height), rail));
+            let unreachable = unreachable_rail_entries(&mut visual);
+            assert!(
+                unreachable.is_empty(),
+                "{width}x{height}: {}",
+                unreachable.join("\n")
+            );
+            // Scrolled to the end, a click opens the entry under it.
+            let phone = visual.debug_bounds("rail/phone").expect("Phone rendered");
+            visual.simulate_click(phone.center(), Default::default());
+            collect(&mut visual, Some("shell/islands/main/phone-header"));
+            assert!(!folded || visual.debug_bounds(RAIL_FLYOUT_TAG).is_none());
+            visual.dispatch_action(OpenChatsTab);
+            collect(&mut visual, Some(SIDEBAR));
+        }
+    }
+
+    /// Dragging the rail's scrollbar in the flyout scrolls it. The release is not a click on an
+    /// app, so the flyout stays open.
+    #[gpui_kit::test]
+    fn dragging_the_rail_scrollbar_keeps_the_flyout_open(cx: &mut TestAppContext) {
+        use crate::views::shell::rail_flyout::{RAIL_FLYOUT_TAG, SHOW_APPS_TAG};
+        let (handle, _) = mount(cx);
+        let mut visual = VisualTestContext::from_window(handle, cx);
+        visual.simulate_resize(size(
+            px(crate::WINDOW_MIN_WIDTH),
+            px(crate::WINDOW_MIN_HEIGHT),
+        ));
+        collect(&mut visual, Some(SHOW_APPS_TAG));
+        let button = visual.debug_bounds(SHOW_APPS_TAG).expect("menu button");
+        visual.simulate_click(button.center(), Default::default());
+        collect(&mut visual, Some(RAIL_FLYOUT_TAG));
+        // The bar shows after a scroll.
+        scroll_rail(&mut visual, -10.);
+        let rail = visual.debug_bounds(RAIL_TAG).expect("rail rendered");
+        let grip = point(rail.right() - px(3.), rail.top() + px(40.));
+        let target = point(grip.x, rail.bottom() - px(10.));
+        visual.simulate_mouse_down(grip, MouseButton::Left, Default::default());
+        visual.simulate_mouse_move(target, MouseButton::Left, Default::default());
+        visual.simulate_mouse_up(target, MouseButton::Left, Default::default());
+        collect(&mut visual, None);
+        assert!(visual.debug_bounds(RAIL_FLYOUT_TAG).is_some());
+        let phone = visual.debug_bounds("rail/phone").expect("Phone rendered");
+        assert!(contains(rail, phone), "the drag scrolled to the end");
+    }
+
+    /// An app that a shortcut opens comes into view in a short window's rail.
+    #[gpui_kit::test]
+    fn the_rail_scrolls_to_the_app_a_shortcut_opens(cx: &mut TestAppContext) {
+        let (handle, _) = mount(cx);
+        let mut visual = VisualTestContext::from_window(handle, cx);
+        let width = app_ui_kit::layout::RAIL_COLLAPSE_WIDTH;
+        visual.simulate_resize(size(px(width), px(300.)));
+        collect(&mut visual, Some(RAIL_TAG));
+        let in_view = |visual: &mut VisualTestContext, entry: &'static str| {
+            collect(visual, None);
+            let rail = visual.debug_bounds(RAIL_TAG).expect("rail rendered");
+            contains(rail, visual.debug_bounds(entry).expect("entry rendered"))
+        };
+        assert!(!in_view(&mut visual, "rail/omp"));
+        visual.dispatch_action(crate::omp::OpenOmp);
+        assert!(in_view(&mut visual, "rail/omp"));
+        // The wheel still moves the rail away from the open app.
+        scroll_rail(&mut visual, 1000.);
+        assert!(in_view(&mut visual, "rail/activity"));
+        assert!(!in_view(&mut visual, "rail/omp"));
+        visual.dispatch_action(OpenActivity);
+        assert!(in_view(&mut visual, "rail/activity"));
+    }
+
+    /// Where the entries fit, the wheel moves nothing and each keeps its place.
+    #[gpui_kit::test]
+    fn a_rail_that_fits_does_not_scroll(cx: &mut TestAppContext) {
+        let (handle, _) = mount(cx);
+        let mut visual = VisualTestContext::from_window(handle, cx);
+        visual.simulate_resize(size(px(1280.), px(800.)));
+        collect(&mut visual, Some(RAIL_TAG));
+        let rail = visual.debug_bounds(RAIL_TAG).expect("rail rendered");
+        let places = |visual: &mut VisualTestContext| {
+            RAIL_ENTRIES.map(|entry| {
+                let bounds = visual.debug_bounds(entry).expect("every entry rendered");
+                (
+                    f32::from(bounds.top() - rail.top()),
+                    f32::from(bounds.size.height),
+                )
+            })
+        };
+        let before = places(&mut visual);
+        assert_eq!(f32::from(rail.size.width), RAIL_WIDTH);
+        assert_eq!(before[0], (0., 52.));
+        // 52 px entries 2 px apart, and 6 px more above the launcher.
+        assert_eq!(before[7], (7. * 54., 52.));
+        assert_eq!(before[8], (8. * 54. + 6., 52.));
+        scroll_rail(&mut visual, -1000.);
+        assert_eq!(places(&mut visual), before);
     }
 
     /// While MailCraft is missing, a click on the launcher (which "Always" shows) or

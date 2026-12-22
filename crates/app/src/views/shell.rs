@@ -287,6 +287,8 @@ pub struct AppShell {
     /// Whether the flyout was open when the menu button was pressed, so the click closes it
     /// rather than opening it again after the press outside the flyout has closed it.
     rail_flyout_at_press: bool,
+    /// The pressed button went down on the flyout's apps, not on its scrollbar.
+    rail_flyout_pressed: bool,
     sidebar: Entity<SidebarView>,
     calendar: Entity<CalendarView>,
     quick_pane: Entity<QuickViewPane>,
@@ -680,6 +682,7 @@ impl AppShell {
             rail,
             rail_flyout: false,
             rail_flyout_at_press: false,
+            rail_flyout_pressed: false,
             sidebar,
             calendar,
             quick_pane,

@@ -1,5 +1,9 @@
 use gpui_kit::assets::IconName;
-use gpui_kit::component::{tooltip::Tooltip, v_flex};
+use gpui_kit::component::{
+    scroll::{Scrollbar, ScrollbarAxis},
+    tooltip::Tooltip,
+    v_flex,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -13,12 +17,13 @@ use crate::app_state::{AppEvent, AppState};
 use crate::i18n::tr;
 use crate::sidebar_model::{any_unread_channel, unread_chat_count};
 use crate::theme;
-use app_ui_kit::layout::{RAIL_ITEM_WIDTH, RAIL_WIDTH};
+use app_ui_kit::layout::{ISLAND_GAP, RAIL_ITEM_WIDTH, RAIL_WIDTH};
 
 const ITEM_HEIGHT: f32 = 52.;
 const ICON_SIZE: f32 = 20.;
 const LABEL_INSET: f32 = 2.;
 const LABEL_HEIGHT: f32 = 12.;
+const SCROLL_THUMB_WIDTH: f32 = 4.;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RailBadge {
@@ -138,6 +143,9 @@ pub struct RailView {
     activity: Entity<ActivityCenter>,
     sidebar: Entity<SidebarView>,
     runs: Option<Entity<AgentRuns>>,
+    scroll: ScrollHandle,
+    /// The open app the rail last scrolled to.
+    revealed: Option<SidebarTab>,
     _observations: Vec<Subscription>,
 }
 
@@ -150,9 +158,7 @@ fn item_element(item: &RailItem, active: bool) -> Stateful<Div> {
     };
     div()
         .id(SharedString::from(format!("rail-{}", item.label)))
-        .when(item.tab == SidebarTab::Phone, |button| {
-            button.debug_selector(|| "rail/phone".into())
-        })
+        .debug_selector(|| format!("rail/{}", item.tab.key()))
         .relative()
         .w(px(RAIL_ITEM_WIDTH))
         .h(px(ITEM_HEIGHT))
@@ -216,6 +222,8 @@ impl RailView {
             activity,
             sidebar,
             runs,
+            scroll: ScrollHandle::new(),
+            revealed: None,
             _observations: observations,
         }
     }
@@ -228,6 +236,25 @@ impl RailView {
                 sidebar.update(cx, |sidebar, cx| sidebar.open_tab(tab, cx));
             })
             .into_any_element()
+    }
+
+    /// In the gap beside the items, so it takes no click from them.
+    fn scrollbar(&self) -> Div {
+        div().absolute().inset_0().child(
+            Scrollbar::new(&self.scroll)
+                .id("rail-scrollbar")
+                .axis(ScrollbarAxis::Vertical)
+                .viewport_from_layout()
+                .styles(|styles| {
+                    styles
+                        .track(|track| track.width(px(ISLAND_GAP)))
+                        .thumb(|thumb| {
+                            thumb
+                                .width(px(SCROLL_THUMB_WIDTH))
+                                .inset(px((ISLAND_GAP - SCROLL_THUMB_WIDTH) / 2.))
+                        })
+                }),
+        )
     }
 
     fn agents_running(&self, cx: &App) -> Option<usize> {
@@ -315,16 +342,31 @@ impl Render for RailView {
             icon: IconName::Smartphone,
             badge: count_badge_for(app_hooks::phone_status(cx).unread),
         });
-        v_flex()
+        // Also an app a shortcut opens comes into view.
+        if self.revealed != Some(active) {
+            self.revealed = Some(active);
+            if let Some(index) = items.iter().position(|item| item.tab == active) {
+                self.scroll.scroll_to_item(index);
+            }
+        }
+        div()
             .debug_selector(|| "shell/islands/rail".into())
+            .relative()
             .w(px(RAIL_WIDTH))
             .h_full()
             .flex_none()
-            .items_center()
-            .gap(px(2.))
-            .pt(px(0.))
-            .children(items.iter().map(|item| self.item(item, item.tab == active)))
-            .children(app_hooks::mailcraft_launcher(cx))
+            .child(
+                v_flex()
+                    .id("rail-items")
+                    .size_full()
+                    .items_center()
+                    .gap(px(2.))
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .children(items.iter().map(|item| self.item(item, item.tab == active)))
+                    .children(app_hooks::mailcraft_launcher(cx)),
+            )
+            .child(self.scrollbar())
     }
 }
 
