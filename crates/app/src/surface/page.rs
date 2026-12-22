@@ -38,6 +38,8 @@ struct Shown {
     image: Arc<RenderImage>,
     width: u32,
     height: u32,
+    /// The scale the surface drew it at.
+    scale: f32,
 }
 
 pub struct SurfacePage {
@@ -46,7 +48,6 @@ pub struct SurfacePage {
     image: Option<Shown>,
     /// The page's corner in the window.
     origin: Point<Pixels>,
-    scale: f32,
     ime_moved: bool,
     /// Ends with the page, and so does the surface behind it.
     pump: Option<Task<()>>,
@@ -79,7 +80,6 @@ impl SurfacePage {
             focus: cx.focus_handle(),
             image: None,
             origin: Point::default(),
-            scale: 1.,
             ime_moved: false,
             pump: None,
             _keys: keys,
@@ -189,6 +189,7 @@ impl SurfacePage {
                         image: Arc::new(RenderImage::new(vec![Frame::new(pixels)])),
                         width,
                         height,
+                        scale: self.core.frame_scale(),
                     };
                     if let Some(previous) = self.image.replace(shown) {
                         drop_later(previous.image, cx);
@@ -272,7 +273,6 @@ impl SurfacePage {
             (edge(bounds.bottom()) - top).max(0.) as u32,
         );
         self.origin = point(px(left / scale), px(top / scale));
-        self.scale = scale;
         if width == 0 || height == 0 || !self.core.is_shown() {
             return;
         }
@@ -323,33 +323,43 @@ impl SurfacePage {
         (f32::from(at.x), f32::from(at.y))
     }
 
+    /// Where the newest picture is drawn: over the CSS area it was drawn for, its pixel size over
+    /// the surface's own scale. When the window's scale changed since, the picture is softer or
+    /// sharper, but it covers the area the pointer positions refer to.
+    fn picture_bounds(&self) -> Option<Bounds<Pixels>> {
+        let shown = self.image.as_ref()?;
+        Some(Bounds::new(
+            self.origin,
+            size(
+                px(shown.width as f32 / shown.scale),
+                px(shown.height as f32 / shown.scale),
+            ),
+        ))
+    }
+
+    /// The newest picture and where it is drawn.
+    fn picture(&self) -> Option<(Arc<RenderImage>, Bounds<Pixels>)> {
+        Some((self.image.as_ref()?.image.clone(), self.picture_bounds()?))
+    }
+
     fn paint(this: &Entity<Self>, hitbox: &Hitbox, window: &mut Window, cx: &mut App) {
         let bounds = hitbox.bounds;
-        let (image, origin, scale, cursor, focus, ime_moved) = this.update(cx, |page, cx| {
+        let (image, origin, cursor, focus, ime_moved) = this.update(cx, |page, cx| {
             page.laid_out(bounds, window, cx);
             (
-                page.image
-                    .as_ref()
-                    .map(|shown| (shown.image.clone(), shown.width, shown.height)),
+                page.picture(),
                 page.origin,
-                page.scale,
                 cursor_style(page.core.cursor()),
                 page.focus.clone(),
                 std::mem::take(&mut page.ime_moved),
             )
         });
-        if let Some((image, width, height)) = image {
+        if let Some((image, picture)) = image {
             // At its own size, also while the surface still draws for the size before a resize.
-            let bounds_of = |width: f32, height: f32| {
-                Bounds::new(origin, size(px(width / scale), px(height / scale)))
-            };
-            let area = bounds_of(
-                f32::from(bounds.size.width) * scale,
-                f32::from(bounds.size.height) * scale,
-            );
+            let area = Bounds::new(origin, bounds.size);
             let painted = window.paint_image(
                 area,
-                bounds_of(width as f32, height as f32),
+                picture,
                 Corners::all(px(CORNER_RADIUS)),
                 image,
                 0,
@@ -1088,5 +1098,42 @@ mod tests {
             .collect();
         assert_eq!(buttons.len(), 2, "{inputs:?}");
         assert!(buttons.iter().all(|modifiers| modifiers.shift), "{buttons:?}");
+    }
+
+    #[gpui_kit::test]
+    fn a_picture_keeps_its_css_size_when_the_window_scale_changes(cx: &mut TestAppContext) {
+        let (seen, page, cx) = recorded_page(cx);
+        let started = *seen.borrow().sizes.first().expect("a size");
+        // A picture as the surface draws it: its CSS area at the scale it started with.
+        let sender = seen.borrow().sender.clone().unwrap();
+        let frame = |size: ::surface::Size| {
+            Event::Frame(::surface::Frame {
+                width: size.width,
+                height: size.height,
+                bgra: vec![0; size.width as usize * size.height as usize * 4],
+            })
+        };
+        sender.try_send(frame(started)).unwrap();
+        cx.run_until_parked();
+        let css = |size: ::surface::Size| {
+            (
+                size.width as f32 / size.scale,
+                size.height as f32 / size.scale,
+            )
+        };
+        let drawn = |page: &SurfacePage| {
+            let bounds = page.picture_bounds().expect("a picture");
+            (f32::from(bounds.size.width), f32::from(bounds.size.height))
+        };
+        assert_eq!(page.read_with(cx, |page, _| drawn(page)), css(started));
+        // The window moves to a screen of another scale; the surface keeps its own.
+        cx.simulate_scale_factor_change(started.scale * 2.);
+        cx.run_until_parked();
+        let now = *seen.borrow().sizes.last().unwrap();
+        assert_eq!(now.scale, started.scale * 2., "the surface is told");
+        sender.try_send(frame(started)).unwrap();
+        cx.run_until_parked();
+        assert_eq!(page.read_with(cx, |page, _| drawn(page)), css(started));
+        assert_eq!(css(now), css(started), "the same CSS area");
     }
 }

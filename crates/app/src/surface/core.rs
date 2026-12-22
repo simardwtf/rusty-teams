@@ -129,6 +129,9 @@ pub struct Core {
     error: Option<String>,
     generation: u64,
     size: Option<Size>,
+    /// The scale the running surface draws at: that of the size it started with. A surface
+    /// keeps it while it runs, whatever the window's scale does.
+    frame_scale: Option<f32>,
     shown: bool,
     cover: Option<Cover>,
     anyway: bool,
@@ -153,6 +156,7 @@ impl Core {
             error: None,
             generation: 0,
             size: None,
+            frame_scale: None,
             shown: true,
             cover: None,
             anyway: false,
@@ -182,6 +186,7 @@ impl Core {
                     source.resize(size);
                 }
                 self.source = Some(source);
+                self.frame_scale = self.size.map(|size| size.scale);
                 self.generation += 1;
                 Some((self.generation, events))
             }
@@ -213,6 +218,7 @@ impl Core {
     pub fn stop(&mut self) {
         self.reset_state();
         self.source = None;
+        self.frame_scale = None;
     }
 
     fn reset_state(&mut self) {
@@ -243,6 +249,10 @@ impl Core {
             return;
         }
         self.size = Some(size);
+        // A surface that started before it had a size takes its scale from the first one.
+        if self.source.is_some() && self.frame_scale.is_none() {
+            self.frame_scale = Some(size.scale);
+        }
         if let Some(source) = &mut self.source {
             source.resize(size);
         }
@@ -316,6 +326,12 @@ impl Core {
     /// The newest picture, once; older ones that nobody took are gone.
     pub fn take_frame(&mut self) -> Option<Frame> {
         self.frame.take()
+    }
+
+    /// The scale the surface's pictures are drawn at: a picture covers its pixel size over this
+    /// in the page's own pixels, its CSS area.
+    pub fn frame_scale(&self) -> f32 {
+        self.frame_scale.filter(|scale| *scale > 0.0).unwrap_or(1.0)
     }
 
     pub fn cursor(&self) -> Cursor {
@@ -1001,6 +1017,23 @@ mod tests {
             inputs[5],
             Input::Scroll { dx, dy, .. } if dx == -1.0 && dy == -20.0
         ));
+    }
+
+    #[test]
+    fn pictures_keep_the_scale_the_surface_started_with_until_it_restarts() {
+        let mut f = fixture();
+        assert_eq!(f.core.frame_scale(), 1.0);
+        // The window moves to a screen of scale 2; the browser keeps drawing at scale 1.
+        f.core.resize(Size {
+            width: 1600,
+            height: 1200,
+            scale: 2.0,
+        });
+        assert_eq!(f.core.frame_scale(), 1.0);
+        f.core.stop();
+        // A new start draws at the scale of its first size.
+        let _started = f.core.retry().expect("restarts");
+        assert_eq!(f.core.frame_scale(), 2.0);
     }
 
     #[test]

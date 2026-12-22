@@ -822,6 +822,14 @@ async fn a_scaled_surface_gives_sharp_frames_and_a_new_scale_keeps_the_browser()
         scale: 1.5,
     });
     wait_for(1920, 1080).await;
+    // The window moved to a screen of scale 3: the same CSS area (640x360) is drawn at the
+    // scale the browser started with, which the page draws over that area.
+    session.resize(Size {
+        width: 1920,
+        height: 1080,
+        scale: 3.0,
+    });
+    wait_for(960, 540).await;
     assert!(
         processes_of(&profile).contains(&before[0]),
         "the browser was replaced"
