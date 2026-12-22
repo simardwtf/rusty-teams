@@ -109,9 +109,7 @@ impl WardenSettings {
                             "warden.forget"
                         }),
                     )
-                    .when(working, |button| {
-                        button.opacity(0.4).cursor_default().hover(|button| button)
-                    })
+                    .when(working, |button| button.opacity(0.4).cursor_default())
                     .when(!working, |button| {
                         button.on_click(cx.listener(|this, _, _, cx| {
                             if !this.confirming {

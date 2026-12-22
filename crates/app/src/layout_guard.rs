@@ -1277,6 +1277,34 @@ pub(crate) mod frames {
         );
     }
 
+    #[gpui_kit::test]
+    fn forgetting_the_device_draws_the_page_while_it_works(cx: &mut TestAppContext) {
+        let (handle, state) = mount_prepared(cx, true, warden_installed(Some(WARDEN_ADDRESS)));
+        let mut visual = VisualTestContext::from_window(handle, cx);
+        visual.simulate_resize(size(px(1280.), px(800.)));
+        visual.update(|_, cx| {
+            state.update(cx, |state, cx| {
+                state.open_settings(SettingsSection::Warden, cx)
+            })
+        });
+        // The first click asks to confirm, the second starts the forget and the button is drawn disabled.
+        for _ in 0..2 {
+            collect(&mut visual, Some("settings/warden/forget"));
+            let button = visual
+                .debug_bounds("settings/warden/forget")
+                .expect("the Forget button");
+            visual.simulate_click(button.center(), Default::default());
+        }
+        collect(&mut visual, Some("settings/warden/forget"));
+        let state = visual.update(|_, cx| {
+            crate::warden::Warden::get(cx)
+                .expect("installed")
+                .read(cx)
+                .forgetting()
+        });
+        assert_ne!(state, crate::warden::Forgetting::Idle);
+    }
+
     /// The demo rings: the ringing row and the dial pad, then the in-call bar with its keypad.
     #[gpui_kit::test]
     fn phone_dial_pad_ringing_row_and_call_bar_fit_the_window(cx: &mut TestAppContext) {
