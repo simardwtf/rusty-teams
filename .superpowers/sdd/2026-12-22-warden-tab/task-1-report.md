@@ -28,3 +28,5 @@ Full evidence and method: `spikes/warden-gate/README.md`. Raw results: `/tmp/war
 - `gate.mjs`: latency step throws unless all 120/40/30 samples saw a changed frame; absolute home path replaced by `$WARDEN_WORKER_DIR`.
 - README: result line says every spec 7 item passes with the native select drawn by Teams (spec 8); click latency is "first visual response"; run line uses `WARDEN_WORKER_DIR` without `.git`.
 - Checked: `bash -n`, `node --check gate.mjs`, `.git` refusal. Gate not rerun. Note: with the shim gone, the fixture now needs a real `python` on PATH (this machine has only `python3`).
+
+- Follow-up: the python->python3 shim is back, in a mktemp dir removed by an EXIT trap once the script ends; ran against the fixture copy, `/api/config` answered, fixture stopped, nothing listens on 18787.
