@@ -90,7 +90,7 @@ impl PhonePanel {
             .flex_1()
             .min_h_0()
             .w_full()
-            // The pad scrolls inside this frame when the window is short.
+            // The pad and the history scroll inside their frames when the window is short.
             .child(
                 div()
                     .debug_selector(|| DIAL_PAD.into())
@@ -102,19 +102,24 @@ impl PhonePanel {
             )
             .child(div().w(px(1.)).h_full().flex_none().bg(theme::border()))
             .child(
-                v_flex()
-                    .id("phone-history")
+                div()
                     .debug_selector(|| format!("{CALLS}/history"))
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .overflow_y_scrollbar()
-                    .p_2()
-                    .gap_1()
-                    .when(view.calls.is_empty(), |list| {
-                        list.child(div().p_2().child(tr("phone.no_calls")))
-                    })
-                    .children(rows),
+                    .min_h_0()
+                    .child(
+                        v_flex()
+                            .id("phone-history")
+                            .size_full()
+                            .overflow_y_scrollbar()
+                            .p_2()
+                            .gap_1()
+                            .when(view.calls.is_empty(), |list| {
+                                list.child(div().p_2().child(tr("phone.no_calls")))
+                            })
+                            .children(rows),
+                    ),
             )
     }
 }
