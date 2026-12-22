@@ -11,7 +11,7 @@ use std::sync::OnceLock;
 const FLATPAK_INFO: &str = "/.flatpak-info";
 const LIST_DIRECTORIES: &str = r#"for directory in "$@"; do for entry in "$directory"/*; do [ -f "$entry" ] && printf '%s\n' "$entry"; done; done"#;
 
-pub(crate) fn in_flatpak() -> bool {
+pub fn in_flatpak() -> bool {
     static IN_FLATPAK: OnceLock<bool> = OnceLock::new();
     *IN_FLATPAK.get_or_init(|| Path::new(FLATPAK_INFO).exists())
 }

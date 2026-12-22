@@ -1,0 +1,8 @@
+<!doctype html><meta charset=utf-8><style>html,body{margin:0;height:100%;background:#fff;font:16px sans-serif}.b{position:absolute;display:block;box-sizing:border-box;border:1px solid #444;background:#eef}</style>
+<input id=f class=b style="left:10px;top:10px;width:300px;height:40px">
+<script>
+const log = (s) => fetch('/log?' + encodeURIComponent(s));
+const f = document.getElementById('f');
+f.addEventListener('input', () => log('v:' + f.value));
+f.addEventListener('keydown', (e) => log('kd:' + e.key));
+</script>
