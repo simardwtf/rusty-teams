@@ -12,17 +12,26 @@ const DOUBLE_CLICK: Duration = Duration::from_millis(500);
 const DOUBLE_CLICK_SLOP: f32 = 4.0;
 
 /// One protocol call.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub(crate) struct Call {
     pub method: &'static str,
     pub params: Value,
+}
+
+// The parameters carry typed text, the master password among it: only the method is printed.
+impl std::fmt::Debug for Call {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Call")
+            .field("method", &self.method)
+            .finish_non_exhaustive()
+    }
 }
 
 fn call(method: &'static str, params: Value) -> Call {
     Call { method, params }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 struct HeldKey {
     key: String,
     code: String,
@@ -341,6 +350,20 @@ mod tests {
         assert!(calls[0].params.get("text").is_none());
         let text = state.translate(Input::Text("a".into()), Instant::now());
         assert_eq!(text[0].method, "Input.insertText");
+    }
+
+    #[test]
+    fn a_call_prints_its_method_but_never_the_typed_text() {
+        let mut state = InputState::default();
+        let now = Instant::now();
+        let mut calls = state.translate(Input::Text("hunter2".into()), now);
+        calls.extend(state.translate(Input::Preedit("hunter2".into()), now));
+        calls.extend(state.translate(Input::Paste("hunter2".into()), now));
+        for call in calls {
+            let printed = format!("{call:?}");
+            assert!(!printed.contains("hunter2"), "{printed}");
+            assert!(printed.contains(call.method), "{printed}");
+        }
     }
 
     #[test]
