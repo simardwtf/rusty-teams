@@ -59,6 +59,7 @@ settings:
     devices: Zariadenia
     agents: Agenti
     mcp: MCP
+    phone: Phone
     help: Pomocník
     about: O aplikácii
     agent_runs: "Spustenia agentov"
@@ -455,6 +456,8 @@ rail:
   shortcut_calendar: Otvoriť kalendár
   shortcut_calls: Zobraziť hovory
   shortcut_agents: Otvoriť agentov
+  # Phone rail: English until translated.
+  phone: Phone
 app_menu:
   about: "O aplikácii %{app}"
   settings: Nastavenia…
@@ -2797,3 +2800,157 @@ errors:
     devtools: "devtools: %{error}"
     parse: "neočakávaná odpoveď: %{error}"
     launch: "spustenie zlyhalo: %{error}"
+# Phone rail: English until translated.
+phone:
+  tab_messages: Messages
+  tab_calls: Calls
+  tab_status: Setup
+  conversations: Conversations
+  new: New message
+  from: From
+  to: To
+  number: Phone number
+  invalid: "Enter a phone number with its country code, for example +1 438 555 0100"
+  open: Open
+  select: Select a conversation or start a new message
+  message_placeholder: Write a message
+  send: Send
+  send_again: Send again
+  send_again_warning: "The first attempt may already have been delivered. Sending again can deliver the message twice."
+  retry: Retry
+  refresh: Refresh
+  pause: Pause sending
+  resume: Resume sending
+  paused: Sending is paused. Messages wait in the queue.
+  daily_warn: You are close to today's SMS limit.
+  daily_limit: The daily SMS limit is reached. Sending resumes as earlier messages leave the 24-hour window.
+  loading: Loading…
+  synced: Up to date
+  offline: Offline, retrying
+  attention: Needs attention
+  enabled: SMS enabled
+  disabled: SMS not enabled
+  no_numbers: No phone numbers found on this VoIP.ms account
+  no_calls: No calls yet
+  incoming: Incoming
+  outgoing: Outgoing
+  answered: Answered
+  declined: Declined
+  missed: Missed
+  failed: Failed
+  unfinished: Unfinished
+  general: Phone settings
+  state_sending: Sending…
+  state_sent: Sent
+  state_not_confirmed: Not confirmed
+  state_failed: Failed
+  state_will_send: Will send when online
+  error:
+    database: The phone database could not be read or written
+    keyring: The password could not be saved in or read from the system keyring
+    numbers: The phone numbers of this account could not be loaded
+    send: The message could not be sent
+    not_a_number: Messages can only be sent to phone numbers
+  setup:
+    title: VoIP.ms account
+    email: API email
+    password: API password
+    demo: Demo data only, nothing is sent
+    invalid: VoIP.ms rejected the API email or password
+    no_ip: VoIP.ms did not accept this connection and the public IP address could not be determined
+    allowlist: "Allow %{ip} in your VoIP.ms account under Main Menu, SOAP and REST/JSON API, Enable IP Address, then retry."
+    ddns: If your IP address changes often, use a dynamic DNS name for the API allowlist.
+    device: Use one VoIP.ms sub account per device, so that each device registers on its own.
+    certificate_rejected: The server certificate was rejected
+    install:
+      linux: "Install %{package} (version %{min_version} or newer) with your package manager, for example: sudo apt install %{package}"
+      macos: "Install %{package} (version %{min_version} or newer) with Homebrew: brew install %{package}"
+      other: "Install %{package} (version %{min_version} or newer) and restart the app"
+  calls:
+    engine_restarted: The phone engine restarted, calls were ended
+    engine_stopped: The phone engine stopped, calls were ended
+    call: Call
+    call_back: Call back
+    dial_placeholder: Number to call
+    emergency: Emergency numbers cannot be called from this app. Use a regular phone.
+    anonymous: Anonymous
+    incoming_call: Incoming call
+    answer: Answer
+    decline: Decline
+    hang_up: Hang up
+    hold: Hold
+    resume: Resume
+    mute: Mute
+    unmute: Unmute
+    keypad: Keypad
+    keypad_hint: Each key sends a tone
+    calling: Calling…
+    ringing: Ringing…
+    on_hold: On hold
+    dismiss: Dismiss
+    error:
+      not_ready: Calls are not available until the phone is registered
+      number: Enter a phone number with its area code
+      dial: The call could not be placed
+      action: The call did not respond
+    setup:
+      title: Calls
+      checking: Looking for baresip…
+      too_old: "baresip %{found} is installed, version %{need} or newer is needed"
+      no_account: Calls need the VoIP.ms account above
+      no_sip_user: None of this account's numbers has a SIP sub account
+      no_server: Choose the SIP server for this device in the phone settings
+      no_password: Add the SIP password of the sub account in the phone settings
+      bad_account: The SIP user or server is not valid
+      profile: The private phone profile could not be created
+      registering: Registering…
+      registered: Registered
+      not_registered: Not registered
+      failed: "Registration failed: %{reason}"
+      certificate_help: The server certificate changed or is not trusted. Calls stay off until the server presents a valid certificate.
+      check: Check again
+      start_failed: The phone engine could not be started
+  notify:
+    new_sms: New SMS
+  settings:
+    account_title: VoIP.ms account
+    no_account: No account connected. Add it in the Phone panel.
+    signed_in: "Signed in as %{email}"
+    replace_hint: New passwords go straight to the system keyring and are cleared from these fields.
+    replace_credentials: Replace credentials
+    api_password: API password
+    sip_password: SIP password of the sub account
+    save_credentials: Save credentials
+    remove_account: Remove account
+    remove_hint: Deletes the stored passwords and stops syncing and calls. Your messages and call history stay on this computer.
+    remove_confirm: Remove and delete passwords
+    messages_title: Messages
+    backfill_days: First sync history in days
+    backfill_detail: How far back the first sync reads, 1 to 90 days. A change applies to the next first sync.
+    preview_text: Show message text in notifications
+    preview_detail: Off by default, because messages often contain one-time codes.
+    pause_sending: Pause sending
+    pause_detail: Refuses every new outgoing message until switched off.
+    calls_title: Calls
+    sip_server: SIP server
+    sip_server_detail: The VoIP.ms server this device registers to, for example montreal1.voip.ms. Saved when you leave the field.
+    server_list: Server list
+    load_servers: Load servers
+    choose_server: Choose a server
+    baresip_path: baresip program
+    baresip_path_detail: Leave blank to search PATH and ~/.local/bin.
+    audio_module: Audio module
+    audio_module_detail: The baresip audio module, such as pulse or alsa. Blank is the system default.
+    audio_in: Microphone device
+    audio_out: Speaker device
+    device_detail: The device name as baresip expects it. Blank is the system default.
+    ringtone: Incoming call ringtone
+    ringtone_baresip: baresip ring sound
+    ringtone_silent: Silent (also mutes baresip's other sounds, such as the ringback tone)
+    contacts_title: Contact names
+    contacts_hint: A name replaces the number in conversations and calls. Press Enter to save; an empty name removes it.
+    contacts_empty: Names can be set once a conversation exists.
+    error:
+      no_sip_user: None of this account's numbers has a SIP sub account
+      servers: The server list could not be loaded
+      audio_module: "The audio module is a module name of letters, digits, - and _, such as pulse or alsa. Nothing is saved until it is valid."

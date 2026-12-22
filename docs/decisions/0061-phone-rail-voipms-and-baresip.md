@@ -4,7 +4,7 @@ date: 2026-12-18
 superseded-by:
 ---
 
-# ADR 0051: The Phone rail uses VoIP.ms and a baresip sidecar
+# ADR 0061: The Phone rail uses VoIP.ms and a baresip sidecar
 
 ## Context
 

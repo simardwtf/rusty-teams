@@ -25,7 +25,7 @@ Feature parity with the Microsoft Teams desktop client.
 | # | Feature | Note |
 |---|---|---|
 | 1 | Incoming and 1:1 calls with a second person | Built, not yet rung live |
-| 2 | Phone rail (VoIP.ms SMS and calls through baresip) | Built, not yet run against a real account; GET vs POST waits for the owner probe, MMS and CDR for the same probe. ADR 0051 |
+| 2 | Phone rail (VoIP.ms SMS and calls through baresip) | Built, not yet run against a real account; GET vs POST waits for the owner probe, MMS and CDR for the same probe. ADR 0061 |
 
 ## Sign-in and app
 
