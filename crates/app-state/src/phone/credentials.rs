@@ -1,17 +1,30 @@
 //! OS keyring storage for the phone rail secrets (API password, SIP passwords).
 //!
 //! Entries live under service `rusty-teams.phone`: `<account_id>.api` and
-//! `<account_id>.sip.<username>`. Errors never carry a secret value.
+//! `<account_id>.sip.<username>`. A named account's instance adds its name to the service.
+//! Errors never carry a secret value.
 
+use std::borrow::Cow;
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 
 use phone_core::{Scrubber, Secret};
+use store::account::Account;
 
 use crate::caldav_credentials::redact_secret_text;
 
 const SERVICE: &str = "rusty-teams.phone";
+
+/// Each Teams account has its own `phone.db`, but the phone account in it has the same id
+/// everywhere, so only the service keeps the secrets apart.
+fn service_for(teams_account: &Account) -> Cow<'static, str> {
+    teams_account.scoped(SERVICE)
+}
+
+fn service() -> Cow<'static, str> {
+    service_for(store::account::process())
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CredError {
@@ -73,25 +86,25 @@ fn delete(service: &str, name: &str) -> Result<(), CredError> {
 }
 
 pub fn store_api_password(account: &str, pw: &Secret) -> Result<(), CredError> {
-    set(SERVICE, &api_entry_name(account), pw)
+    set(&service(), &api_entry_name(account), pw)
 }
 
 pub fn load_api_password(account: &str) -> Result<Secret, CredError> {
-    get(SERVICE, &api_entry_name(account))
+    get(&service(), &api_entry_name(account))
 }
 
 pub fn store_sip_password(account: &str, username: &str, pw: &Secret) -> Result<(), CredError> {
-    set(SERVICE, &sip_entry_name(account, username), pw)
+    set(&service(), &sip_entry_name(account, username), pw)
 }
 
 pub fn load_sip_password(account: &str, username: &str) -> Result<Secret, CredError> {
-    get(SERVICE, &sip_entry_name(account, username))
+    get(&service(), &sip_entry_name(account, username))
 }
 
 /// Removes the API password and every listed SIP password; absent entries are fine.
 /// Attempts all deletions and reports the first failure.
 pub fn delete_account_secrets(account: &str, sip_usernames: &[String]) -> Result<(), CredError> {
-    delete_account_secrets_in(SERVICE, account, sip_usernames)
+    delete_account_secrets_in(&service(), account, sip_usernames)
 }
 
 fn delete_account_secrets_in(
@@ -117,12 +130,12 @@ pub trait SecretStore: Send + Sync {
 
 pub type SecretFuture = Pin<Box<dyn Future<Output = Result<(), CredError>> + Send>>;
 
-/// The OS keyring under service `rusty-teams.phone`.
+/// The OS keyring, under the service of this process's account.
 pub struct Keyring;
 
 impl SecretStore for Keyring {
     fn delete(&self, entry: String) -> SecretFuture {
-        Box::pin(blocking(move || delete(SERVICE, &entry)))
+        Box::pin(blocking(move || delete(&service(), &entry)))
     }
 }
 
@@ -241,6 +254,13 @@ mod tests {
             sip_entry_name("acc1", "123456_main"),
             "acc1.sip.123456_main"
         );
+    }
+
+    #[test]
+    fn a_named_account_keeps_its_secrets_apart() {
+        assert_eq!(service_for(&Account::default()), "rusty-teams.phone");
+        let work = Account::named("work").unwrap();
+        assert_eq!(service_for(&work), "rusty-teams.phone-work");
     }
 
     #[test]
