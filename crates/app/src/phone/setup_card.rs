@@ -236,7 +236,9 @@ impl PhonePanel {
                     .child(tr("phone.choose.title")),
             )
             .when(asking, |block| {
-                block.child(div().text_color(theme::amber()).child(tr(intro_key(view))))
+                block.children(
+                    intro_key(view).map(|key| div().text_color(theme::amber()).child(tr(key))),
+                )
             })
             .child(picker)
             .child(self.sip_password_row(cx))

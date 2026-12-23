@@ -45,15 +45,22 @@ pub(super) fn can_save_sip(view: &Snapshot, typed: bool, saving: bool) -> bool {
 /// instead of closing and reopening with a new picker.
 pub(super) fn asking(view: &Snapshot, texts_only: bool, was_asking: bool) -> bool {
     asks(view, texts_only)
-        || (was_asking && !texts_only && view.connected && view.sip.baresip.is_none())
+        || (was_asking
+            && !texts_only
+            && view.connected
+            && view.sip.baresip.is_none()
+            && view.sip.missing.is_none())
 }
 
-/// The card's intro: with the three chosen only the SIP password is left.
-pub(super) fn intro_key(view: &Snapshot) -> &'static str {
-    if account_choice::missing(&view.settings, &view.numbers).is_none() {
-        "phone.choose.intro_password"
+/// The card's intro: the choices missing, or the SIP password when it is all that is left.
+/// None while a start is in flight or failed for another reason.
+pub(super) fn intro_key(view: &Snapshot) -> Option<&'static str> {
+    if account_choice::missing(&view.settings, &view.numbers).is_some() {
+        Some("phone.choose.intro")
+    } else if view.sip.missing == Some(NO_SIP_PASSWORD) {
+        Some("phone.choose.intro_password")
     } else {
-        "phone.choose.intro"
+        None
     }
 }
 
@@ -522,10 +529,14 @@ mod tests {
     fn the_intro_names_what_is_missing() {
         let mut view = demo_snapshot();
         view.settings.sub_account = None;
-        assert_eq!(intro_key(&view), "phone.choose.intro");
+        assert_eq!(intro_key(&view), Some("phone.choose.intro"));
         let mut view = demo_snapshot();
         view.sip.missing = Some("phone.calls.setup.no_password");
-        assert_eq!(intro_key(&view), "phone.choose.intro_password");
+        assert_eq!(intro_key(&view), Some("phone.choose.intro_password"));
+        view.sip.missing = None;
+        assert_eq!(intro_key(&view), None, "a start in flight");
+        view.sip.missing = Some("phone.calls.setup.bad_account");
+        assert_eq!(intro_key(&view), None, "a failed start");
     }
 
     #[gpui_kit::test]
