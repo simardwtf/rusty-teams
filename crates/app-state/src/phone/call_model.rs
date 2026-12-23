@@ -66,6 +66,8 @@ pub struct CallEnd {
     pub started_at: DateTime<Utc>,
     pub duration_s: u32,
     pub result: CallResult,
+    /// The server's words, or a [`CallNotice`] key when the engine ended the call.
+    pub reason: String,
 }
 
 #[derive(Debug)]
@@ -311,6 +313,7 @@ impl CallModel {
                     started_at: meta.started_at,
                     duration_s,
                     result,
+                    reason: reason.clone(),
                 };
                 row.state = CallState::Closed {
                     reason: reason.clone(),
