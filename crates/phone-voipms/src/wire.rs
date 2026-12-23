@@ -1,7 +1,10 @@
 //! Wire formats: phone numbers, dates and response shapes (fictional, doc-only until probed).
 
 use chrono::{DateTime, NaiveDateTime, Utc};
-use phone_core::{CountryCode, Direction, PhoneNumber, ProviderNumber, ProviderSms, SmsPeer};
+use phone_core::{
+    CountryCode, Direction, NumberRoute, PhoneNumber, ProviderNumber, ProviderSms, SipAccount,
+    SmsPeer,
+};
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
@@ -69,6 +72,19 @@ struct DidRow {
     routing: String,
     #[serde(default, deserialize_with = "lenient")]
     sms_enabled: String,
+    #[serde(default, deserialize_with = "lenient")]
+    pop: String,
+}
+
+/// Only the fields kept: the `password` of a sub account is never deserialized.
+#[derive(Deserialize)]
+struct SubAccountRow {
+    #[serde(default, deserialize_with = "lenient")]
+    account: String,
+    #[serde(default, deserialize_with = "lenient")]
+    description: String,
+    #[serde(default, deserialize_with = "lenient")]
+    sip_traffic: String,
 }
 
 #[derive(Deserialize)]
@@ -132,14 +148,53 @@ pub(crate) fn parse_dids(body: &Value) -> Option<Vec<ProviderNumber>> {
             e164: from_wire(&r.did)?,
             provider_ref: r.did.trim().to_owned(),
             sms_enabled: truthy(&r.sms_enabled),
-            sip_username: r
-                .routing
-                .strip_prefix("account:")
-                .filter(|u| !u.is_empty())
-                .map(str::to_owned),
+            sip_username: sip_username(&r.routing),
         });
     }
     Some(out)
+}
+
+fn sip_username(routing: &str) -> Option<String> {
+    routing
+        .strip_prefix("account:")
+        .filter(|u| !u.is_empty())
+        .map(str::to_owned)
+}
+
+pub(crate) fn parse_routes(body: &Value) -> Option<Vec<NumberRoute>> {
+    array(body, "dids")?
+        .iter()
+        .map(|v| {
+            let r = DidRow::deserialize(v).ok()?;
+            Some(NumberRoute {
+                e164: from_wire(&r.did)?,
+                pop: r.pop.trim().to_owned(),
+                sip_username: sip_username(&r.routing),
+            })
+        })
+        .collect()
+}
+
+pub(crate) fn parse_sub_accounts(body: &Value) -> Option<Vec<SipAccount>> {
+    array(body, "accounts")?
+        .iter()
+        .map(|v| {
+            let r = SubAccountRow::deserialize(v).ok()?;
+            if r.account.is_empty() {
+                return None;
+            }
+            let encrypted = match r.sip_traffic.trim() {
+                "1" | "true" => Some(true),
+                "0" | "false" => Some(false),
+                _ => None,
+            };
+            Some(SipAccount {
+                username: r.account,
+                description: r.description,
+                encrypted,
+            })
+        })
+        .collect()
 }
 
 pub(crate) fn parse_servers(body: &Value) -> Option<Vec<SipServer>> {

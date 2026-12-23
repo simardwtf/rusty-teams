@@ -62,6 +62,24 @@ pub struct AccessReport {
     pub seen_ip: Option<String>,
 }
 
+/// A SIP sub account of the provider account. The account password is never read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SipAccount {
+    pub username: String,
+    pub description: String,
+    /// Encrypted SIP traffic flag; `None` when the provider did not report it.
+    pub encrypted: Option<bool>,
+}
+
+/// Where a number is routed: its point of presence and, for `account:<user>` routing, the
+/// SIP user.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NumberRoute {
+    pub e164: PhoneNumber,
+    pub pop: String,
+    pub sip_username: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderNumber {
     pub e164: PhoneNumber,
