@@ -265,7 +265,7 @@ async fn load_choices(client: &VoipMsClient) -> ResultUi<Choices> {
             routes,
             servers,
         }),
-        _ => Err("phone.settings.error.servers"),
+        _ => Err("phone.choose.load_failed"),
     }
 }
 
@@ -2040,7 +2040,7 @@ mod tests {
             );
             assert_eq!(
                 load_choices(&client).await.err(),
-                Some("phone.settings.error.servers")
+                Some("phone.choose.load_failed")
             );
             let mut rig = Rig::start(fake_starter(Engines::default()));
             let before = rig.until("loaded", |v| v.ready()).await.settings;

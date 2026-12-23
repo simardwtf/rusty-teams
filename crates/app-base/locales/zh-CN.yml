@@ -3187,7 +3187,7 @@ phone:
       no_sub_account: "Choose the sub account for calls"
       no_default_number: "Choose your default number"
       no_server: Choose the SIP server for this device in the phone settings
-      no_password: Add the SIP password of the sub account in the phone settings
+      no_password: Add the SIP password of the sub account below the choices
       bad_account: The SIP user or server is not valid
       profile: The private phone profile could not be created
       registering: Registering…
@@ -3214,6 +3214,8 @@ phone:
     warn_server: "Incoming calls to this number will not ring here: its server is %{server}."
     warn_encryption: "Encrypted SIP traffic is off for this sub account. Registration will fail until you turn it on in the VoIP.ms portal."
     texts_only: "Texts only for now"
+    intro_password: "The three choices are made. Calls only need the SIP password of the sub account."
+    load_failed: "The sub accounts, numbers or servers could not be loaded"
   notify:
     new_sms: New SMS
   settings:

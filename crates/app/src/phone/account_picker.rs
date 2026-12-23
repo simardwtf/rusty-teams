@@ -57,7 +57,7 @@ impl AccountPicker {
         let answer = self.hub.read(cx).choices();
         cx.spawn(async move |this, cx| {
             // A worker that went away drops the answer: that is a failed load too.
-            let result = answer.await.unwrap_or(Err("phone.settings.error.servers"));
+            let result = answer.await.unwrap_or(Err("phone.choose.load_failed"));
             let _ = this.update(cx, |this, cx| {
                 if this.generation == generation {
                     this.load = match result {

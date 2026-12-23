@@ -3185,7 +3185,7 @@ phone:
       no_sub_account: "Wählen Sie das Unterkonto für Anrufe"
       no_default_number: "Wählen Sie Ihre Standardnummer"
       no_server: Wählen Sie den SIP-Server für dieses Gerät in den Telefoneinstellungen
-      no_password: Hinterlegen Sie das SIP-Passwort des Unterkontos in den Telefoneinstellungen
+      no_password: Geben Sie das SIP-Passwort des Unterkontos unter der Auswahl ein
       bad_account: Der SIP-Benutzer oder -Server ist ungültig
       profile: Das private Telefonprofil konnte nicht angelegt werden
       registering: Wird registriert…
@@ -3212,6 +3212,8 @@ phone:
     warn_server: "Eingehende Anrufe auf diese Nummer klingeln hier nicht: Ihr Server ist %{server}."
     warn_encryption: "Verschlüsselter SIP-Verkehr ist für dieses Unterkonto aus. Die Anmeldung schlägt fehl, bis Sie ihn im VoIP.ms-Portal einschalten."
     texts_only: "Vorerst nur Textnachrichten"
+    intro_password: "Die drei Auswahlen sind getroffen. Für Anrufe fehlt nur noch das SIP-Passwort des Unterkontos."
+    load_failed: "Die Unterkonten, Nummern oder Server konnten nicht geladen werden"
   notify:
     new_sms: Neue SMS
   settings:

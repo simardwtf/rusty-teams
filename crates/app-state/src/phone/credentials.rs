@@ -94,10 +94,6 @@ pub fn load_api_password(account: &str) -> Result<Secret, CredError> {
     get(&service(), &api_entry_name(account))
 }
 
-pub fn store_sip_password(account: &str, username: &str, pw: &Secret) -> Result<(), CredError> {
-    set(&service(), &sip_entry(account, username), pw)
-}
-
 pub fn load_sip_password(account: &str, username: &str) -> Result<Secret, CredError> {
     get(&service(), &sip_entry(account, username))
 }
@@ -187,14 +183,6 @@ pub async fn store_api_password_async(account: String, pw: Secret) -> Result<(),
 
 pub async fn load_api_password_async(account: String) -> Result<Secret, CredError> {
     blocking(move || load_api_password(&account)).await
-}
-
-pub async fn store_sip_password_async(
-    account: String,
-    username: String,
-    pw: Secret,
-) -> Result<(), CredError> {
-    blocking(move || store_sip_password(&account, &username, &pw)).await
 }
 
 pub async fn load_sip_password_async(

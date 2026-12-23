@@ -12,7 +12,7 @@ use state::phone::sync::SyncState;
 use tokio::sync::oneshot;
 
 use super::account_picker::AccountPicker;
-use super::panel::{asks, can_save_sip};
+use super::panel::{can_save_sip, intro_key};
 use super::worker::{CallCommand, SipView};
 use super::{Command, PhonePanel, PhonePanelEvent, Snapshot, number_label};
 use crate::{
@@ -218,6 +218,7 @@ impl PhonePanel {
     /// missing the block says so and offers "Texts only for now".
     fn choose_block(
         &self,
+        view: &Snapshot,
         picker: Entity<AccountPicker>,
         asking: bool,
         cx: &mut Context<Self>,
@@ -235,11 +236,7 @@ impl PhonePanel {
                     .child(tr("phone.choose.title")),
             )
             .when(asking, |block| {
-                block.child(
-                    div()
-                        .text_color(theme::amber())
-                        .child(tr("phone.choose.intro")),
-                )
+                block.child(div().text_color(theme::amber()).child(tr(intro_key(view))))
             })
             .child(picker)
             .child(self.sip_password_row(cx))
@@ -304,11 +301,11 @@ impl PhonePanel {
         }
         // While a choice is missing it comes first, the first thing seen after connecting;
         // afterwards the account's own fields do.
-        let asking = asks(view, self.texts_only);
+        let asking = self.was_asking;
         let choose = self
             .picker
             .clone()
-            .map(|picker| self.choose_block(picker, asking, cx));
+            .map(|picker| self.choose_block(view, picker, asking, cx));
         let (first, later) = if asking {
             (choose, None)
         } else {

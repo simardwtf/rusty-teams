@@ -40,6 +40,23 @@ pub(super) fn can_save_sip(view: &Snapshot, typed: bool, saving: bool) -> bool {
     view.settings.sub_account.is_some() && typed && !saving
 }
 
+/// Whether the card shows now. A restart of the call engine (a pick, a saved password) first
+/// resets what the engine said, so the card keeps showing while the new start is in flight
+/// instead of closing and reopening with a new picker.
+pub(super) fn asking(view: &Snapshot, texts_only: bool, was_asking: bool) -> bool {
+    asks(view, texts_only)
+        || (was_asking && !texts_only && view.connected && view.sip.baresip.is_none())
+}
+
+/// The card's intro: with the three chosen only the SIP password is left.
+pub(super) fn intro_key(view: &Snapshot) -> &'static str {
+    if account_choice::missing(&view.settings, &view.numbers).is_none() {
+        "phone.choose.intro_password"
+    } else {
+        "phone.choose.intro"
+    }
+}
+
 /// The number the header shows: the selected conversation's own, else the default number.
 fn header_number(view: &Snapshot) -> Option<&PhoneNumber> {
     view.model
@@ -94,6 +111,8 @@ pub struct PhonePanel {
     viewing: bool,
     /// "Texts only for now" was pressed: the card stops asking until the app restarts.
     pub(super) texts_only: bool,
+    /// The setup card was asking on the last frame (see [`asking`]).
+    pub(super) was_asking: bool,
     /// The sub account, number and server selects, alive while the setup card shows them.
     pub(super) picker: Option<Entity<AccountPicker>>,
     _subscriptions: Vec<Subscription>,
@@ -185,6 +204,7 @@ impl PhonePanel {
             shown: false,
             viewing: false,
             texts_only: false,
+            was_asking: false,
             picker: None,
             _subscriptions: subscriptions,
         }
@@ -319,7 +339,8 @@ impl Render for PhonePanel {
         let view = self.hub.read(cx).view.clone();
         self.tick(&view, cx);
         let narrow = f32::from(window.viewport_size().width) < 850.;
-        let card = self.section == Section::Status || !view.ready() || asks(&view, self.texts_only);
+        self.was_asking = asking(&view, self.texts_only, self.was_asking);
+        let card = self.section == Section::Status || !view.ready() || self.was_asking;
         // The lists load when the card shows and again each time it reopens.
         if view.loading || !card || !view.connected {
             self.picker = None;
@@ -409,7 +430,7 @@ impl Render for PhonePanel {
 
 #[cfg(test)]
 mod tests {
-    use super::{asks, can_save_sip, header_number};
+    use super::{PhonePanel, asking, asks, can_save_sip, header_number, intro_key};
     use crate::phone::worker::demo_snapshot;
 
     #[test]
@@ -471,6 +492,70 @@ mod tests {
         assert!(can_save_sip(&view, true, false));
         assert!(!can_save_sip(&view, false, false), "nothing typed");
         assert!(!can_save_sip(&view, true, true), "a save is running");
+    }
+
+    #[test]
+    fn the_card_stays_while_an_engine_restart_is_in_flight() {
+        let mut view = demo_snapshot();
+        // A restart resets what the engine said; the card was open before it.
+        view.sip.baresip = None;
+        view.sip.missing = None;
+        assert!(!asks(&view, false));
+        assert!(
+            asking(&view, false, true),
+            "kept while the start is in flight"
+        );
+        assert!(!asking(&view, false, false), "not opened by a start");
+        assert!(!asking(&view, true, true), "Texts only closes it");
+        view.connected = false;
+        assert!(
+            !asking(&view, false, true),
+            "nothing to ask when disconnected"
+        );
+        // The start reported and nothing is missing: the card closes.
+        let mut view = demo_snapshot();
+        view.sip.baresip = Some(state::phone::setup::BaresipStatus::Found);
+        assert!(!asking(&view, false, true));
+    }
+
+    #[test]
+    fn the_intro_names_what_is_missing() {
+        let mut view = demo_snapshot();
+        view.settings.sub_account = None;
+        assert_eq!(intro_key(&view), "phone.choose.intro");
+        let mut view = demo_snapshot();
+        view.sip.missing = Some("phone.calls.setup.no_password");
+        assert_eq!(intro_key(&view), "phone.choose.intro_password");
+    }
+
+    #[gpui_kit::test]
+    fn changing_the_sub_account_clears_the_typed_sip_password(cx: &mut gpui_kit::TestAppContext) {
+        use crate::layout_guard::frames::mount;
+        use gpui_kit::VisualTestContext;
+        let (handle, app) = mount(cx);
+        let mut visual = VisualTestContext::from_window(handle, cx);
+        let (panel, mut visual) =
+            visual.add_window_view(|window, cx| PhonePanel::new(app, window, cx));
+        visual.update(|window, cx| {
+            panel.update(cx, |panel, cx| {
+                panel
+                    .sip_password
+                    .update(cx, |input, cx| input.set_value("typed-secret", window, cx));
+            });
+        });
+        visual.update(|_, cx| {
+            assert_eq!(
+                panel.read(cx).sip_password.read(cx).value().as_ref(),
+                "typed-secret"
+            );
+            crate::phone::edit_demo_settings(cx, |settings| {
+                settings.sub_account = Some("200000_other".into());
+            });
+        });
+        visual.run_until_parked();
+        visual.update(|_, cx| {
+            assert!(panel.read(cx).sip_password.read(cx).value().is_empty());
+        });
     }
 
     #[test]
