@@ -35,6 +35,14 @@ pub fn default_number<'a>(
     numbers.iter().find(|n| n.e164.as_e164() == chosen)
 }
 
+/// Whether a chosen sub account is absent from a loaded `accounts` list (an empty list
+/// included). False when none is chosen.
+pub fn sub_account_gone(s: &PhoneSettings, accounts: &[SipAccount]) -> bool {
+    s.sub_account
+        .as_ref()
+        .is_some_and(|mine| !accounts.iter().any(|a| &a.username == mine))
+}
+
 /// Something that makes calls work worse than the owner expects; calls still register.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Warning {
@@ -66,11 +74,11 @@ pub fn warnings(
             });
         }
         if let Some(pop) = server_pop
-            && !route.pop.is_empty()
-            && route.pop != pop
+            && !route.pop.trim().is_empty()
+            && route.pop.trim() != pop.trim()
         {
             out.push(Warning::ServerElsewhere {
-                pop: route.pop.clone(),
+                pop: route.pop.trim().to_owned(),
             });
         }
     }
@@ -171,5 +179,29 @@ mod tests {
         assert!(warnings(&s, &[account(Some(true))], &[], None).is_empty());
         assert!(warnings(&s, &[account(None)], &[], None).is_empty());
         assert!(warnings(&s, &[], &[], None).is_empty());
+    }
+
+    #[test]
+    fn a_sub_account_missing_from_the_loaded_list_is_gone() {
+        let account = |u: &str| SipAccount {
+            username: u.into(),
+            description: String::new(),
+            encrypted: None,
+        };
+        let s = chosen();
+        assert!(sub_account_gone(&s, &[]));
+        assert!(sub_account_gone(&s, &[account("100000_other")]));
+        assert!(!sub_account_gone(&s, &[account("100000_phone")]));
+        assert!(!sub_account_gone(&PhoneSettings::default(), &[]));
+    }
+
+    #[test]
+    fn pops_compare_trimmed() {
+        let s = chosen();
+        assert!(warnings(&s, &[], &[route(" 5 ", None)], Some("5 ")).is_empty());
+        assert_eq!(
+            warnings(&s, &[], &[route(" 5 ", None)], Some("9")),
+            vec![Warning::ServerElsewhere { pop: "5".into() }]
+        );
     }
 }
