@@ -28,6 +28,52 @@ struct Status {
     error: bool,
 }
 
+/// What the typed server field showed or sent last, so a blur sends only text the user
+/// edited, never a difference to a snapshot that changed or lags.
+struct ServerField {
+    /// The text the field last showed from the snapshot or a pick, or last sent.
+    shown: String,
+    /// The snapshot's server when last looked at.
+    snapshot: String,
+}
+
+impl ServerField {
+    fn new(text: &str) -> Self {
+        Self {
+            shown: text.to_owned(),
+            snapshot: text.to_owned(),
+        }
+    }
+
+    /// The server `snapshot` names changed: the text to show, when the user left the field
+    /// (`field_text`) unedited.
+    fn adopt(&mut self, snapshot: &str, field_text: &str) -> Option<String> {
+        if snapshot == self.snapshot {
+            return None;
+        }
+        self.snapshot = snapshot.to_owned();
+        if field_text != self.shown {
+            return None;
+        }
+        self.shown = snapshot.to_owned();
+        Some(snapshot.to_owned())
+    }
+
+    /// The text to send for the field's current `text`, when it was edited.
+    fn typed(&mut self, text: &str) -> Option<String> {
+        if text == self.shown {
+            return None;
+        }
+        self.shown = text.to_owned();
+        Some(text.to_owned())
+    }
+
+    /// The send of an edit failed: the field counts as showing `previous` again.
+    fn failed(&mut self, previous: &str) {
+        self.shown = previous.to_owned();
+    }
+}
+
 pub struct PhoneView {
     hub: Entity<PhoneHub>,
     api_password: Entity<InputState>,
@@ -40,6 +86,7 @@ pub struct PhoneView {
     audio_out: Entity<InputState>,
     aliases: Vec<(SmsPeer, Entity<InputState>)>,
     servers: Vec<SipServer>,
+    server_field: ServerField,
     /// A server chosen from the list, to be shown in the text field on the next paint.
     picked: Option<String>,
     /// Saved text settings, written back into the fields on the next paint so a clamped or
@@ -81,6 +128,7 @@ impl PhoneView {
             audio_out: text_input(&settings.audio_device_out, window, cx),
             aliases: Vec::new(),
             servers: Vec::new(),
+            server_field: ServerField::new(settings.sip_server.as_deref().unwrap_or("")),
             picked: None,
             refresh: None,
             confirm_remove: false,
@@ -127,19 +175,56 @@ impl PhoneView {
         self.wait(answer, cx);
     }
 
-    /// Like `save`, then shows the stored values in the text fields.
-    fn save_and_refresh(&mut self, settings: PhoneSettings, cx: &mut Context<Self>) {
+    /// Like `save`, then shows the stored values in the text fields. A failed `earlier` answer
+    /// (the server pick sent with the same edit) stays shown when this save succeeds.
+    fn save_and_refresh(
+        &mut self,
+        settings: PhoneSettings,
+        earlier: Option<(Done, String)>,
+        cx: &mut Context<Self>,
+    ) {
         let stored = settings.normalized();
         let answer = self.hub.read(cx).save_settings(settings);
+        self.finish(earlier, Some((answer, stored)), cx);
+    }
+
+    /// Waits for the answers and shows the first failure; the stored values replace the text
+    /// fields when the save went through.
+    fn finish(
+        &mut self,
+        earlier: Option<(Done, String)>,
+        save: Option<(Done, PhoneSettings)>,
+        cx: &mut Context<Self>,
+    ) {
         cx.spawn(async move |this, cx| {
-            if let Ok(result) = answer.await {
-                let _ = this.update(cx, |this, cx| {
-                    if result.is_ok() {
-                        this.refresh = Some(stored);
-                    }
-                    this.report(result, cx)
-                });
+            let mut first = Ok(());
+            let mut server_failed = None;
+            if let Some((answer, previous)) = earlier
+                && let Ok(result) = answer.await
+            {
+                if result.is_err() {
+                    server_failed = Some(previous);
+                }
+                first = result;
             }
+            let mut stored = None;
+            if let Some((answer, settings)) = save
+                && let Ok(result) = answer.await
+            {
+                if result.is_ok() {
+                    stored = Some(settings);
+                }
+                first = first.and(result);
+            }
+            let _ = this.update(cx, |this, cx| {
+                if let Some(previous) = server_failed {
+                    this.server_field.failed(&previous);
+                }
+                if stored.is_some() {
+                    this.refresh = stored;
+                }
+                this.report(first, cx)
+            });
         })
         .detach();
     }
@@ -197,14 +282,21 @@ impl PhoneView {
         settings.audio_device_in = value(&self.audio_in);
         settings.audio_device_out = value(&self.audio_out);
         // The server is the worker's to change: only text the user actually edited is sent.
-        let typed = value(&self.sip_server);
-        if typed != self.settings(cx).sip_server.unwrap_or_default() {
-            let answer = self.hub.read(cx).choose(ChoiceEdit::Server(typed));
-            self.wait(answer, cx);
-        }
+        let earlier = {
+            let previous = self.server_field.shown.clone();
+            self.server_field
+                .typed(&value(&self.sip_server))
+                .map(|typed| {
+                    (
+                        self.hub.read(cx).choose(ChoiceEdit::Server(typed)),
+                        previous,
+                    )
+                })
+        };
         if settings != self.settings(cx) {
-            self.save_and_refresh(settings, cx);
+            self.save_and_refresh(settings, earlier, cx);
         } else {
+            self.finish(earlier, None, cx);
             // An unreadable number of days was not saved: show the stored one again.
             self.refresh = Some(settings);
             cx.notify();
@@ -449,6 +541,7 @@ impl PhoneView {
                     let hostname = hostname.clone();
                     view.update(cx, |this, cx| {
                         this.picked = Some(hostname.clone());
+                        this.server_field.typed(&hostname);
                         let answer = this.hub.read(cx).choose(ChoiceEdit::Server(hostname));
                         this.wait(answer, cx);
                     })
@@ -575,6 +668,12 @@ impl Render for PhoneView {
             self.refresh_fields(&stored, window, cx);
         }
         let settings = self.settings(cx);
+        let snapshot_server = settings.sip_server.clone().unwrap_or_default();
+        let field_text = self.sip_server.read(cx).value().to_string();
+        if let Some(text) = self.server_field.adopt(&snapshot_server, &field_text) {
+            self.sip_server
+                .update(cx, |input, cx| input.set_value(text, window, cx));
+        }
         let contacts = self.hub.read(cx).contacts();
         self.sync_aliases(&contacts, window, cx);
         v_flex()
@@ -637,5 +736,42 @@ mod tests {
                 );
             });
         });
+    }
+}
+
+#[cfg(test)]
+mod server_field_tests {
+    use super::ServerField;
+
+    #[test]
+    fn a_server_picked_elsewhere_is_not_reverted_by_a_blur() {
+        let mut field = ServerField::new("one.example");
+        // Another place picks "two" while the field still shows "one".
+        assert_eq!(
+            field.adopt("two.example", "one.example"),
+            Some("two.example".into())
+        );
+        assert_eq!(field.typed("two.example"), None);
+    }
+
+    #[test]
+    fn a_blur_without_an_edit_sends_nothing_even_when_the_snapshot_differs() {
+        let mut field = ServerField::new("one.example");
+        // The snapshot changed under a field the user is editing: the text stays.
+        assert_eq!(field.adopt("two.example", "my edit"), None);
+        assert_eq!(field.typed("one.example"), None);
+        assert_eq!(field.typed("my edit"), Some("my edit".into()));
+        // Sent once; the same text is not sent again.
+        assert_eq!(field.typed("my edit"), None);
+        // A lagging snapshot does not overwrite what was just sent.
+        assert_eq!(field.adopt("two.example", "my edit"), None);
+    }
+
+    #[test]
+    fn a_failed_send_is_tried_again_on_the_next_blur() {
+        let mut field = ServerField::new("");
+        assert_eq!(field.typed("x.example"), Some("x.example".into()));
+        field.failed("");
+        assert_eq!(field.typed("x.example"), Some("x.example".into()));
     }
 }

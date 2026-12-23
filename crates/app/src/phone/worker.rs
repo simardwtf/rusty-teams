@@ -377,6 +377,10 @@ struct Worker {
     starter: CallStarter,
     /// The call engine start in flight; its outcome is picked up by the run loop.
     starting: Option<tokio::task::JoinHandle<CallsStart>>,
+    /// The plan the engine in flight or running was started with.
+    started_plan: Option<PlanKey>,
+    /// A fixed provider for tests; demo otherwise uses `DemoProvider`.
+    provider: Option<Arc<dyn SmsProvider>>,
     view: Snapshot,
     /// Only SMS from this time on get a toast: none for the backfill or for messages that came
     /// while the app was closed.
@@ -583,6 +587,9 @@ fn sip_registration(host: &str, username: String) -> SipRegistration {
     }
 }
 
+/// A `CallPlan` that can be compared: own number, SIP user, host.
+type PlanKey = Result<(String, String, String), &'static str>;
+
 /// What the engine registers with, from the saved choices.
 #[derive(Debug)]
 struct CallPlan {
@@ -712,6 +719,7 @@ impl Worker {
         demo: bool,
         starter: CallStarter,
         secrets: Arc<dyn SecretStore>,
+        provider: Option<Arc<dyn SmsProvider>>,
     ) -> ResultUi<Self> {
         let (store, mut view) = blocking(move || load(demo)).await?;
         view.loading = false;
@@ -727,6 +735,8 @@ impl Worker {
             ended: HashSet::new(),
             starter,
             starting: None,
+            started_plan: None,
+            provider,
             view,
             started: Utc::now(),
             arrival_seq: 0,
@@ -747,6 +757,7 @@ impl Worker {
         if self.calls.is_some() || self.starting.is_some() {
             return;
         }
+        self.started_plan = Some(self.plan_key());
         let request = StartRequest {
             demo: self.demo,
             store: self.store.clone(),
@@ -755,6 +766,16 @@ impl Worker {
             settings: self.view.settings.clone(),
         };
         self.starting = Some(tokio::spawn((self.starter)(request)));
+    }
+
+    /// What a start would register with now.
+    fn plan_key(&self) -> PlanKey {
+        call_plan(
+            !self.view.email.is_empty(),
+            &self.view.numbers,
+            &self.view.settings,
+        )
+        .map(|plan| (plan.own.as_e164().to_owned(), plan.username, plan.host))
     }
 
     fn call_engine_started(&mut self, outcome: Result<CallsStart, tokio::task::JoinError>) {
@@ -918,7 +939,9 @@ impl Worker {
     }
 
     async fn start(&mut self) -> ResultUi<()> {
-        let provider: Arc<dyn SmsProvider> = if self.demo {
+        let provider: Arc<dyn SmsProvider> = if let Some(provider) = &self.provider {
+            provider.clone()
+        } else if self.demo {
             Arc::new(DemoProvider)
         } else {
             let password = match load_api_password_async(DEFAULT_ACCOUNT.into()).await {
@@ -1036,11 +1059,27 @@ impl Worker {
     /// changes.
     async fn store_settings(&mut self, new: PhoneSettings) -> ResultUi<()> {
         let new = new.normalized();
-        if let Some(previous) = &self.view.settings.normalized().sub_account
-            && new.sub_account.as_ref() != Some(previous)
-        {
+        let previous = self.view.settings.normalized().sub_account;
+        let mut stale: Vec<String> = match (&previous, &new.sub_account) {
+            (Some(previous), chosen) if chosen.as_ref() != Some(previous) => {
+                vec![previous.clone()]
+            }
+            // An upgrade: calls used the first number's SIP user, whose password the keyring
+            // may still hold, with the other numbers' users.
+            (None, Some(chosen)) => self
+                .view
+                .numbers
+                .iter()
+                .filter_map(|number| number.sip_username.clone())
+                .filter(|user| user != chosen)
+                .collect(),
+            _ => Vec::new(),
+        };
+        stale.sort();
+        stale.dedup();
+        for user in stale {
             self.secrets
-                .delete(sip_entry(DEFAULT_ACCOUNT, previous))
+                .delete(sip_entry(DEFAULT_ACCOUNT, &user))
                 .await
                 .map_err(|_| KEYRING_ERROR)?;
         }
@@ -1273,7 +1312,7 @@ pub(super) async fn run(
     } else {
         Arc::new(Keyring)
     };
-    run_with(demo, commands, updates, engine_starter(), secrets).await;
+    run_with(demo, commands, updates, engine_starter(), secrets, None).await;
 }
 
 async fn run_with(
@@ -1282,8 +1321,9 @@ async fn run_with(
     updates: watch::Sender<Snapshot>,
     starter: CallStarter,
     secrets: Arc<dyn SecretStore>,
+    provider: Option<Arc<dyn SmsProvider>>,
 ) {
-    let mut worker = match Worker::open(demo, starter, secrets).await {
+    let mut worker = match Worker::open(demo, starter, secrets, provider).await {
         Ok(worker) => worker,
         Err(error) => {
             updates.send_modify(|view| {
@@ -1349,7 +1389,12 @@ async fn run_with(
                     }
                     // A SIP user may have come with the numbers: a start already in flight
                     // began without them, so it starts over.
-                    if worker.starting.is_some() {
+                    // The default number may have left the list: an engine that runs on an
+                    // older plan starts over too.
+                    if worker.starting.is_some()
+                        || (worker.calls.is_some()
+                            && worker.started_plan.as_ref() != Some(&worker.plan_key()))
+                    {
                         worker.restart_calls().await;
                     } else {
                         worker.start_calls();
@@ -1565,9 +1610,24 @@ mod tests {
             }
 
             fn start_with(starter: CallStarter, secrets: FakeSecrets) -> Self {
+                Self::start_listing(starter, secrets, None)
+            }
+
+            fn start_listing(
+                starter: CallStarter,
+                secrets: FakeSecrets,
+                provider: Option<Arc<dyn phone_core::SmsProvider>>,
+            ) -> Self {
                 let (commands, rx) = mpsc::unbounded_channel();
                 let (updates, views) = watch::channel(Snapshot::initial());
-                tokio::spawn(run_with(true, rx, updates, starter, Arc::new(secrets)));
+                tokio::spawn(run_with(
+                    true,
+                    rx,
+                    updates,
+                    starter,
+                    Arc::new(secrets),
+                    provider,
+                ));
                 Self { commands, views }
             }
 
@@ -2040,6 +2100,100 @@ mod tests {
             let view = rig.until("signed out", |v| v.email.is_empty()).await;
             assert_eq!(view.settings.sub_account, None);
             assert_eq!(view.settings.default_number, None);
+        }
+
+        /// A provider whose number list the test changes.
+        struct Listing(Mutex<Vec<phone_core::ProviderNumber>>);
+
+        impl phone_core::SmsProvider for Listing {
+            fn check_access(&self) -> phone_core::ProviderFuture<'_, phone_core::AccessReport> {
+                Box::pin(async { Ok(phone_core::AccessReport { seen_ip: None }) })
+            }
+            fn list_numbers(
+                &self,
+            ) -> phone_core::ProviderFuture<'_, Vec<phone_core::ProviderNumber>> {
+                let numbers = self.0.lock().unwrap().clone();
+                Box::pin(async move { Ok(numbers) })
+            }
+            fn send_sms<'a>(
+                &'a self,
+                _: &'a phone_core::OutgoingSms,
+            ) -> phone_core::ProviderFuture<'a, phone_core::SendOutcome> {
+                Box::pin(async { Err(phone_core::ProviderError::Malformed) })
+            }
+            fn fetch_sms(
+                &self,
+                _: phone_core::FetchQuery,
+            ) -> phone_core::ProviderFuture<'_, Vec<phone_core::ProviderSms>> {
+                Box::pin(async { Ok(Vec::new()) })
+            }
+        }
+
+        #[tokio::test]
+        async fn a_default_number_that_vanishes_in_discovery_restarts_the_engine() {
+            let demo_number = state::phone::demo::own_number();
+            let listed = |e164: &str| phone_core::ProviderNumber {
+                e164: PhoneNumber::parse(e164, CountryCode::NANP).unwrap(),
+                provider_ref: e164.into(),
+                sms_enabled: true,
+                sip_username: Some("100000_demo".into()),
+            };
+            let provider = Arc::new(Listing(Mutex::new(vec![phone_core::ProviderNumber {
+                e164: demo_number.clone(),
+                provider_ref: "demo".into(),
+                sms_enabled: true,
+                sip_username: Some("100000_demo".into()),
+            }])));
+            let engines = Engines::default();
+            let mut rig = Rig::start_listing(
+                fake_starter(engines.clone()),
+                FakeSecrets::default(),
+                Some(provider.clone()),
+            );
+            rig.until("running", |v| v.sip.running).await;
+            // The first discovery lists the same number: no restart.
+            rig.until("discovered", |v| {
+                v.numbers.iter().any(|n| n.provider_ref == "demo")
+            })
+            .await;
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let started = engines.lock().unwrap().len();
+            *provider.0.lock().unwrap() = vec![listed("+15145550111")];
+            rig.commands.send(Command::Refresh).unwrap();
+            rig.until("replaced", |v| {
+                v.numbers.iter().all(|n| n.provider_ref != "demo") && !v.numbers.is_empty()
+            })
+            .await;
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while engines.lock().unwrap().len() <= started {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("the engine restarted without the vanished number");
+        }
+
+        #[tokio::test]
+        async fn the_first_sub_account_deletes_other_numbers_legacy_passwords() {
+            let secrets = FakeSecrets::default();
+            let mut rig = Rig::start_with(fake_starter(Engines::default()), secrets.clone());
+            rig.until("loaded", |v| v.ready() && !v.numbers.is_empty())
+                .await;
+            // An upgrade: no sub account chosen yet.
+            rig.choose(ChoiceEdit::SubAccount(String::new())).await;
+            secrets.0.lock().unwrap().clear();
+            rig.choose(ChoiceEdit::SubAccount("100000_new".into()))
+                .await;
+            assert_eq!(
+                *secrets.0.lock().unwrap(),
+                [sip_entry(DEFAULT_ACCOUNT, "100000_demo")]
+            );
+            // Choosing the number's own user keeps its password.
+            rig.choose(ChoiceEdit::SubAccount(String::new())).await;
+            secrets.0.lock().unwrap().clear();
+            rig.choose(ChoiceEdit::SubAccount("100000_demo".into()))
+                .await;
+            assert!(secrets.0.lock().unwrap().is_empty());
         }
 
         #[test]
