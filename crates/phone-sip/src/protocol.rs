@@ -109,6 +109,16 @@ fn request(command: &str, params: Option<String>, token: u64) -> Value {
     v
 }
 
+/// The digits VoIP.ms routes: `1` and ten digits for Canada and the US, `011`, country code and
+/// number everywhere else. It takes no `+`.
+fn dial_string(e164: &str) -> String {
+    match e164.strip_prefix('+') {
+        Some(rest) if rest.starts_with('1') => rest.to_owned(),
+        Some(rest) => format!("011{rest}"),
+        None => e164.to_owned(),
+    }
+}
+
 /// Encodes a `dial` for `number`, refusing emergency numbers in any spelling. This is the last
 /// gate before baresip; `Command::Dial` goes through it.
 #[doc(hidden)]
@@ -136,7 +146,7 @@ pub fn encode_command(
 ) -> Result<Vec<u8>, EncodeError> {
     let v = match cmd {
         Command::Dial(d) => {
-            return encode_dial(d.number().as_e164(), token);
+            return encode_dial(&dial_string(d.number().as_e164()), token);
         }
         Command::Accept { call } => request("accept", Some(call.as_str().to_owned()), token),
         Command::Hangup { call } => request("hangup", Some(call.as_str().to_owned()), token),

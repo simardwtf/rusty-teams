@@ -21,7 +21,7 @@ fn commands_use_the_measured_names() {
     let d = Dialable::new("+1 438 555 0100", CountryCode(1)).unwrap();
     assert_eq!(
         sent(&Command::Dial(d), 1),
-        json!({"command":"dial","params":"+14385550100","token":"1"})
+        json!({"command":"dial","params":"14385550100","token":"1"})
     );
     for (cmd, name) in [
         (Command::Accept { call: id() }, "accept"),
@@ -335,6 +335,24 @@ fn dial_encoder_refuses_emergency_numbers_on_its_own() {
         v,
         json!({"command":"dial","params":"+14385550199","token":"1"})
     );
+}
+
+#[test]
+fn dialled_numbers_take_the_form_voipms_routes() {
+    for (typed, dialled) in [
+        ("+1 514 555 0100", "15145550100"),
+        ("514 555 0100", "15145550100"),
+        ("+44 20 7946 0000", "011442079460000"),
+        ("011 44 20 7946 0000", "011442079460000"),
+        ("+1 911 555 0100", "19115550100"),
+    ] {
+        let d = Dialable::new(typed, CountryCode(1)).unwrap();
+        assert_eq!(
+            sent(&Command::Dial(d), 1)["params"],
+            json!(dialled),
+            "{typed}"
+        );
+    }
 }
 
 #[test]

@@ -25,6 +25,15 @@ fn result_key(result: Option<CallResult>) -> &'static str {
     }
 }
 
+/// What goes under a failed row: the server's own words, or our notice in the UI language.
+fn failure_text(reason: &str) -> String {
+    match reason {
+        "phone.calls.engine_restarted" => tr("phone.calls.engine_restarted").to_string(),
+        "phone.calls.engine_stopped" => tr("phone.calls.engine_stopped").to_string(),
+        words => words.to_owned(),
+    }
+}
+
 /// The number a history row calls back; anonymous and alphanumeric callers have none.
 fn call_back_number(peer: &SmsPeer) -> Option<String> {
     match peer {
@@ -63,7 +72,14 @@ impl PhonePanel {
                                 .text_size(px(12.))
                                 .text_color(theme::text_muted())
                                 .child(detail),
-                        ),
+                        )
+                        .children(view.failures.get(&call.id.0).map(|reason| {
+                            div()
+                                .truncate()
+                                .text_size(px(12.))
+                                .text_color(theme::red_soft())
+                                .child(failure_text(reason))
+                        })),
                 )
                 .child(
                     div()
@@ -130,6 +146,16 @@ mod tests {
 
     use super::super::{call_title, worker::demo_snapshot};
     use super::call_back_number;
+
+    #[test]
+    fn a_failure_shows_the_servers_words_and_our_notices_in_the_ui_language() {
+        let _locale = crate::i18n::locale_test_lock();
+        app_base::ui_locale::apply_locale("en");
+        assert_eq!(super::failure_text("404 Not Found"), "404 Not Found");
+        let stopped = super::failure_text("phone.calls.engine_stopped");
+        assert_ne!(stopped, "phone.calls.engine_stopped");
+        assert!(!stopped.is_empty());
+    }
 
     #[test]
     fn anonymous_and_alphanumeric_callers_have_no_call_back() {

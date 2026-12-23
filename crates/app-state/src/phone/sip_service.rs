@@ -5,6 +5,7 @@
 //! Commands go through the [`Engine`] trait so tests can run without baresip; the real engine
 //! is [`SupervisorHandle`]. Nothing here holds a lock across an await.
 
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -21,7 +22,7 @@ use phone_sip::{
     DtmfDigits, EngineState, PrivateProfile, Response, SipEvent, Supervisor, SupervisorHandle,
     locate, pick_loopback_port,
 };
-use phone_store::PhoneStore;
+use phone_store::{CallResult, PhoneStore};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
@@ -197,6 +198,25 @@ pub struct CallsSnapshot {
     pub current: Option<CallId>,
     pub notice: Option<CallNotice>,
     pub registration: RegState,
+    /// Why each failed call failed, by history row id. Kept while this service runs.
+    pub failures: Arc<BTreeMap<i64, String>>,
+}
+
+/// A server reason as it goes to the diagnostics log: no numbers, no addresses.
+pub fn loggable_reason(reason: &str) -> String {
+    let words: Vec<&str> = reason
+        .split(|c: char| c.is_whitespace() || c.is_control())
+        .filter(|word| !word.is_empty())
+        .map(|word| {
+            let digits = word.chars().filter(char::is_ascii_digit).count();
+            if word.contains('@') || digits >= 5 {
+                "<removed>"
+            } else {
+                word
+            }
+        })
+        .collect();
+    words.join(" ").chars().take(120).collect()
 }
 
 /// Who and where the calls are placed from.
@@ -247,6 +267,7 @@ struct Inner {
     own: PhoneNumber,
     country: CountryCode,
     snapshot: watch::Sender<CallsSnapshot>,
+    failures: Mutex<Arc<BTreeMap<i64, String>>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -264,11 +285,13 @@ impl Inner {
             )
         };
         let registration = lock(&self.reg).state();
+        let failures = Arc::clone(&lock(&self.failures));
         self.snapshot.send_replace(CallsSnapshot {
             calls,
             current,
             notice,
             registration,
+            failures,
         });
     }
 
@@ -282,6 +305,7 @@ impl Inner {
         let own = self.own.clone();
         let country = self.country;
         let wrote = tokio::task::spawn_blocking(move || {
+            let mut failed = Vec::new();
             for end in ends {
                 let peer = history_peer(&end.peer, country);
                 let store = lock(&store);
@@ -291,12 +315,30 @@ impl Inner {
                         if let Err(e) = store.finish_call(id, end.duration_s, end.result) {
                             log::warn!("call history: could not finish a row: {e}");
                         }
+                        if end.result == CallResult::Failed && !end.reason.is_empty() {
+                            failed.push((id.0, end.reason.clone()));
+                        }
                     }
                     Err(e) => log::warn!("call history: could not write a row: {e}"),
                 }
+                if end.result == CallResult::Failed {
+                    let reason = loggable_reason(&end.reason);
+                    let reason = if reason.is_empty() {
+                        "no reason given"
+                    } else {
+                        &reason
+                    };
+                    log::warn!("call failed: {reason}");
+                }
             }
+            failed
         })
         .await;
+        if let Ok(failed) = &wrote
+            && !failed.is_empty()
+        {
+            Arc::make_mut(&mut lock(&self.failures)).extend(failed.iter().cloned());
+        }
         if wrote.is_err() {
             log::warn!("call history writer panicked");
         }
@@ -478,6 +520,7 @@ impl SipService {
             current: None,
             notice: None,
             registration: RegState::Registering,
+            failures: Arc::default(),
         });
         let inner = Arc::new(Inner {
             engine,
@@ -488,6 +531,7 @@ impl SipService {
             own,
             country,
             snapshot,
+            failures: Mutex::default(),
         });
         let pump = tokio::spawn(Arc::clone(&inner).pump(events, state));
         (

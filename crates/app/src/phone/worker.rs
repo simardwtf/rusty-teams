@@ -1,5 +1,5 @@
 //! One owner for all windows and Teams orgs. Only immutable views cross back to GPUI.
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -180,6 +180,8 @@ pub(super) struct Snapshot {
     pub model: Arc<PhoneModel>,
     pub selected: Option<ConversationId>,
     pub calls: Arc<[CallRow]>,
+    /// Why the calls that failed in this run did, by history row id.
+    pub failures: Arc<BTreeMap<i64, String>>,
     pub numbers: Arc<[ProviderNumber]>,
     pub email: String,
     pub connected: bool,
@@ -201,6 +203,7 @@ impl Snapshot {
             model: Arc::new(PhoneModel::new(DEFAULT_ACCOUNT, SmsRules::default())),
             selected: None,
             calls: Arc::default(),
+            failures: Arc::default(),
             numbers: Arc::default(),
             email: String::new(),
             connected: false,
@@ -826,6 +829,15 @@ impl Worker {
         self.view.current = snapshot.current.clone();
         self.view.notice = snapshot.notice;
         self.view.sip.registration = snapshot.registration.clone();
+        // Added to, never replaced: a restarted engine starts with none.
+        if snapshot
+            .failures
+            .keys()
+            .any(|id| !self.view.failures.contains_key(id))
+        {
+            Arc::make_mut(&mut self.view.failures)
+                .extend(snapshot.failures.iter().map(|(id, why)| (*id, why.clone())));
+        }
         // The service writes a call's history row before it publishes the call as closed.
         let ended: HashSet<CallId> = snapshot
             .calls

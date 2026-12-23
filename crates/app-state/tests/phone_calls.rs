@@ -14,7 +14,7 @@ use state::phone::setup::{
 };
 use state::phone::sip_service::{
     CallError, CallsSnapshot, DialUiError, Engine, EngineFuture, RegTracker, SipService,
-    baresip_status,
+    baresip_status, loggable_reason,
 };
 use tokio::sync::{mpsc, watch};
 
@@ -842,4 +842,28 @@ async fn demo_calls_ring_answer_and_hang_up_into_history() {
             .any(|c| c.peer == "+14385550102" && matches!(c.state, CallState::Established { .. }))
     })
     .await;
+}
+
+#[tokio::test]
+async fn a_failed_call_keeps_the_servers_reason_for_its_history_row() {
+    let mut r = rig();
+    r.svc.dial("+1 438 555 0102").await.unwrap();
+    r.event(closed("out1", "404 Not Found")).await;
+    r.until("closed", |s| is_closed(s, "out1")).await;
+    let row = r.history().remove(0);
+    let failures = r.svc.snapshot().failures;
+    assert_eq!(
+        failures.get(&row.id.0).map(String::as_str),
+        Some("404 Not Found")
+    );
+    assert_eq!(failures.len(), 1);
+}
+
+#[test]
+fn the_logged_reason_holds_no_number_or_address() {
+    assert_eq!(loggable_reason("403 Forbidden"), "403 Forbidden");
+    assert_eq!(
+        loggable_reason("404 no route to 15145550100 at sip:15145550100@h.example\n"),
+        "404 no route to <removed> at <removed>"
+    );
 }
