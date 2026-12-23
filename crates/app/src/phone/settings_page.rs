@@ -296,7 +296,10 @@ impl PhoneView {
         if settings != self.settings(cx) {
             self.save_and_refresh(settings, earlier, cx);
         } else {
-            self.finish(earlier, None, cx);
+            // Nothing pending leaves the shown error alone.
+            if earlier.is_some() {
+                self.finish(earlier, None, cx);
+            }
             // An unreadable number of days was not saved: show the stored one again.
             self.refresh = Some(settings);
             cx.notify();
@@ -540,10 +543,23 @@ impl PhoneView {
                 Choice::new(label, hostname == current, move |cx| {
                     let hostname = hostname.clone();
                     view.update(cx, |this, cx| {
-                        this.picked = Some(hostname.clone());
-                        this.server_field.typed(&hostname);
-                        let answer = this.hub.read(cx).choose(ChoiceEdit::Server(hostname));
-                        this.wait(answer, cx);
+                        let answer = this
+                            .hub
+                            .read(cx)
+                            .choose(ChoiceEdit::Server(hostname.clone()));
+                        // The field shows the pick only once the worker accepted it.
+                        cx.spawn(async move |this, cx| {
+                            if let Ok(result) = answer.await {
+                                let _ = this.update(cx, |this, cx| {
+                                    if result.is_ok() {
+                                        this.server_field.typed(&hostname);
+                                        this.picked = Some(hostname);
+                                    }
+                                    this.report(result, cx)
+                                });
+                            }
+                        })
+                        .detach();
                     })
                 })
             })
