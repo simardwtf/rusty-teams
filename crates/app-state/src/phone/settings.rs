@@ -12,6 +12,10 @@ pub use super::sync::{BACKFILL_DAYS, MAX_BACKFILL_DAYS};
 
 /// SIP device hostname calls register to (an entry of the provider's server list).
 pub const SIP_SERVER: &str = "sip_server";
+/// The VoIP.ms sub account (SIP user) calls register as.
+pub const SUB_ACCOUNT: &str = "sub_account";
+/// The default number, E.164.
+pub const DEFAULT_NUMBER: &str = "default_number";
 /// The user's baresip binary; blank searches as usual.
 pub const BARESIP_PATH: &str = "baresip_path";
 /// Show the SMS text in toasts. Absent means off: SMS often carry one-time codes.
@@ -65,6 +69,8 @@ pub struct PhoneSettings {
     pub audio_device_out: String,
     pub ringtone: Ringtone,
     pub sip_server: Option<String>,
+    pub sub_account: Option<String>,
+    pub default_number: Option<String>,
     pub pause_sending: bool,
 }
 
@@ -79,6 +85,8 @@ impl Default for PhoneSettings {
             audio_device_out: String::new(),
             ringtone: Ringtone::Baresip,
             sip_server: None,
+            sub_account: None,
+            default_number: None,
             pause_sending: false,
         }
     }
@@ -94,6 +102,14 @@ fn flag(value: Option<String>) -> bool {
 
 fn non_blank(value: String) -> Option<String> {
     (!value.is_empty()).then_some(value)
+}
+
+fn trimmed(value: &Option<String>) -> Option<String> {
+    value
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_owned)
 }
 
 impl PhoneSettings {
@@ -116,6 +132,8 @@ impl PhoneSettings {
                 .and_then(|v| Ringtone::parse(v.trim()))
                 .unwrap_or(defaults.ringtone),
             sip_server: non_blank(text(store.get_setting(SIP_SERVER)?)),
+            sub_account: non_blank(text(store.get_setting(SUB_ACCOUNT)?)),
+            default_number: non_blank(text(store.get_setting(DEFAULT_NUMBER)?)),
             pause_sending: flag(store.get_setting(PAUSE_SENDING)?),
         })
     }
@@ -132,12 +150,9 @@ impl PhoneSettings {
             audio_module: self.audio_module.trim().to_owned(),
             audio_device_in: self.audio_device_in.trim().to_owned(),
             audio_device_out: self.audio_device_out.trim().to_owned(),
-            sip_server: self
-                .sip_server
-                .as_deref()
-                .map(str::trim)
-                .filter(|server| !server.is_empty())
-                .map(str::to_owned),
+            sip_server: trimmed(&self.sip_server),
+            sub_account: trimmed(&self.sub_account),
+            default_number: trimmed(&self.default_number),
             ..self.clone()
         }
     }
@@ -159,6 +174,8 @@ impl PhoneSettings {
         store.set_setting(AUDIO_DEVICE_OUT, &s.audio_device_out)?;
         store.set_setting(RINGTONE, s.ringtone.as_str())?;
         store.set_setting(SIP_SERVER, s.sip_server.as_deref().unwrap_or(""))?;
+        store.set_setting(SUB_ACCOUNT, s.sub_account.as_deref().unwrap_or(""))?;
+        store.set_setting(DEFAULT_NUMBER, s.default_number.as_deref().unwrap_or(""))?;
         store.set_setting(PAUSE_SENDING, flag(s.pause_sending))
     }
 
@@ -167,6 +184,8 @@ impl PhoneSettings {
     pub fn engine_differs(&self, other: &Self) -> bool {
         let (a, b) = (self.normalized(), other.normalized());
         a.sip_server != b.sip_server
+            || a.sub_account != b.sub_account
+            || a.default_number != b.default_number
             || a.baresip_path != b.baresip_path
             || a.audio_module != b.audio_module
             || a.audio_device_in != b.audio_device_in
@@ -262,6 +281,8 @@ mod tests {
             audio_device_out: "alsa_output.demo".into(),
             ringtone: Ringtone::Silent,
             sip_server: Some("montreal1.voip.ms".into()),
+            sub_account: Some("100000_phone".into()),
+            default_number: Some("+14385550100".into()),
             pause_sending: true,
         };
         s.save(&store).unwrap();
@@ -270,6 +291,30 @@ mod tests {
         assert!(super::super::notify::preview_on(
             store.get_setting(PREVIEW_TEXT).unwrap().as_deref()
         ));
+    }
+
+    #[test]
+    fn the_choices_round_trip_and_restart_calls() {
+        let store = PhoneStore::open_in_memory().unwrap();
+        let s = PhoneSettings {
+            sub_account: Some(" 100000_phone ".into()),
+            default_number: Some("  ".into()),
+            ..PhoneSettings::default()
+        };
+        s.save(&store).unwrap();
+        let loaded = PhoneSettings::load(&store).unwrap();
+        assert_eq!(loaded.sub_account.as_deref(), Some("100000_phone"));
+        assert_eq!(loaded.default_number, None);
+        assert_eq!(
+            store.get_setting(DEFAULT_NUMBER).unwrap().as_deref(),
+            Some("")
+        );
+        let base = PhoneSettings::default();
+        let mut a = base.clone();
+        a.sub_account = Some("x".into());
+        let mut b = base.clone();
+        b.default_number = Some("+14385550100".into());
+        assert!(base.engine_differs(&a) && base.engine_differs(&b));
     }
 
     #[test]

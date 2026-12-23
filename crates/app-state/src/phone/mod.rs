@@ -1,3 +1,4 @@
+pub mod account_choice;
 pub mod call_model;
 pub mod credentials;
 pub mod demo;
