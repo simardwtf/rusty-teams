@@ -161,40 +161,42 @@ fn sip_username(routing: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// Readable rows of `rows`; unreadable ones are skipped. A non-empty list of which no row is
+/// readable is not a provider answer: `None`.
+fn readable<T>(rows: &[Value], read: impl Fn(&Value) -> Option<T>) -> Option<Vec<T>> {
+    let out: Vec<T> = rows.iter().filter_map(read).collect();
+    (rows.is_empty() || !out.is_empty()).then_some(out)
+}
+
 pub(crate) fn parse_routes(body: &Value) -> Option<Vec<NumberRoute>> {
-    array(body, "dids")?
-        .iter()
-        .map(|v| {
-            let r = DidRow::deserialize(v).ok()?;
-            Some(NumberRoute {
-                e164: from_wire(&r.did)?,
-                pop: r.pop.trim().to_owned(),
-                sip_username: sip_username(&r.routing),
-            })
+    readable(array(body, "dids")?, |v| {
+        let r = DidRow::deserialize(v).ok()?;
+        Some(NumberRoute {
+            e164: from_wire(&r.did)?,
+            pop: r.pop.trim().to_owned(),
+            sip_username: sip_username(&r.routing),
         })
-        .collect()
+    })
 }
 
 pub(crate) fn parse_sub_accounts(body: &Value) -> Option<Vec<SipAccount>> {
-    array(body, "accounts")?
-        .iter()
-        .map(|v| {
-            let r = SubAccountRow::deserialize(v).ok()?;
-            if r.account.is_empty() {
-                return None;
-            }
-            let encrypted = match r.sip_traffic.trim() {
-                "1" | "true" => Some(true),
-                "0" | "false" => Some(false),
-                _ => None,
-            };
-            Some(SipAccount {
-                username: r.account,
-                description: r.description,
-                encrypted,
-            })
+    readable(array(body, "accounts")?, |v| {
+        let r = SubAccountRow::deserialize(v).ok()?;
+        let username = r.account.trim();
+        if username.is_empty() {
+            return None;
+        }
+        let encrypted = match r.sip_traffic.trim() {
+            "1" | "true" => Some(true),
+            "0" | "false" => Some(false),
+            _ => None,
+        };
+        Some(SipAccount {
+            username: username.to_owned(),
+            description: r.description,
+            encrypted,
         })
-        .collect()
+    })
 }
 
 pub(crate) fn parse_servers(body: &Value) -> Option<Vec<SipServer>> {
