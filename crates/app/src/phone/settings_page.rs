@@ -11,6 +11,7 @@ use phone_core::{Secret, SmsPeer};
 use phone_voipms::SipServer;
 use state::phone::settings::{MAX_BACKFILL_DAYS, PhoneSettings, Ringtone};
 
+use super::worker::ChoiceEdit;
 use super::{Done, PhoneHub, peer_label};
 use crate::i18n::{tr, tr_with};
 use crate::theme;
@@ -150,10 +151,6 @@ impl PhoneView {
             .map(|path| path.to_string_lossy().into_owned())
             .unwrap_or_default();
         for (input, value) in [
-            (
-                &self.sip_server,
-                settings.sip_server.clone().unwrap_or_default(),
-            ),
             (&self.backfill, settings.backfill_days.to_string()),
             (&self.baresip_path, path),
             (&self.audio_module, settings.audio_module.clone()),
@@ -194,12 +191,17 @@ impl PhoneView {
         if let Ok(days) = value(&self.backfill).parse::<u16>() {
             settings.backfill_days = days.clamp(1, MAX_BACKFILL_DAYS);
         }
-        settings.sip_server = Some(value(&self.sip_server)).filter(|server| !server.is_empty());
         settings.baresip_path = Some(value(&self.baresip_path))
             .filter(|path| !path.is_empty())
             .map(PathBuf::from);
         settings.audio_device_in = value(&self.audio_in);
         settings.audio_device_out = value(&self.audio_out);
+        // The server is the worker's to change: only text the user actually edited is sent.
+        let typed = value(&self.sip_server);
+        if typed != self.settings(cx).sip_server.unwrap_or_default() {
+            let answer = self.hub.read(cx).choose(ChoiceEdit::Server(typed));
+            self.wait(answer, cx);
+        }
         if settings != self.settings(cx) {
             self.save_and_refresh(settings, cx);
         } else {
@@ -210,12 +212,12 @@ impl PhoneView {
     }
 
     fn load_servers(&mut self, cx: &mut Context<Self>) {
-        let answer = self.hub.read(cx).sip_servers();
+        let answer = self.hub.read(cx).choices();
         cx.spawn(async move |this, cx| {
             if let Ok(result) = answer.await {
                 let _ = this.update(cx, |this, cx| match result {
-                    Ok(servers) => {
-                        this.servers = servers;
+                    Ok(choices) => {
+                        this.servers = choices.servers;
                         this.status = None;
                         cx.notify();
                     }
@@ -447,7 +449,8 @@ impl PhoneView {
                     let hostname = hostname.clone();
                     view.update(cx, |this, cx| {
                         this.picked = Some(hostname.clone());
-                        this.change(|settings| settings.sip_server = Some(hostname), cx);
+                        let answer = this.hub.read(cx).choose(ChoiceEdit::Server(hostname));
+                        this.wait(answer, cx);
                     })
                 })
             })

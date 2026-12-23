@@ -28,7 +28,7 @@ use app_widgets::views::app_hooks::{self, PhoneStatus};
 use gpui_kit::*;
 use state::phone::settings::PhoneSettings;
 use tokio::sync::{mpsc, oneshot, watch};
-use worker::{Command, Snapshot};
+use worker::{ChoiceEdit, Choices, Command, Snapshot};
 
 pub use panel::{PhonePanel, PhonePanelEvent};
 
@@ -140,9 +140,17 @@ impl PhoneHub {
         answer
     }
 
-    pub(crate) fn sip_servers(&self) -> Done<Vec<phone_voipms::SipServer>> {
+    /// Sets one account choice on the worker's own settings.
+    pub(crate) fn choose(&self, edit: ChoiceEdit) -> Done {
         let (done, answer) = oneshot::channel();
-        self.request(Command::Servers(done));
+        self.request(Command::Choose(edit, done));
+        answer
+    }
+
+    /// The provider's sub accounts, number routes and SIP servers.
+    pub(crate) fn choices(&self) -> Done<Choices> {
+        let (done, answer) = oneshot::channel();
+        self.request(Command::Choices(done));
         answer
     }
 }

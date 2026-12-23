@@ -9,14 +9,16 @@ use phone_core::{
     ProviderNumber, Secret, SendOutcome, SipRegistration, SmsPeer, SmsProvider, SmsRules,
     Transport,
 };
+use phone_core::{NumberRoute, SipAccount};
 use phone_sip::{BinaryError, CallId};
 use phone_store::{CallRow, ConversationId, DEFAULT_ACCOUNT, MessageId, MessageStatus, PhoneStore};
 use phone_voipms::{SipServer, Timeouts, VoipMsClient};
 use state::phone::{
+    account_choice,
     call_model::{CallNotice, CallRow as LiveRow, CallState},
     credentials::{
         CredError, Keyring, SecretStore, delete_account_entries, load_api_password_async,
-        store_api_password_async, store_sip_password_async,
+        sip_entry, store_api_password_async,
     },
     demo,
     model::{Banner, PhoneModel},
@@ -59,8 +61,27 @@ pub(super) enum Command {
     Remove(oneshot::Sender<ResultUi<()>>),
     /// An empty name removes the alias.
     Alias(SmsPeer, String, oneshot::Sender<ResultUi<()>>),
-    /// The provider's SIP servers for the settings picker.
-    Servers(oneshot::Sender<ResultUi<Vec<SipServer>>>),
+    /// Sets one of the three account choices on the worker's own settings, so a page with an
+    /// older snapshot cannot undo another pick.
+    Choose(ChoiceEdit, oneshot::Sender<ResultUi<()>>),
+    /// The provider's sub accounts, number routes and SIP servers for the pickers.
+    Choices(oneshot::Sender<ResultUi<Choices>>),
+}
+
+/// One account choice; a blank value clears it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ChoiceEdit {
+    SubAccount(String),
+    Number(String),
+    Server(String),
+}
+
+/// What the owner can choose from, as the provider lists it now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Choices {
+    pub accounts: Vec<SipAccount>,
+    pub routes: Vec<NumberRoute>,
+    pub servers: Vec<SipServer>,
 }
 
 pub(super) enum CallCommand {
@@ -100,7 +121,8 @@ pub(super) struct SipView {
     /// `None` until baresip was looked for.
     pub baresip: Option<BaresipStatus>,
     pub registration: RegState,
-    /// Locale key of the missing piece (SIP user, server, password) that keeps calls off.
+    /// Locale key of the missing piece (account, sub account, number, server, password) that
+    /// keeps calls off.
     pub missing: Option<&'static str>,
     pub running: bool,
 }
@@ -229,6 +251,41 @@ fn demo_servers() -> Vec<SipServer> {
         .collect()
 }
 
+/// The three lists, fetched together; any failure fails all, so a half list never reaches a
+/// picker.
+async fn load_choices(client: &VoipMsClient) -> ResultUi<Choices> {
+    let (accounts, routes, servers) = tokio::join!(
+        client.sip_accounts(),
+        client.number_routes(),
+        client.servers()
+    );
+    match (accounts, routes, servers) {
+        (Ok(accounts), Ok(routes), Ok(servers)) => Ok(Choices {
+            accounts,
+            routes,
+            servers,
+        }),
+        _ => Err("phone.settings.error.servers"),
+    }
+}
+
+/// What `--demo` offers besides the servers.
+fn demo_choices() -> Choices {
+    Choices {
+        accounts: vec![SipAccount {
+            username: DEMO_SIP_USER.into(),
+            description: "Demo".into(),
+            encrypted: Some(true),
+        }],
+        routes: vec![NumberRoute {
+            e164: demo::own_number(),
+            pop: "one".into(),
+            sip_username: Some(DEMO_SIP_USER.into()),
+        }],
+        servers: demo_servers(),
+    }
+}
+
 // Demo sends exercise the same claims, rows and event stream, but never leave memory.
 struct DemoProvider;
 
@@ -285,6 +342,9 @@ struct NoSecrets;
 
 impl SecretStore for NoSecrets {
     fn delete(&self, _: String) -> state::phone::credentials::SecretFuture {
+        Box::pin(async { Ok(()) })
+    }
+    fn set(&self, _: String, _: Secret) -> state::phone::credentials::SecretFuture {
         Box::pin(async { Ok(()) })
     }
 }
@@ -414,6 +474,9 @@ fn load(demo: bool) -> phone_store::Result<(PhoneStore, Snapshot)> {
     view.settings = PhoneSettings::load(&store)?;
     view.paused = view.settings.pause_sending;
     if demo {
+        // Chosen, not stored: the demo's calls and screenshots work from the start.
+        view.settings.sub_account = Some(DEMO_SIP_USER.into());
+        view.settings.default_number = Some(demo::own_number().as_e164().to_owned());
         view.selected = store
             .list_conversations(DEFAULT_ACCOUNT)?
             .first()
@@ -520,6 +583,43 @@ fn sip_registration(host: &str, username: String) -> SipRegistration {
     }
 }
 
+/// What the engine registers with, from the saved choices.
+#[derive(Debug)]
+struct CallPlan {
+    own: PhoneNumber,
+    username: String,
+    host: String,
+}
+
+/// The saved choices a call start needs, or the locale key of the first one missing. A default
+/// number the last sync no longer lists counts as not chosen.
+fn call_plan(
+    has_account: bool,
+    numbers: &[ProviderNumber],
+    settings: &PhoneSettings,
+) -> Result<CallPlan, &'static str> {
+    if !has_account {
+        return Err("phone.calls.setup.no_account");
+    }
+    let username = settings
+        .sub_account
+        .clone()
+        .ok_or("phone.calls.setup.no_sub_account")?;
+    let own = account_choice::default_number(settings, numbers)
+        .ok_or("phone.calls.setup.no_default_number")?
+        .e164
+        .clone();
+    let host = settings
+        .sip_server
+        .clone()
+        .ok_or("phone.calls.setup.no_server")?;
+    Ok(CallPlan {
+        own,
+        username,
+        host,
+    })
+}
+
 /// Looks for baresip, checks the SIP pieces and starts the service. Runs on its own task:
 /// the version probe, a keyring that waits for an unlock prompt and the profile creation never
 /// hold up the worker loop.
@@ -542,28 +642,25 @@ async fn start_engine(request: StartRequest) -> CallsStart {
     }
     let mut sip = SipView::initial();
     let settings = request.settings;
-    let server = settings.sip_server.clone();
     let configured = settings.baresip_path.clone();
     let found = tokio::task::spawn_blocking(move || phone_sip::locate(configured.as_deref()))
         .await
         .unwrap_or(Err(BinaryError::NotFound));
     sip.baresip = Some(baresip_status(&found));
-    let number = request
-        .numbers
-        .iter()
-        .find_map(|n| Some((n.e164.clone(), n.sip_username.clone()?)));
+    let plan = call_plan(request.has_account, &request.numbers, &settings);
     sip.missing = if found.is_err() {
         None
-    } else if !request.has_account {
-        Some("phone.calls.setup.no_account")
-    } else if number.is_none() {
-        Some("phone.calls.setup.no_sip_user")
-    } else if server.is_none() {
-        Some("phone.calls.setup.no_server")
     } else {
-        None
+        plan.as_ref().err().copied()
     };
-    let (Ok(_), None, Some((own, username)), Some(host)) = (&found, sip.missing, number, server)
+    let (
+        Ok(_),
+        Ok(CallPlan {
+            own,
+            username,
+            host,
+        }),
+    ) = (&found, plan)
     else {
         return CallsStart { calls: None, sip };
     };
@@ -909,10 +1006,44 @@ impl Worker {
         keyring.and(started)
     }
 
-    /// Stores the settings. Pausing reaches the running sync at once, a changed call setting
-    /// restarts the engine, and the backfill is read by the next first sync.
+    /// Stores the settings of the settings page. The three account choices are the worker's
+    /// own: the page's copy may lag, so they only change through `choose`.
     async fn apply_settings(&mut self, new: PhoneSettings) -> ResultUi<()> {
+        let kept = &self.view.settings;
+        let new = PhoneSettings {
+            sip_server: kept.sip_server.clone(),
+            sub_account: kept.sub_account.clone(),
+            default_number: kept.default_number.clone(),
+            ..new
+        };
+        self.store_settings(new).await
+    }
+
+    async fn choose(&mut self, edit: ChoiceEdit) -> ResultUi<()> {
+        let mut new = self.view.settings.clone();
+        let value = |text: String| Some(text).filter(|text| !text.trim().is_empty());
+        match edit {
+            ChoiceEdit::SubAccount(text) => new.sub_account = value(text),
+            ChoiceEdit::Number(text) => new.default_number = value(text),
+            ChoiceEdit::Server(text) => new.sip_server = value(text),
+        }
+        self.store_settings(new).await
+    }
+
+    /// Saves `new`. Pausing reaches the running sync at once, a changed call setting restarts
+    /// the engine, and the backfill is read by the next first sync. A changed sub account
+    /// takes the previous one's SIP password out of the keyring first; when that fails nothing
+    /// changes.
+    async fn store_settings(&mut self, new: PhoneSettings) -> ResultUi<()> {
         let new = new.normalized();
+        if let Some(previous) = &self.view.settings.normalized().sub_account
+            && new.sub_account.as_ref() != Some(previous)
+        {
+            self.secrets
+                .delete(sip_entry(DEFAULT_ACCOUNT, previous))
+                .await
+                .map_err(|_| KEYRING_ERROR)?;
+        }
         let (store, saved) = (self.store.clone(), new.clone());
         blocking(move || saved.save(&store)).await?;
         let old = std::mem::replace(&mut self.view.settings, new.clone());
@@ -928,23 +1059,18 @@ impl Worker {
         Ok(())
     }
 
-    /// The SIP user calls register as: the first number that has one, as the engine start picks.
-    fn sip_username(&self) -> Option<String> {
-        self.view
-            .numbers
-            .iter()
-            .find_map(|number| number.sip_username.clone())
-    }
-
+    /// Stores the SIP password for the chosen sub account.
     async fn replace_sip(&mut self, password: Secret) -> ResultUi<()> {
         let username = self
-            .sip_username()
+            .view
+            .settings
+            .sub_account
+            .clone()
             .ok_or("phone.settings.error.no_sip_user")?;
-        if !self.demo {
-            store_sip_password_async(DEFAULT_ACCOUNT.into(), username, password)
-                .await
-                .map_err(|_| KEYRING_ERROR)?;
-        }
+        self.secrets
+            .set(sip_entry(DEFAULT_ACCOUNT, &username), password)
+            .await
+            .map_err(|_| KEYRING_ERROR)?;
         self.restart_calls().await;
         Ok(())
     }
@@ -963,6 +1089,7 @@ impl Worker {
             .numbers
             .iter()
             .filter_map(|number| number.sip_username.clone())
+            .chain(self.view.settings.sub_account.clone())
             .collect();
         usernames.sort();
         usernames.dedup();
@@ -970,11 +1097,19 @@ impl Worker {
             .await
             .map_err(|_| KEYRING_ERROR)?;
         let store = self.store.clone();
+        let cleared = PhoneSettings {
+            sub_account: None,
+            default_number: None,
+            ..self.view.settings.clone()
+        };
+        let saved = cleared.clone();
         blocking(move || {
             store.upsert_account(DEFAULT_ACCOUNT, "voipms", "VoIP.ms", "", Utc::now())?;
-            store.replace_numbers(DEFAULT_ACCOUNT, &[])
+            store.replace_numbers(DEFAULT_ACCOUNT, &[])?;
+            saved.save(&store)
         })
         .await?;
+        self.view.settings = cleared;
         self.view.email.clear();
         self.view.numbers = Arc::default();
         self.view.error = None;
@@ -982,23 +1117,23 @@ impl Worker {
         Ok(())
     }
 
-    fn servers(&self, reply: oneshot::Sender<ResultUi<Vec<SipServer>>>) {
+    fn choices(&self, reply: oneshot::Sender<ResultUi<Choices>>) {
         if self.demo {
-            let _ = reply.send(Ok(demo_servers()));
+            let _ = reply.send(Ok(demo_choices()));
             return;
         }
         let email = self.view.email.clone();
         tokio::spawn(async move {
             let result = match load_api_password_async(DEFAULT_ACCOUNT.into()).await {
-                Ok(password) => VoipMsClient::new(
-                    VOIPMS_ENDPOINT.parse().expect("VoIP.ms endpoint"),
-                    email,
-                    password,
-                    Timeouts::default(),
-                )
-                .servers()
-                .await
-                .map_err(|_| "phone.settings.error.servers"),
+                Ok(password) => {
+                    let client = VoipMsClient::new(
+                        VOIPMS_ENDPOINT.parse().expect("VoIP.ms endpoint"),
+                        email,
+                        password,
+                        Timeouts::default(),
+                    );
+                    load_choices(&client).await
+                }
                 Err(_) => Err(KEYRING_ERROR),
             };
             let _ = reply.send(result);
@@ -1007,9 +1142,14 @@ impl Worker {
 
     async fn command(&mut self, command: Command) -> ResultUi<()> {
         match command {
-            Command::Servers(reply) => {
-                self.servers(reply);
+            Command::Choices(reply) => {
+                self.choices(reply);
                 return Ok(());
+            }
+            Command::Choose(edit, done) => {
+                let result = self.choose(edit).await;
+                let _ = done.send(result);
+                result?;
             }
             Command::Settings(settings, done) => {
                 let result = self.apply_settings(settings).await;
@@ -1330,17 +1470,23 @@ mod tests {
         use state::phone::settings::{PhoneSettings, Ringtone};
 
         use super::super::{
-            CallCommand, CallStarter, Calls, CallsStart, Command, SipView, Snapshot, run_with,
-            sip_registration,
+            CallCommand, CallStarter, Calls, CallsStart, ChoiceEdit, Command, SipView, Snapshot,
+            call_plan, load_choices, run_with, sip_registration,
         };
+        use state::phone::credentials::sip_entry;
 
-        /// Records the entries asked to be deleted; nothing touches a keyring.
+        /// Records the entries asked to be deleted (`.0`) and stored (`.1`); nothing touches a
+        /// keyring and no password value is kept.
         #[derive(Clone, Default)]
-        struct FakeSecrets(Arc<Mutex<Vec<String>>>);
+        struct FakeSecrets(Arc<Mutex<Vec<String>>>, Arc<Mutex<Vec<String>>>);
 
         impl SecretStore for FakeSecrets {
             fn delete(&self, entry: String) -> SecretFuture {
                 self.0.lock().unwrap().push(entry);
+                Box::pin(async { Ok(()) })
+            }
+            fn set(&self, entry: String, _: Secret) -> SecretFuture {
+                self.1.lock().unwrap().push(entry);
                 Box::pin(async { Ok(()) })
             }
         }
@@ -1431,6 +1577,12 @@ mod tests {
                     .send(Command::Settings(settings, done))
                     .unwrap();
                 saved.await.unwrap().unwrap();
+            }
+
+            async fn choose(&self, edit: ChoiceEdit) {
+                let (done, chosen) = oneshot::channel();
+                self.commands.send(Command::Choose(edit, done)).unwrap();
+                chosen.await.unwrap().unwrap();
             }
 
             async fn until(&mut self, what: &str, f: impl Fn(&Snapshot) -> bool) -> Snapshot {
@@ -1697,6 +1849,197 @@ mod tests {
                 "SMS history stays"
             );
             assert_eq!(after.calls.len(), before.calls.len(), "call history stays");
+        }
+
+        fn number(e164: &str, sip: Option<&str>) -> phone_core::ProviderNumber {
+            phone_core::ProviderNumber {
+                e164: PhoneNumber::parse(e164, CountryCode::NANP).unwrap(),
+                provider_ref: e164.into(),
+                sms_enabled: true,
+                sip_username: sip.map(Into::into),
+            }
+        }
+
+        #[test]
+        fn calls_stay_off_until_each_choice_is_made() {
+            let numbers = [
+                number("+14385550100", Some("100000_first")),
+                number("+15145550111", None),
+            ];
+            let mut settings = PhoneSettings::default();
+            let plan = |s: &PhoneSettings| call_plan(true, &numbers, s);
+            assert_eq!(
+                plan(&settings).err(),
+                Some("phone.calls.setup.no_sub_account")
+            );
+            settings.sub_account = Some("100000_mine".into());
+            assert_eq!(
+                plan(&settings).err(),
+                Some("phone.calls.setup.no_default_number")
+            );
+            settings.default_number = Some("+15145550111".into());
+            assert_eq!(plan(&settings).err(), Some("phone.calls.setup.no_server"));
+            settings.sip_server = Some("montreal1.voip.ms".into());
+            let ready = plan(&settings).unwrap();
+            assert_eq!(ready.username, "100000_mine");
+            assert_eq!(ready.own.as_e164(), "+15145550111");
+            assert_eq!(ready.host, "montreal1.voip.ms");
+            assert_eq!(
+                call_plan(false, &numbers, &settings).err(),
+                Some("phone.calls.setup.no_account")
+            );
+        }
+
+        #[test]
+        fn a_vanished_default_number_turns_calls_off() {
+            let settings = PhoneSettings {
+                sub_account: Some("100000_mine".into()),
+                default_number: Some("+19995550123".into()),
+                sip_server: Some("montreal1.voip.ms".into()),
+                ..PhoneSettings::default()
+            };
+            let numbers = [number("+14385550100", Some("100000_mine"))];
+            assert_eq!(
+                call_plan(true, &numbers, &settings).err(),
+                Some("phone.calls.setup.no_default_number")
+            );
+        }
+
+        #[tokio::test]
+        async fn the_sip_password_is_stored_for_the_chosen_sub_account() {
+            let secrets = FakeSecrets::default();
+            let mut rig = Rig::start_with(fake_starter(Engines::default()), secrets.clone());
+            rig.until("loaded", |v| v.ready()).await;
+            rig.choose(ChoiceEdit::SubAccount("100000_chosen".into()))
+                .await;
+            let (done, stored) = oneshot::channel();
+            rig.commands
+                .send(Command::ReplaceSip(Secret::new("fake".into()), done))
+                .unwrap();
+            stored.await.unwrap().unwrap();
+            assert_eq!(
+                *secrets.1.lock().unwrap(),
+                [sip_entry(DEFAULT_ACCOUNT, "100000_chosen")]
+            );
+        }
+
+        #[tokio::test]
+        async fn changing_the_sub_account_deletes_the_old_password() {
+            let secrets = FakeSecrets::default();
+            let mut rig = Rig::start_with(fake_starter(Engines::default()), secrets.clone());
+            rig.until("loaded", |v| v.ready()).await;
+            rig.choose(ChoiceEdit::SubAccount("100000_next".into()))
+                .await;
+            let deleted = secrets.0.lock().unwrap().clone();
+            assert_eq!(deleted, [sip_entry(DEFAULT_ACCOUNT, "100000_demo")]);
+            assert!(!deleted.contains(&sip_entry(DEFAULT_ACCOUNT, "100000_next")));
+            // The same choice again deletes nothing.
+            rig.choose(ChoiceEdit::SubAccount("100000_next".into()))
+                .await;
+            assert_eq!(secrets.0.lock().unwrap().len(), 1);
+        }
+
+        #[tokio::test]
+        async fn removing_the_account_clears_the_choices() {
+            let secrets = FakeSecrets::default();
+            let mut rig = Rig::start_with(fake_starter(Engines::default()), secrets.clone());
+            rig.until("loaded", |v| v.ready()).await;
+            rig.choose(ChoiceEdit::SubAccount("100000_chosen".into()))
+                .await;
+            let (done, removed) = oneshot::channel();
+            rig.commands.send(Command::Remove(done)).unwrap();
+            removed.await.unwrap().unwrap();
+            let after = rig.until("signed out", |v| v.email.is_empty()).await;
+            assert_eq!(after.settings.sub_account, None);
+            assert_eq!(after.settings.default_number, None);
+            assert!(
+                secrets
+                    .0
+                    .lock()
+                    .unwrap()
+                    .contains(&sip_entry(DEFAULT_ACCOUNT, "100000_chosen"))
+            );
+        }
+
+        #[tokio::test]
+        async fn a_failed_list_leaves_the_saved_choices() {
+            let client = phone_voipms::VoipMsClient::new(
+                "http://127.0.0.1:1/".parse().unwrap(),
+                "owner@example.com".into(),
+                Secret::new("fake".into()),
+                phone_voipms::Timeouts::default(),
+            );
+            assert_eq!(
+                load_choices(&client).await.err(),
+                Some("phone.settings.error.servers")
+            );
+            let mut rig = Rig::start(fake_starter(Engines::default()));
+            let before = rig.until("loaded", |v| v.ready()).await.settings;
+            let (reply, answer) = oneshot::channel();
+            rig.commands.send(Command::Choices(reply)).unwrap();
+            let _ = answer.await;
+            rig.settings(before.clone()).await;
+            let after = rig.until("settled", |_| true).await.settings;
+            assert_eq!(after.sub_account, before.sub_account);
+            assert_eq!(after.default_number, before.default_number);
+        }
+
+        #[tokio::test]
+        async fn two_quick_choices_both_stay() {
+            let mut rig = Rig::start(fake_starter(Engines::default()));
+            rig.until("loaded", |v| v.ready()).await;
+            for edit in [
+                ChoiceEdit::SubAccount("100000_a".into()),
+                ChoiceEdit::Number("+15145550111".into()),
+                ChoiceEdit::Server("toronto1.voip.ms".into()),
+            ] {
+                let (done, _) = oneshot::channel();
+                rig.commands.send(Command::Choose(edit, done)).unwrap();
+            }
+            let view = rig
+                .until("all three", |v| {
+                    v.settings.sip_server.as_deref() == Some("toronto1.voip.ms")
+                })
+                .await;
+            assert_eq!(view.settings.sub_account.as_deref(), Some("100000_a"));
+            assert_eq!(
+                view.settings.default_number.as_deref(),
+                Some("+15145550111")
+            );
+        }
+
+        #[tokio::test]
+        async fn a_stale_settings_save_keeps_the_choices() {
+            let mut rig = Rig::start(fake_starter(Engines::default()));
+            let stale = rig.until("loaded", |v| v.ready()).await.settings;
+            rig.choose(ChoiceEdit::SubAccount("100000_a".into())).await;
+            rig.choose(ChoiceEdit::Number("+15145550111".into())).await;
+            rig.choose(ChoiceEdit::Server("toronto1.voip.ms".into()))
+                .await;
+            // A page that still holds the snapshot from before saves an unrelated change.
+            rig.settings(PhoneSettings {
+                backfill_days: 7,
+                ..stale.clone()
+            })
+            .await;
+            let view = rig.until("saved", |v| v.settings.backfill_days == 7).await;
+            assert_eq!(view.settings.sub_account.as_deref(), Some("100000_a"));
+            assert_eq!(
+                view.settings.default_number.as_deref(),
+                Some("+15145550111")
+            );
+            assert_eq!(
+                view.settings.sip_server.as_deref(),
+                Some("toronto1.voip.ms")
+            );
+            // And after Remove the stale values do not come back.
+            let (done, removed) = oneshot::channel();
+            rig.commands.send(Command::Remove(done)).unwrap();
+            removed.await.unwrap().unwrap();
+            rig.settings(stale).await;
+            let view = rig.until("signed out", |v| v.email.is_empty()).await;
+            assert_eq!(view.settings.sub_account, None);
+            assert_eq!(view.settings.default_number, None);
         }
 
         #[test]
