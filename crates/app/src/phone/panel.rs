@@ -24,11 +24,20 @@ use crate::{app_state::AppState, i18n::tr, theme};
 const CALL_CLOCK_TICK: Duration = Duration::from_secs(1);
 
 /// Whether the setup card asks for the sub account, the number and the server: the account is
-/// connected, one of the three is missing and "Texts only for now" was not pressed.
+/// connected, one of the three (or the SIP password) is missing and "Texts only for now" was not pressed.
 pub(super) fn asks(view: &Snapshot, texts_only: bool) -> bool {
     !texts_only
         && view.connected
-        && account_choice::missing(&view.settings, &view.numbers).is_some()
+        && (account_choice::missing(&view.settings, &view.numbers).is_some()
+            || view.sip.missing == Some(NO_SIP_PASSWORD))
+}
+
+const NO_SIP_PASSWORD: &str = "phone.calls.setup.no_password";
+
+/// Whether the card's SIP password Save works: a sub account is chosen (the password belongs
+/// to it), something is typed and no save is running.
+pub(super) fn can_save_sip(view: &Snapshot, typed: bool, saving: bool) -> bool {
+    view.settings.sub_account.is_some() && typed && !saving
 }
 
 /// The number the header shows: the selected conversation's own, else the default number.
@@ -60,6 +69,12 @@ pub struct PhonePanel {
     section: Section,
     pub(super) email: Entity<InputState>,
     pub(super) password: Entity<InputState>,
+    /// The SIP password of the chosen sub account, typed on the setup card.
+    pub(super) sip_password: Entity<InputState>,
+    pub(super) sip_saving: bool,
+    pub(super) sip_error: Option<&'static str>,
+    /// The sub account the typed SIP password was typed for.
+    sub_seen: Option<String>,
     pub(super) saving: bool,
     pub(super) composers: HashMap<ConversationId, Entity<Composer>>,
     pub(super) scroll: ScrollHandle,
@@ -91,11 +106,20 @@ impl PhonePanel {
             .request(Command::Focus(window.is_window_active()));
         let email = cx.new(|cx| InputState::new(window, cx));
         let password = cx.new(|cx| InputState::new(window, cx).masked(true));
+        let sip_password = cx.new(|cx| InputState::new(window, cx).masked(true));
+        let sub_seen = hub.read(cx).view.settings.sub_account.clone();
         let dial_pad = cx.new(|cx| DialPad::new(hub.clone(), PadMode::Dial, window, cx));
         let keypad = cx.new(|cx| DialPad::new(hub.clone(), PadMode::Dtmf, window, cx));
         let subscriptions = vec![
             cx.observe_in(&hub, window, |this, hub, window, cx| {
                 let view = hub.read(cx).view.clone();
+                // A password typed for one sub account is never saved to another.
+                if this.sub_seen != view.settings.sub_account {
+                    this.sub_seen = view.settings.sub_account.clone();
+                    this.sip_password
+                        .update(cx, |input, cx| input.set_value("", window, cx));
+                    this.sip_error = None;
+                }
                 if !view.email.is_empty()
                     && this.email.read(cx).value().is_empty()
                     && !this.email.read(cx).focus_handle(cx).is_focused(window)
@@ -132,6 +156,7 @@ impl PhonePanel {
                 cx.notify();
             }),
             cx.observe(&password, |_, _, cx| cx.notify()),
+            cx.observe(&sip_password, |_, _, cx| cx.notify()),
             cx.observe(&email, |_, _, cx| cx.notify()),
             cx.observe(&dial_pad, |_, _, cx| cx.notify()),
         ];
@@ -141,6 +166,10 @@ impl PhonePanel {
             section: Section::Messages,
             email,
             password,
+            sip_password,
+            sip_saving: false,
+            sip_error: None,
+            sub_seen,
             saving: false,
             composers: HashMap::new(),
             scroll: ScrollHandle::new(),
@@ -380,7 +409,7 @@ impl Render for PhonePanel {
 
 #[cfg(test)]
 mod tests {
-    use super::{asks, header_number};
+    use super::{asks, can_save_sip, header_number};
     use crate::phone::worker::demo_snapshot;
 
     #[test]
@@ -420,6 +449,28 @@ mod tests {
         view.settings.sub_account = None;
         view.connected = false;
         assert!(!asks(&view, false));
+    }
+
+    #[test]
+    fn the_card_stays_while_the_sip_password_is_missing() {
+        let mut view = demo_snapshot();
+        assert!(!asks(&view, false));
+        view.sip.missing = Some("phone.calls.setup.no_password");
+        assert!(asks(&view, false));
+        assert!(!asks(&view, true), "Texts only closes it");
+        view.sip.missing = Some("phone.calls.setup.no_server");
+        assert!(!asks(&view, false), "other reasons are not asked here");
+    }
+
+    #[test]
+    fn the_sip_password_saves_only_for_a_chosen_sub_account() {
+        let mut view = demo_snapshot();
+        view.settings.sub_account = None;
+        assert!(!can_save_sip(&view, true, false), "no sub account");
+        view.settings.sub_account = Some("100000_demo".into());
+        assert!(can_save_sip(&view, true, false));
+        assert!(!can_save_sip(&view, false, false), "nothing typed");
+        assert!(!can_save_sip(&view, true, true), "a save is running");
     }
 
     #[test]

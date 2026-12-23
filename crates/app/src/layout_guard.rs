@@ -1147,6 +1147,7 @@ pub(crate) mod frames {
                 "shell/islands/main/phone-header",
                 "shell/islands/main/phone-setup",
                 "shell/islands/main/phone-setup/picker",
+                "shell/islands/main/phone-setup/sip-password",
                 "shell/islands/main/phone-setup/texts-only",
             ],
         );
