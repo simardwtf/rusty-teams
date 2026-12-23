@@ -45,7 +45,7 @@ pub(crate) fn classify_transport(e: reqwest::Error) -> Failure {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Status {
     Success,
-    /// `no_sms`, `no_did`, `no_cdr`: an empty result, not an error.
+    /// `no_sms`, `no_did`, `no_cdr`, `no_subaccount`: an empty result, not an error.
     Empty,
     NotAllowedIp,
     Failed(ProviderError),
@@ -57,7 +57,7 @@ pub(crate) fn classify_status(status: &str) -> Status {
     use ProviderError::{BadCredentials, RateLimited, Unavailable};
     match status {
         "success" => Status::Success,
-        "no_sms" | "no_did" | "no_cdr" => Status::Empty,
+        "no_sms" | "no_did" | "no_cdr" | "no_subaccount" => Status::Empty,
         "ip_not_enabled" => Status::NotAllowedIp,
         // `api_not_enabled` has no dedicated variant in phone-core; it needs the same
         // user action class as bad credentials (fix the account, no retry loop).

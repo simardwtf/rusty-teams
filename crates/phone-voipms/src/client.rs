@@ -3,9 +3,9 @@ use std::time::Duration;
 
 use chrono::{Days, NaiveDate};
 use phone_core::{
-    AccessReport, Direction, FetchQuery, OutgoingSms, ProviderError, ProviderFuture,
-    ProviderNumber, ProviderSms, Scrubber, Secret, SendOutcome, SipProvider, SipRegistration,
-    SmsProvider, Transport,
+    AccessReport, Direction, FetchQuery, NumberRoute, OutgoingSms, ProviderError, ProviderFuture,
+    ProviderNumber, ProviderSms, Scrubber, Secret, SendOutcome, SipAccount, SipProvider,
+    SipRegistration, SmsProvider, Transport,
 };
 use reqwest::StatusCode;
 use serde_json::Value;
@@ -159,6 +159,30 @@ impl VoipMsClient {
             .map_err(Failure::into_provider)?
         {
             Reply::Success(v) => wire::parse_servers(&v).ok_or(ProviderError::Malformed),
+            Reply::Empty(_) => Ok(Vec::new()),
+        }
+    }
+
+    /// SIP sub accounts (`getSubAccounts`); the account passwords in the answer are not read.
+    pub async fn sip_accounts(&self) -> Result<Vec<SipAccount>, ProviderError> {
+        match self
+            .call("getSubAccounts", &[])
+            .await
+            .map_err(Failure::into_provider)?
+        {
+            Reply::Success(v) => wire::parse_sub_accounts(&v).ok_or(ProviderError::Malformed),
+            Reply::Empty(_) => Ok(Vec::new()),
+        }
+    }
+
+    /// Point of presence and SIP user of every number (`getDIDsInfo`).
+    pub async fn number_routes(&self) -> Result<Vec<NumberRoute>, ProviderError> {
+        match self
+            .call("getDIDsInfo", &[])
+            .await
+            .map_err(Failure::into_provider)?
+        {
+            Reply::Success(v) => wire::parse_routes(&v).ok_or(ProviderError::Malformed),
             Reply::Empty(_) => Ok(Vec::new()),
         }
     }

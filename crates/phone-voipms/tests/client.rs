@@ -778,3 +778,99 @@ async fn toolong_reason_uses_the_shared_limit() {
     };
     assert!(reason.contains(&phone_core::SMS_MAX_CHARS.to_string()));
 }
+
+#[tokio::test]
+async fn sub_accounts_are_read_and_the_password_is_dropped() {
+    let body = r#"{"status":"success","accounts":[
+        {"account":"100000_demo","description":"Desk","sip_traffic":"1","password":"do-not-keep"},
+        {"account":"100000_old","description":"Old","sip_traffic":0},
+        {"account":"100000_none","description":"No flag"}]}"#;
+    let stub = Stub::scripted(vec![("getSubAccounts", Reply::json(body))]).await;
+    let accounts = client(stub.url.clone(), HttpMethod::Get)
+        .sip_accounts()
+        .await
+        .unwrap();
+    assert_eq!(accounts.len(), 3);
+    assert_eq!(accounts[0].username, "100000_demo");
+    assert_eq!(accounts[0].description, "Desk");
+    assert_eq!(accounts[0].encrypted, Some(true));
+    assert_eq!(accounts[1].encrypted, Some(false));
+    assert_eq!(accounts[2].encrypted, None);
+    assert!(!format!("{accounts:?}").contains("do-not-keep"));
+}
+
+#[tokio::test]
+async fn no_subaccount_is_an_empty_list() {
+    let stub = Stub::scripted(vec![("getSubAccounts", Reply::status("no_subaccount"))]).await;
+    let accounts = client(stub.url.clone(), HttpMethod::Get)
+        .sip_accounts()
+        .await
+        .unwrap();
+    assert!(accounts.is_empty());
+}
+
+#[tokio::test]
+async fn number_routes_carry_the_point_of_presence() {
+    let body = r#"{"status":"success","dids":[
+        {"did":"4385550100","pop":"5","routing":"account:100000_demo"},
+        {"did":"4385550101","pop":6,"routing":"grp:12345"}]}"#;
+    let stub = Stub::scripted(vec![("getDIDsInfo", Reply::json(body))]).await;
+    let routes = client(stub.url.clone(), HttpMethod::Get)
+        .number_routes()
+        .await
+        .unwrap();
+    assert_eq!(routes.len(), 2);
+    assert_eq!(routes[0].e164, num("+14385550100"));
+    assert_eq!(routes[0].pop, "5");
+    assert_eq!(routes[0].sip_username.as_deref(), Some("100000_demo"));
+    assert_eq!(routes[1].pop, "6");
+    assert_eq!(routes[1].sip_username, None);
+}
+
+#[tokio::test]
+async fn unreadable_sub_account_rows_are_skipped_and_names_are_trimmed() {
+    let body = r#"{"status":"success","accounts":[
+        "junk",
+        {"account":"   ","description":"blank"},
+        {"description":"missing"},
+        {"account":" 100000_demo ","description":"Desk"}]}"#;
+    let stub = Stub::scripted(vec![("getSubAccounts", Reply::json(body))]).await;
+    let accounts = client(stub.url.clone(), HttpMethod::Get)
+        .sip_accounts()
+        .await
+        .unwrap();
+    assert_eq!(accounts.len(), 1);
+    assert_eq!(accounts[0].username, "100000_demo");
+}
+
+#[tokio::test]
+async fn all_rows_unreadable_is_malformed() {
+    let stub = Stub::scripted(vec![
+        (
+            "getSubAccounts",
+            Reply::json(r#"{"status":"success","accounts":[1,{"account":""}]}"#),
+        ),
+        (
+            "getDIDsInfo",
+            Reply::json(r#"{"status":"success","dids":[{"did":"x"},"junk"]}"#),
+        ),
+    ])
+    .await;
+    let c = client(stub.url.clone(), HttpMethod::Get);
+    assert_eq!(c.sip_accounts().await, Err(ProviderError::Malformed));
+    assert_eq!(c.number_routes().await, Err(ProviderError::Malformed));
+}
+
+#[tokio::test]
+async fn unreadable_route_rows_are_skipped() {
+    let body = r#"{"status":"success","dids":[
+        {"did":"not a number","pop":"1"}, 7,
+        {"did":"4385550100","pop":"5","routing":"account:100000_demo"}]}"#;
+    let stub = Stub::scripted(vec![("getDIDsInfo", Reply::json(body))]).await;
+    let routes = client(stub.url.clone(), HttpMethod::Get)
+        .number_routes()
+        .await
+        .unwrap();
+    assert_eq!(routes.len(), 1);
+    assert_eq!(routes[0].pop, "5");
+}

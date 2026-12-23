@@ -267,6 +267,7 @@ pub(crate) mod frames {
         label_selector as menu_label_selector,
     };
     use gpui_kit::{MouseButton, MouseDownEvent, MouseUpEvent};
+    use state::phone::settings::PhoneSettings;
     use std::rc::Rc;
     use teams_core::{ChatSection, FileCard, FileKind};
 
@@ -1130,7 +1131,87 @@ pub(crate) mod frames {
                 "shell/islands/main/phone-setup/save",
             ],
         );
+        // Right after connecting nothing is chosen: the card asks, at every size.
+        visual.update(|_, cx| {
+            crate::phone::edit_demo_settings(cx, |settings| {
+                settings.sub_account = None;
+                settings.default_number = None;
+                settings.sip_server = None;
+            });
+            // The demo's ringing call is not what is asked about.
+            crate::phone::end_demo_calls(cx);
+        });
+        check(
+            &mut visual,
+            &[
+                "shell/islands/main/phone-header",
+                "shell/islands/main/phone-setup",
+                "shell/islands/main/phone-setup/picker",
+                "shell/islands/main/phone-setup/sip-password",
+                "shell/islands/main/phone-setup/texts-only",
+            ],
+        );
     }
+
+    #[gpui_kit::test]
+    fn the_panel_asks_until_the_three_are_chosen(cx: &mut TestAppContext) {
+        let (handle, _) = mount(cx);
+        let mut visual = VisualTestContext::from_window(handle, cx);
+        visual.simulate_resize(size(px(1280.), px(800.)));
+        collect(&mut visual, None);
+        let phone = visual
+            .debug_bounds("rail/phone")
+            .expect("Phone on the rail");
+        visual.simulate_click(phone.center(), Default::default());
+        collect(&mut visual, Some("shell/islands/main/phone-list"));
+        assert!(visual.debug_bounds(PICKER).is_none(), "the demo has chosen");
+        let clear = |visual: &mut VisualTestContext, edit: fn(&mut PhoneSettings)| {
+            visual.update(|_, cx| crate::phone::edit_demo_settings(cx, edit));
+        };
+        clear(&mut visual, |settings| settings.default_number = None);
+        collect(&mut visual, Some(PICKER));
+        assert!(
+            visual
+                .debug_bounds("shell/islands/main/phone-list")
+                .is_none()
+        );
+        clear(&mut visual, |settings| settings.sub_account = None);
+        clear(&mut visual, |settings| settings.sip_server = None);
+        collect(&mut visual, Some(PICKER));
+        clear(&mut visual, |settings| {
+            settings.sub_account = Some("100000_demo".into());
+            settings.sip_server = Some("one.sip.example.net".into());
+            settings.default_number = Some(state::phone::demo::own_number().as_e164().to_owned());
+        });
+        collect(&mut visual, Some("shell/islands/main/phone-list"));
+        assert!(visual.debug_bounds(PICKER).is_none(), "all three chosen");
+    }
+
+    #[gpui_kit::test]
+    fn texts_only_closes_the_card_until_restart(cx: &mut TestAppContext) {
+        let (handle, _) = mount(cx);
+        let mut visual = VisualTestContext::from_window(handle, cx);
+        visual.simulate_resize(size(px(1280.), px(800.)));
+        collect(&mut visual, None);
+        let phone = visual
+            .debug_bounds("rail/phone")
+            .expect("Phone on the rail");
+        visual.simulate_click(phone.center(), Default::default());
+        visual.update(|_, cx| {
+            crate::phone::edit_demo_settings(cx, |settings| settings.sub_account = None)
+        });
+        collect(&mut visual, Some(TEXTS_ONLY));
+        let button = visual.debug_bounds(TEXTS_ONLY).unwrap();
+        visual.simulate_click(button.center(), Default::default());
+        collect(&mut visual, Some("shell/islands/main/phone-list"));
+        assert!(visual.debug_bounds(PICKER).is_none());
+        // The choice stays missing, and the card stays closed.
+        collect(&mut visual, Some("shell/islands/main/phone-list"));
+        assert!(visual.debug_bounds(TEXTS_ONLY).is_none());
+    }
+
+    const PICKER: &str = "shell/islands/main/phone-setup/picker";
+    const TEXTS_ONLY: &str = "shell/islands/main/phone-setup/texts-only";
 
     const WARDEN_ADDRESS: &str = "https://127.0.0.1:18790/";
 

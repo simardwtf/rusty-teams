@@ -57,7 +57,8 @@ fn api_entry_name(account: &str) -> String {
     format!("{account}.api")
 }
 
-fn sip_entry_name(account: &str, username: &str) -> String {
+/// The keyring entry of one SIP password, as `SecretStore` takes it.
+pub fn sip_entry(account: &str, username: &str) -> String {
     debug_assert!(!account.contains('.'), "account ids contain no '.'");
     format!("{account}.sip.{username}")
 }
@@ -93,12 +94,8 @@ pub fn load_api_password(account: &str) -> Result<Secret, CredError> {
     get(&service(), &api_entry_name(account))
 }
 
-pub fn store_sip_password(account: &str, username: &str, pw: &Secret) -> Result<(), CredError> {
-    set(&service(), &sip_entry_name(account, username), pw)
-}
-
 pub fn load_sip_password(account: &str, username: &str) -> Result<Secret, CredError> {
-    get(&service(), &sip_entry_name(account, username))
+    get(&service(), &sip_entry(account, username))
 }
 
 /// Removes the API password and every listed SIP password; absent entries are fine.
@@ -114,7 +111,7 @@ fn delete_account_secrets_in(
 ) -> Result<(), CredError> {
     let mut first = delete(service, &api_entry_name(account));
     for u in sip_usernames {
-        let r = delete(service, &sip_entry_name(account, u));
+        let r = delete(service, &sip_entry(account, u));
         if first.is_ok() {
             first = r;
         }
@@ -126,6 +123,8 @@ fn delete_account_secrets_in(
 /// scheme in the module docs.
 pub trait SecretStore: Send + Sync {
     fn delete(&self, entry: String) -> SecretFuture;
+    /// Stores a password under `entry`.
+    fn set(&self, entry: String, password: Secret) -> SecretFuture;
 }
 
 pub type SecretFuture = Pin<Box<dyn Future<Output = Result<(), CredError>> + Send>>;
@@ -137,12 +136,16 @@ impl SecretStore for Keyring {
     fn delete(&self, entry: String) -> SecretFuture {
         Box::pin(blocking(move || delete(&service(), &entry)))
     }
+
+    fn set(&self, entry: String, password: Secret) -> SecretFuture {
+        Box::pin(blocking(move || set(&service(), &entry, &password)))
+    }
 }
 
 /// The keyring entries one account owns: its API password and each SIP password.
 pub fn account_entries(account: &str, sip_usernames: &[String]) -> Vec<String> {
     std::iter::once(api_entry_name(account))
-        .chain(sip_usernames.iter().map(|u| sip_entry_name(account, u)))
+        .chain(sip_usernames.iter().map(|u| sip_entry(account, u)))
         .collect()
 }
 
@@ -180,14 +183,6 @@ pub async fn store_api_password_async(account: String, pw: Secret) -> Result<(),
 
 pub async fn load_api_password_async(account: String) -> Result<Secret, CredError> {
     blocking(move || load_api_password(&account)).await
-}
-
-pub async fn store_sip_password_async(
-    account: String,
-    username: String,
-    pw: Secret,
-) -> Result<(), CredError> {
-    blocking(move || store_sip_password(&account, &username, &pw)).await
 }
 
 pub async fn load_sip_password_async(
@@ -250,10 +245,7 @@ mod tests {
     fn entry_names_follow_the_scheme() {
         assert_eq!(SERVICE, "rusty-teams.phone");
         assert_eq!(api_entry_name("acc1"), "acc1.api");
-        assert_eq!(
-            sip_entry_name("acc1", "123456_main"),
-            "acc1.sip.123456_main"
-        );
+        assert_eq!(sip_entry("acc1", "123456_main"), "acc1.sip.123456_main");
     }
 
     #[test]
@@ -276,13 +268,13 @@ mod tests {
         let sip = Secret::new("sip-pw-fixture".into());
         let result = (|| {
             set(svc, &api_entry_name(account), &api)?;
-            set(svc, &sip_entry_name(account, "sub1"), &sip)?;
+            set(svc, &sip_entry(account, "sub1"), &sip)?;
             assert_eq!(
                 get(svc, &api_entry_name(account)).unwrap().expose(),
                 "api-pw-fixture"
             );
             assert_eq!(
-                get(svc, &sip_entry_name(account, "sub1")).unwrap().expose(),
+                get(svc, &sip_entry(account, "sub1")).unwrap().expose(),
                 "sip-pw-fixture"
             );
             Ok::<_, CredError>(())
@@ -298,6 +290,10 @@ mod tests {
     struct Recorder(std::sync::Mutex<Vec<String>>);
 
     impl SecretStore for Recorder {
+        fn set(&self, _: String, _: Secret) -> SecretFuture {
+            Box::pin(async { Ok(()) })
+        }
+
         fn delete(&self, entry: String) -> SecretFuture {
             self.0.lock().unwrap().push(entry.clone());
             Box::pin(async move {

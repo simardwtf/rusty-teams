@@ -3091,6 +3091,7 @@ phone:
   conversations: Unterhaltungen
   new: Neue Nachricht
   from: Von
+  pick_from: "Wählen Sie die Nummer, von der gesendet wird."
   to: An
   number: Telefonnummer
   invalid: "Geben Sie eine Telefonnummer mit Landesvorwahl ein, zum Beispiel +1 438 555 0100"
@@ -3181,9 +3182,10 @@ phone:
       checking: baresip wird gesucht…
       too_old: "baresip %{found} ist installiert, Version %{need} oder neuer wird benötigt"
       no_account: Für Anrufe wird das VoIP.ms-Konto oben benötigt
-      no_sip_user: Keine Nummer dieses Kontos hat ein SIP-Unterkonto
+      no_sub_account: "Wählen Sie das Unterkonto für Anrufe"
+      no_default_number: "Wählen Sie Ihre Standardnummer"
       no_server: Wählen Sie den SIP-Server für dieses Gerät in den Telefoneinstellungen
-      no_password: Hinterlegen Sie das SIP-Passwort des Unterkontos in den Telefoneinstellungen
+      no_password: Geben Sie das SIP-Passwort des Unterkontos unter der Auswahl ein
       bad_account: Der SIP-Benutzer oder -Server ist ungültig
       profile: Das private Telefonprofil konnte nicht angelegt werden
       registering: Wird registriert…
@@ -3193,6 +3195,25 @@ phone:
       certificate_help: Das Serverzertifikat hat sich geändert oder ist nicht vertrauenswürdig. Anrufe bleiben aus, bis der Server ein gültiges Zertifikat vorlegt.
       check: Erneut prüfen
       start_failed: Die Telefon-Engine konnte nicht gestartet werden
+  choose:
+    title: "Anrufe einrichten"
+    intro: "Noch ist nichts ausgewählt. Wählen Sie das Unterkonto, als das sich dieser Computer anmeldet, Ihre Standardnummer und den Server."
+    sub_account: "Unterkonto"
+    number: "Standardnummer"
+    server: "Server"
+    not_chosen: "Nicht gewählt"
+    loading: "Wird geladen…"
+    no_sms: "%{number} · ohne SMS"
+    number_server: "%{server} · Server Ihrer Nummer"
+    no_sub_accounts: "Dieses VoIP.ms-Konto hat kein Unterkonto. Legen Sie im VoIP.ms-Portal eines an und drücken Sie dann Wiederholen."
+    sub_account_gone: "Das Unterkonto %{account} gibt es in diesem VoIP.ms-Konto nicht mehr. Wählen Sie ein anderes."
+    number_gone: "Die Nummer %{number} steht nicht in Ihrer VoIP.ms-Nummernliste. Wählen Sie eine andere."
+    warn_routed: "Eingehende Anrufe auf diese Nummer klingeln hier nicht: Sie ist an das Unterkonto %{account} geleitet."
+    warn_server: "Eingehende Anrufe auf diese Nummer klingeln hier nicht: Ihr Server ist %{server}."
+    warn_encryption: "Verschlüsselter SIP-Verkehr ist für dieses Unterkonto aus. Die Anmeldung schlägt fehl, bis Sie ihn im VoIP.ms-Portal einschalten."
+    texts_only: "Vorerst nur Textnachrichten"
+    intro_password: "Die drei Auswahlen sind getroffen. Für Anrufe fehlt nur noch das SIP-Passwort des Unterkontos."
+    load_failed: "Die Unterkonten, Nummern oder Server konnten nicht geladen werden"
   notify:
     new_sms: Neue SMS
   settings:
@@ -3216,10 +3237,7 @@ phone:
     pause_detail: Lehnt jede neue ausgehende Nachricht ab, bis die Pause beendet wird.
     calls_title: Anrufe
     sip_server: SIP-Server
-    sip_server_detail: Der VoIP.ms-Server, bei dem sich dieses Gerät registriert, zum Beispiel montreal1.voip.ms. Wird gespeichert, wenn Sie das Feld verlassen.
-    server_list: Serverliste
-    load_servers: Server laden
-    choose_server: Server wählen
+    sip_server_detail: "Nur nötig, wenn sich die Liste oben nicht laden lässt, zum Beispiel montreal1.voip.ms. Wird gespeichert, wenn Sie das Feld verlassen."
     baresip_path: baresip-Programm
     baresip_path_detail: Leer lassen, um PATH und ~/.local/bin zu durchsuchen.
     audio_module: Audiomodul
@@ -3234,7 +3252,7 @@ phone:
     contacts_hint: Ein Name ersetzt die Nummer in Unterhaltungen und Anrufen. Mit der Eingabetaste speichern; ein leerer Name entfernt ihn.
     contacts_empty: Namen lassen sich festlegen, sobald es eine Unterhaltung gibt.
     error:
-      no_sip_user: Keine Nummer dieses Kontos hat ein SIP-Unterkonto
+      no_sip_user: "Wählen Sie zuerst das Unterkonto, dessen SIP-Passwort Sie speichern"
       servers: Die Serverliste konnte nicht geladen werden
       audio_module: "Das Audiomodul ist ein Modulname aus Buchstaben, Ziffern, - und _, etwa pulse oder alsa. Gespeichert wird erst, wenn er gültig ist."
 mailcraft:

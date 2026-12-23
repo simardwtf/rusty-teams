@@ -1,3 +1,4 @@
+mod account_picker;
 mod call_bar;
 mod call_history;
 mod composer;
@@ -28,7 +29,7 @@ use app_widgets::views::app_hooks::{self, PhoneStatus};
 use gpui_kit::*;
 use state::phone::settings::PhoneSettings;
 use tokio::sync::{mpsc, oneshot, watch};
-use worker::{Command, Snapshot};
+use worker::{ChoiceEdit, Choices, Command, Snapshot};
 
 pub use panel::{PhonePanel, PhonePanelEvent};
 
@@ -140,9 +141,17 @@ impl PhoneHub {
         answer
     }
 
-    pub(crate) fn sip_servers(&self) -> Done<Vec<phone_voipms::SipServer>> {
+    /// Sets one account choice on the worker's own settings.
+    pub(crate) fn choose(&self, edit: ChoiceEdit) -> Done {
         let (done, answer) = oneshot::channel();
-        self.request(Command::Servers(done));
+        self.request(Command::Choose(edit, done));
+        answer
+    }
+
+    /// The provider's sub accounts, number routes and SIP servers.
+    pub(crate) fn choices(&self) -> Done<Choices> {
+        let (done, answer) = oneshot::channel();
+        self.request(Command::Choices(done));
         answer
     }
 }
@@ -278,6 +287,24 @@ pub(crate) fn answer_demo_call(cx: &mut App) {
         }
         hub.view.current = live.first().map(|call| call.row.id.clone());
         hub.view.live = live.into();
+        cx.notify();
+    });
+}
+
+/// Layout tests: edits the settings the demo hub shows, as a worker snapshot would.
+#[cfg(test)]
+pub(crate) fn edit_demo_settings(cx: &mut App, edit: impl FnOnce(&mut PhoneSettings)) {
+    hub(cx).update(cx, |hub, cx| {
+        edit(&mut hub.view.settings);
+        cx.notify();
+    });
+}
+
+/// Layout tests: the demo's ringing call is over.
+#[cfg(test)]
+pub(crate) fn end_demo_calls(cx: &mut App) {
+    hub(cx).update(cx, |hub, cx| {
+        hub.view.live = Default::default();
         cx.notify();
     });
 }

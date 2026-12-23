@@ -3091,6 +3091,7 @@ phone:
   conversations: Conversations
   new: New message
   from: From
+  pick_from: "Pick the number to send from."
   to: To
   number: Phone number
   invalid: "Enter a phone number with its country code, for example +1 438 555 0100"
@@ -3181,9 +3182,10 @@ phone:
       checking: Looking for baresip…
       too_old: "baresip %{found} is installed, version %{need} or newer is needed"
       no_account: Calls need the VoIP.ms account above
-      no_sip_user: None of this account's numbers has a SIP sub account
+      no_sub_account: "Choose the sub account for calls"
+      no_default_number: "Choose your default number"
       no_server: Choose the SIP server for this device in the phone settings
-      no_password: Add the SIP password of the sub account in the phone settings
+      no_password: Add the SIP password of the sub account below the choices
       bad_account: The SIP user or server is not valid
       profile: The private phone profile could not be created
       registering: Registering…
@@ -3193,6 +3195,25 @@ phone:
       certificate_help: The server certificate changed or is not trusted. Calls stay off until the server presents a valid certificate.
       check: Check again
       start_failed: The phone engine could not be started
+  choose:
+    title: "Choose how calls work"
+    intro: "Nothing is chosen for you yet. Pick the sub account this computer registers as, your default number and the server."
+    sub_account: "Sub account"
+    number: "Default number"
+    server: "Server"
+    not_chosen: "Not chosen"
+    loading: "Loading…"
+    no_sms: "%{number} · no SMS"
+    number_server: "%{server} · your number's server"
+    no_sub_accounts: "This VoIP.ms account has no sub account. Create one in the VoIP.ms portal, then press Retry."
+    sub_account_gone: "The sub account %{account} is no longer on this VoIP.ms account. Choose another."
+    number_gone: "The number %{number} is not in your VoIP.ms number list. Choose another."
+    warn_routed: "Incoming calls to this number will not ring here: it is routed to the sub account %{account}."
+    warn_server: "Incoming calls to this number will not ring here: its server is %{server}."
+    warn_encryption: "Encrypted SIP traffic is off for this sub account. Registration will fail until you turn it on in the VoIP.ms portal."
+    texts_only: "Texts only for now"
+    intro_password: "The three choices are made. Calls only need the SIP password of the sub account."
+    load_failed: "The sub accounts, numbers or servers could not be loaded"
   notify:
     new_sms: New SMS
   settings:
@@ -3216,10 +3237,7 @@ phone:
     pause_detail: Refuses every new outgoing message until switched off.
     calls_title: Calls
     sip_server: SIP server
-    sip_server_detail: The VoIP.ms server this device registers to, for example montreal1.voip.ms. Saved when you leave the field.
-    server_list: Server list
-    load_servers: Load servers
-    choose_server: Choose a server
+    sip_server_detail: "Only needed when the list above cannot load, for example montreal1.voip.ms. Saved when you leave the field."
     baresip_path: baresip program
     baresip_path_detail: Leave blank to search PATH and ~/.local/bin.
     audio_module: Audio module
@@ -3234,7 +3252,7 @@ phone:
     contacts_hint: A name replaces the number in conversations and calls. Press Enter to save; an empty name removes it.
     contacts_empty: Names can be set once a conversation exists.
     error:
-      no_sip_user: None of this account's numbers has a SIP sub account
+      no_sip_user: "Choose the sub account first, then save its SIP password"
       servers: The server list could not be loaded
       audio_module: "The audio module is a module name of letters, digits, - and _, such as pulse or alsa. Nothing is saved until it is valid."
 mailcraft:

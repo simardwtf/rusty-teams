@@ -6,19 +6,73 @@ use gpui_kit::component::input::InputState;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use phone_core::PhoneNumber;
 use phone_sip::CallId;
 use phone_store::{ConversationId, MessageId};
+use state::phone::account_choice;
 use state::phone::call_model::CallState;
 use state::phone::model::{Banner, RowStatus};
 use state::phone::sync::SyncState;
 use tokio::sync::oneshot;
 
+use super::account_picker::AccountPicker;
 use super::dial_pad::{DialPad, PadMode};
 use super::worker::{CallAction, CallCommand, EMERGENCY};
 use super::{Command, PhoneHub, Snapshot, composer::Composer, install, number_label};
 use crate::{app_state::AppState, i18n::tr, theme};
 
 const CALL_CLOCK_TICK: Duration = Duration::from_secs(1);
+
+/// Whether the setup card asks for the sub account, the number and the server: the account is
+/// connected, one of the three (or the SIP password) is missing and "Texts only for now" was not pressed.
+pub(super) fn asks(view: &Snapshot, texts_only: bool) -> bool {
+    !texts_only
+        && view.connected
+        && (account_choice::missing(&view.settings, &view.numbers).is_some()
+            || view.sip.missing == Some(NO_SIP_PASSWORD))
+}
+
+const NO_SIP_PASSWORD: &str = "phone.calls.setup.no_password";
+
+/// Whether the card's SIP password Save works: a sub account is chosen (the password belongs
+/// to it), something is typed and no save is running.
+pub(super) fn can_save_sip(view: &Snapshot, typed: bool, saving: bool) -> bool {
+    view.settings.sub_account.is_some() && typed && !saving
+}
+
+/// Whether the card shows now. A restart of the call engine (a pick, a saved password) first
+/// resets what the engine said, so the card keeps showing while the new start is in flight
+/// instead of closing and reopening with a new picker.
+pub(super) fn asking(view: &Snapshot, texts_only: bool, was_asking: bool) -> bool {
+    asks(view, texts_only)
+        || (was_asking
+            && !texts_only
+            && view.connected
+            && view.sip.baresip.is_none()
+            && view.sip.missing.is_none())
+}
+
+/// The card's intro: the choices missing, or the SIP password when it is all that is left.
+/// None while a start is in flight or failed for another reason.
+pub(super) fn intro_key(view: &Snapshot) -> Option<&'static str> {
+    if account_choice::missing(&view.settings, &view.numbers).is_some() {
+        Some("phone.choose.intro")
+    } else if view.sip.missing == Some(NO_SIP_PASSWORD) {
+        Some("phone.choose.intro_password")
+    } else {
+        None
+    }
+}
+
+/// The number the header shows: the selected conversation's own, else the default number.
+fn header_number(view: &Snapshot) -> Option<&PhoneNumber> {
+    view.model
+        .conversations()
+        .iter()
+        .find(|row| Some(row.id) == view.selected)
+        .map(|row| &row.own)
+        .or_else(|| account_choice::default_number(&view.settings, &view.numbers).map(|n| &n.e164))
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Section {
@@ -39,6 +93,12 @@ pub struct PhonePanel {
     section: Section,
     pub(super) email: Entity<InputState>,
     pub(super) password: Entity<InputState>,
+    /// The SIP password of the chosen sub account, typed on the setup card.
+    pub(super) sip_password: Entity<InputState>,
+    pub(super) sip_saving: bool,
+    pub(super) sip_error: Option<&'static str>,
+    /// The sub account the typed SIP password was typed for.
+    sub_seen: Option<String>,
     pub(super) saving: bool,
     pub(super) composers: HashMap<ConversationId, Entity<Composer>>,
     pub(super) scroll: ScrollHandle,
@@ -56,6 +116,12 @@ pub struct PhonePanel {
     ticking: bool,
     shown: bool,
     viewing: bool,
+    /// "Texts only for now" was pressed: the card stops asking until the app restarts.
+    pub(super) texts_only: bool,
+    /// The setup card was asking on the last frame (see [`asking`]).
+    pub(super) was_asking: bool,
+    /// The sub account, number and server selects, alive while the setup card shows them.
+    pub(super) picker: Option<Entity<AccountPicker>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -66,11 +132,20 @@ impl PhonePanel {
             .request(Command::Focus(window.is_window_active()));
         let email = cx.new(|cx| InputState::new(window, cx));
         let password = cx.new(|cx| InputState::new(window, cx).masked(true));
+        let sip_password = cx.new(|cx| InputState::new(window, cx).masked(true));
+        let sub_seen = hub.read(cx).view.settings.sub_account.clone();
         let dial_pad = cx.new(|cx| DialPad::new(hub.clone(), PadMode::Dial, window, cx));
         let keypad = cx.new(|cx| DialPad::new(hub.clone(), PadMode::Dtmf, window, cx));
         let subscriptions = vec![
             cx.observe_in(&hub, window, |this, hub, window, cx| {
                 let view = hub.read(cx).view.clone();
+                // A password typed for one sub account is never saved to another.
+                if this.sub_seen != view.settings.sub_account {
+                    this.sub_seen = view.settings.sub_account.clone();
+                    this.sip_password
+                        .update(cx, |input, cx| input.set_value("", window, cx));
+                    this.sip_error = None;
+                }
                 if !view.email.is_empty()
                     && this.email.read(cx).value().is_empty()
                     && !this.email.read(cx).focus_handle(cx).is_focused(window)
@@ -107,6 +182,7 @@ impl PhonePanel {
                 cx.notify();
             }),
             cx.observe(&password, |_, _, cx| cx.notify()),
+            cx.observe(&sip_password, |_, _, cx| cx.notify()),
             cx.observe(&email, |_, _, cx| cx.notify()),
             cx.observe(&dial_pad, |_, _, cx| cx.notify()),
         ];
@@ -116,6 +192,10 @@ impl PhonePanel {
             section: Section::Messages,
             email,
             password,
+            sip_password,
+            sip_saving: false,
+            sip_error: None,
+            sub_seen,
             saving: false,
             composers: HashMap::new(),
             scroll: ScrollHandle::new(),
@@ -130,6 +210,9 @@ impl PhonePanel {
             ticking: false,
             shown: false,
             viewing: false,
+            texts_only: false,
+            was_asking: false,
+            picker: None,
             _subscriptions: subscriptions,
         }
     }
@@ -202,13 +285,7 @@ impl PhonePanel {
     }
 
     fn header(&self, view: &Snapshot, cx: &mut Context<Self>) -> Div {
-        let own = view
-            .model
-            .conversations()
-            .iter()
-            .find(|row| Some(row.id) == view.selected)
-            .map(|row| &row.own)
-            .or_else(|| view.numbers.iter().find(|n| n.sms_enabled).map(|n| &n.e164));
+        let own = header_number(view);
         let color = if !view.ready() {
             theme::red_soft()
         } else if matches!(view.sync, SyncState::Backoff { .. }) {
@@ -269,9 +346,18 @@ impl Render for PhonePanel {
         let view = self.hub.read(cx).view.clone();
         self.tick(&view, cx);
         let narrow = f32::from(window.viewport_size().width) < 850.;
+        self.was_asking = asking(&view, self.texts_only, self.was_asking);
+        let card = self.section == Section::Status || !view.ready() || self.was_asking;
+        // The lists load when the card shows and again each time it reopens.
+        if view.loading || !card || !view.connected {
+            self.picker = None;
+        } else if self.picker.is_none() {
+            let hub = self.hub.clone();
+            self.picker = Some(cx.new(|cx| AccountPicker::new(hub, cx)));
+        }
         let body = if view.loading {
             div().p_4().child(tr("phone.loading")).into_any_element()
-        } else if self.section == Section::Status || !view.ready() {
+        } else if card {
             self.setup(&view, cx).into_any_element()
         } else if self.section == Section::Calls {
             self.calls(&view, cx).into_any_element()
@@ -346,5 +432,148 @@ impl Render for PhonePanel {
             .children(incoming)
             .children(bars)
             .child(body)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PhonePanel, asking, asks, can_save_sip, header_number, intro_key};
+    use crate::phone::worker::demo_snapshot;
+
+    #[test]
+    fn the_header_shows_no_number_without_a_choice() {
+        let mut view = demo_snapshot();
+        view.selected = None;
+        view.settings.default_number = None;
+        assert_eq!(header_number(&view), None);
+        // A number the last sync no longer lists is no choice.
+        view.settings.default_number = Some("+19995550123".into());
+        assert_eq!(header_number(&view), None);
+        let own = view.numbers[0].e164.clone();
+        view.settings.default_number = Some(own.as_e164().to_owned());
+        assert_eq!(header_number(&view), Some(&own));
+        // A selected conversation keeps its own number.
+        let row = view.model.conversations().first().expect("a demo thread");
+        view.selected = Some(row.id);
+        view.settings.default_number = None;
+        assert_eq!(header_number(&view), Some(&row.own));
+    }
+
+    #[test]
+    fn the_panel_asks_until_the_three_are_chosen() {
+        let mut view = demo_snapshot();
+        assert!(!asks(&view, false), "the demo has all three chosen");
+        view.settings.sub_account = None;
+        assert!(asks(&view, false));
+        view.settings.sub_account = Some("100000_demo".into());
+        view.settings.sip_server = None;
+        assert!(asks(&view, false));
+        view.settings.sip_server = Some("one.sip.example.net".into());
+        view.settings.default_number = Some("+19995550123".into());
+        assert!(asks(&view, false), "an unlisted number is not chosen");
+        view.settings.default_number = Some(view.numbers[0].e164.as_e164().to_owned());
+        assert!(!asks(&view, false));
+        // Nothing to choose before an account is connected.
+        view.settings.sub_account = None;
+        view.connected = false;
+        assert!(!asks(&view, false));
+    }
+
+    #[test]
+    fn the_card_stays_while_the_sip_password_is_missing() {
+        let mut view = demo_snapshot();
+        assert!(!asks(&view, false));
+        view.sip.missing = Some("phone.calls.setup.no_password");
+        assert!(asks(&view, false));
+        assert!(!asks(&view, true), "Texts only closes it");
+        view.sip.missing = Some("phone.calls.setup.no_server");
+        assert!(!asks(&view, false), "other reasons are not asked here");
+    }
+
+    #[test]
+    fn the_sip_password_saves_only_for_a_chosen_sub_account() {
+        let mut view = demo_snapshot();
+        view.settings.sub_account = None;
+        assert!(!can_save_sip(&view, true, false), "no sub account");
+        view.settings.sub_account = Some("100000_demo".into());
+        assert!(can_save_sip(&view, true, false));
+        assert!(!can_save_sip(&view, false, false), "nothing typed");
+        assert!(!can_save_sip(&view, true, true), "a save is running");
+    }
+
+    #[test]
+    fn the_card_stays_while_an_engine_restart_is_in_flight() {
+        let mut view = demo_snapshot();
+        // A restart resets what the engine said; the card was open before it.
+        view.sip.baresip = None;
+        view.sip.missing = None;
+        assert!(!asks(&view, false));
+        assert!(
+            asking(&view, false, true),
+            "kept while the start is in flight"
+        );
+        assert!(!asking(&view, false, false), "not opened by a start");
+        assert!(!asking(&view, true, true), "Texts only closes it");
+        view.connected = false;
+        assert!(
+            !asking(&view, false, true),
+            "nothing to ask when disconnected"
+        );
+        // The start reported and nothing is missing: the card closes.
+        let mut view = demo_snapshot();
+        view.sip.baresip = Some(state::phone::setup::BaresipStatus::Found);
+        assert!(!asking(&view, false, true));
+    }
+
+    #[test]
+    fn the_intro_names_what_is_missing() {
+        let mut view = demo_snapshot();
+        view.settings.sub_account = None;
+        assert_eq!(intro_key(&view), Some("phone.choose.intro"));
+        let mut view = demo_snapshot();
+        view.sip.missing = Some("phone.calls.setup.no_password");
+        assert_eq!(intro_key(&view), Some("phone.choose.intro_password"));
+        view.sip.missing = None;
+        assert_eq!(intro_key(&view), None, "a start in flight");
+        view.sip.missing = Some("phone.calls.setup.bad_account");
+        assert_eq!(intro_key(&view), None, "a failed start");
+    }
+
+    #[gpui_kit::test]
+    fn changing_the_sub_account_clears_the_typed_sip_password(cx: &mut gpui_kit::TestAppContext) {
+        use crate::layout_guard::frames::mount;
+        use gpui_kit::VisualTestContext;
+        let (handle, app) = mount(cx);
+        let mut visual = VisualTestContext::from_window(handle, cx);
+        let (panel, mut visual) =
+            visual.add_window_view(|window, cx| PhonePanel::new(app, window, cx));
+        visual.update(|window, cx| {
+            panel.update(cx, |panel, cx| {
+                panel
+                    .sip_password
+                    .update(cx, |input, cx| input.set_value("typed-secret", window, cx));
+            });
+        });
+        visual.update(|_, cx| {
+            assert_eq!(
+                panel.read(cx).sip_password.read(cx).value().as_ref(),
+                "typed-secret"
+            );
+            crate::phone::edit_demo_settings(cx, |settings| {
+                settings.sub_account = Some("200000_other".into());
+            });
+        });
+        visual.run_until_parked();
+        visual.update(|_, cx| {
+            assert!(panel.read(cx).sip_password.read(cx).value().is_empty());
+        });
+    }
+
+    #[test]
+    fn texts_only_stops_the_asking() {
+        let mut view = demo_snapshot();
+        view.settings.sub_account = None;
+        assert!(asks(&view, false));
+        assert!(!asks(&view, true));
     }
 }
