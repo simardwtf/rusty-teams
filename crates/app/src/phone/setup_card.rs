@@ -11,6 +11,8 @@ use state::phone::setup::{
 use state::phone::sync::SyncState;
 use tokio::sync::oneshot;
 
+use super::account_picker::AccountPicker;
+use super::panel::asks;
 use super::worker::{CallCommand, SipView};
 use super::{Command, PhonePanel, PhonePanelEvent, Snapshot, number_label};
 use crate::{
@@ -141,6 +143,52 @@ impl PhonePanel {
             )
     }
 
+    /// The three choices first, so they are the first thing seen after connecting. While one is
+    /// missing the block says so and offers "Texts only for now".
+    fn choose_block(
+        &self,
+        picker: Entity<AccountPicker>,
+        asking: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        v_flex()
+            .w_full()
+            .gap_2()
+            .pb_3()
+            .border_b_1()
+            .border_color(theme::border())
+            .child(
+                div()
+                    .text_size(px(16.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(tr("phone.choose.title")),
+            )
+            .when(asking, |block| {
+                block.child(
+                    div()
+                        .text_color(theme::amber())
+                        .child(tr("phone.choose.intro")),
+                )
+            })
+            .child(picker)
+            .when(asking, |block| {
+                block.child(
+                    h_flex().child(
+                        div()
+                            .debug_selector(|| "shell/islands/main/phone-setup/texts-only".into())
+                            .child(
+                                Button::new("phone-texts-only")
+                                    .label(tr("phone.choose.texts_only"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.texts_only = true;
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
+                )
+            })
+    }
+
     pub(super) fn setup(&self, view: &Snapshot, cx: &mut Context<Self>) -> AnyElement {
         let access = view.access_error();
         // The SMS section only handles the first two steps, independent of the SIP stack.
@@ -182,6 +230,19 @@ impl PhonePanel {
                     .child(tr("phone.setup.invalid")),
             );
         }
+        // While a choice is missing it comes first, the first thing seen after connecting;
+        // afterwards the account's own fields do.
+        let asking = asks(view, self.texts_only);
+        let choose = self
+            .picker
+            .clone()
+            .map(|picker| self.choose_block(picker, asking, cx));
+        let (first, later) = if asking {
+            (choose, None)
+        } else {
+            (None, choose)
+        };
+        card = card.children(first);
         card = card
             .child(
                 div()
@@ -282,6 +343,7 @@ impl PhonePanel {
                         }))
                 }));
         }
+        card = card.children(later);
         card = card.child(self.calls_setup(view, cx));
         card = card.child(
             Button::new("phone-settings")

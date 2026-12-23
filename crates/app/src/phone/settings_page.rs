@@ -8,9 +8,9 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use phone_core::{Secret, SmsPeer};
-use phone_voipms::SipServer;
 use state::phone::settings::{MAX_BACKFILL_DAYS, PhoneSettings, Ringtone};
 
+use super::account_picker::AccountPicker;
 use super::worker::ChoiceEdit;
 use super::{Done, PhoneHub, peer_label};
 use crate::i18n::{tr, tr_with};
@@ -85,10 +85,8 @@ pub struct PhoneView {
     audio_in: Entity<InputState>,
     audio_out: Entity<InputState>,
     aliases: Vec<(SmsPeer, Entity<InputState>)>,
-    servers: Vec<SipServer>,
+    picker: Entity<AccountPicker>,
     server_field: ServerField,
-    /// A server chosen from the list, to be shown in the text field on the next paint.
-    picked: Option<String>,
     /// Saved text settings, written back into the fields on the next paint so a clamped or
     /// unreadable value shows what was stored.
     refresh: Option<PhoneSettings>,
@@ -127,9 +125,11 @@ impl PhoneView {
             audio_in: text_input(&settings.audio_device_in, window, cx),
             audio_out: text_input(&settings.audio_device_out, window, cx),
             aliases: Vec::new(),
-            servers: Vec::new(),
+            picker: {
+                let hub = hub.clone();
+                cx.new(|cx| AccountPicker::new(hub, cx))
+            },
             server_field: ServerField::new(settings.sip_server.as_deref().unwrap_or("")),
-            picked: None,
             refresh: None,
             confirm_remove: false,
             status: None,
@@ -304,23 +304,6 @@ impl PhoneView {
             self.refresh = Some(settings);
             cx.notify();
         }
-    }
-
-    fn load_servers(&mut self, cx: &mut Context<Self>) {
-        let answer = self.hub.read(cx).choices();
-        cx.spawn(async move |this, cx| {
-            if let Ok(result) = answer.await {
-                let _ = this.update(cx, |this, cx| match result {
-                    Ok(choices) => {
-                        this.servers = choices.servers;
-                        this.status = None;
-                        cx.notify();
-                    }
-                    Err(key) => this.report(Err(key), cx),
-                });
-            }
-        })
-        .detach();
     }
 
     /// A SIP secret is typed masked and never revealed into a selectable field.
@@ -533,37 +516,6 @@ impl PhoneView {
 
     fn calls_section(&self, settings: &PhoneSettings, cx: &mut Context<Self>) -> Div {
         let view = cx.entity();
-        let current = settings.sip_server.clone().unwrap_or_default();
-        let choices = self
-            .servers
-            .iter()
-            .map(|server| {
-                let (view, hostname) = (view.clone(), server.hostname.clone());
-                let label = format!("{} ({})", server.name, server.hostname);
-                Choice::new(label, hostname == current, move |cx| {
-                    let hostname = hostname.clone();
-                    view.update(cx, |this, cx| {
-                        let answer = this
-                            .hub
-                            .read(cx)
-                            .choose(ChoiceEdit::Server(hostname.clone()));
-                        // The field shows the pick only once the worker accepted it.
-                        cx.spawn(async move |this, cx| {
-                            if let Ok(result) = answer.await {
-                                let _ = this.update(cx, |this, cx| {
-                                    if result.is_ok() {
-                                        this.server_field.typed(&hostname);
-                                        this.picked = Some(hostname);
-                                    }
-                                    this.report(result, cx)
-                                });
-                            }
-                        })
-                        .detach();
-                    })
-                })
-            })
-            .collect();
         let ringtone = settings.ringtone;
         let ringtone_choices = [Ringtone::Baresip, Ringtone::Silent]
             .into_iter()
@@ -579,32 +531,17 @@ impl PhoneView {
         v_flex()
             .w_full()
             .child(caption(tr("phone.settings.calls_title")))
+            .child(
+                div()
+                    .w_full()
+                    .px(px(ROW_INSET))
+                    .pb(px(6.))
+                    .child(self.picker.clone()),
+            )
             .child(stacked_field(
                 tr("phone.settings.sip_server"),
                 tr("phone.settings.sip_server_detail"),
                 Input::new(&self.sip_server),
-            ))
-            .child(control_row(
-                tr("phone.settings.server_list"),
-                "",
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .child(
-                        text_button(
-                            "phone-settings-load-servers",
-                            tr("phone.settings.load_servers"),
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| this.load_servers(cx))),
-                    )
-                    .when(!self.servers.is_empty(), |row| {
-                        row.child(select(
-                            "phone-settings-sip-server",
-                            tr("phone.settings.choose_server"),
-                            false,
-                            choices,
-                        ))
-                    }),
             ))
             .child(stacked_field(
                 tr("phone.settings.baresip_path"),
@@ -676,10 +613,6 @@ fn ringtone_label(ringtone: Ringtone) -> String {
 impl Render for PhoneView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.conceal_sip_secret(window, cx);
-        if let Some(host) = self.picked.take() {
-            self.sip_server
-                .update(cx, |input, cx| input.set_value(host, window, cx));
-        }
         if let Some(stored) = self.refresh.take() {
             self.refresh_fields(&stored, window, cx);
         }

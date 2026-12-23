@@ -1,3 +1,4 @@
+mod account_picker;
 mod call_bar;
 mod call_history;
 mod composer;
@@ -286,6 +287,24 @@ pub(crate) fn answer_demo_call(cx: &mut App) {
         }
         hub.view.current = live.first().map(|call| call.row.id.clone());
         hub.view.live = live.into();
+        cx.notify();
+    });
+}
+
+/// Layout tests: edits the settings the demo hub shows, as a worker snapshot would.
+#[cfg(test)]
+pub(crate) fn edit_demo_settings(cx: &mut App, edit: impl FnOnce(&mut PhoneSettings)) {
+    hub(cx).update(cx, |hub, cx| {
+        edit(&mut hub.view.settings);
+        cx.notify();
+    });
+}
+
+/// Layout tests: the demo's ringing call is over.
+#[cfg(test)]
+pub(crate) fn end_demo_calls(cx: &mut App) {
+    hub(cx).update(cx, |hub, cx| {
+        hub.view.live = Default::default();
         cx.notify();
     });
 }

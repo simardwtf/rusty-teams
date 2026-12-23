@@ -6,19 +6,40 @@ use gpui_kit::component::input::InputState;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use phone_core::PhoneNumber;
 use phone_sip::CallId;
 use phone_store::{ConversationId, MessageId};
+use state::phone::account_choice;
 use state::phone::call_model::CallState;
 use state::phone::model::{Banner, RowStatus};
 use state::phone::sync::SyncState;
 use tokio::sync::oneshot;
 
+use super::account_picker::AccountPicker;
 use super::dial_pad::{DialPad, PadMode};
 use super::worker::{CallAction, CallCommand, EMERGENCY};
 use super::{Command, PhoneHub, Snapshot, composer::Composer, install, number_label};
 use crate::{app_state::AppState, i18n::tr, theme};
 
 const CALL_CLOCK_TICK: Duration = Duration::from_secs(1);
+
+/// Whether the setup card asks for the sub account, the number and the server: the account is
+/// connected, one of the three is missing and "Texts only for now" was not pressed.
+pub(super) fn asks(view: &Snapshot, texts_only: bool) -> bool {
+    !texts_only
+        && view.connected
+        && account_choice::missing(&view.settings, &view.numbers).is_some()
+}
+
+/// The number the header shows: the selected conversation's own, else the default number.
+fn header_number(view: &Snapshot) -> Option<&PhoneNumber> {
+    view.model
+        .conversations()
+        .iter()
+        .find(|row| Some(row.id) == view.selected)
+        .map(|row| &row.own)
+        .or_else(|| account_choice::default_number(&view.settings, &view.numbers).map(|n| &n.e164))
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Section {
@@ -56,6 +77,10 @@ pub struct PhonePanel {
     ticking: bool,
     shown: bool,
     viewing: bool,
+    /// "Texts only for now" was pressed: the card stops asking until the app restarts.
+    pub(super) texts_only: bool,
+    /// The sub account, number and server selects, alive while the setup card shows them.
+    pub(super) picker: Option<Entity<AccountPicker>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -130,6 +155,8 @@ impl PhonePanel {
             ticking: false,
             shown: false,
             viewing: false,
+            texts_only: false,
+            picker: None,
             _subscriptions: subscriptions,
         }
     }
@@ -202,13 +229,7 @@ impl PhonePanel {
     }
 
     fn header(&self, view: &Snapshot, cx: &mut Context<Self>) -> Div {
-        let own = view
-            .model
-            .conversations()
-            .iter()
-            .find(|row| Some(row.id) == view.selected)
-            .map(|row| &row.own)
-            .or_else(|| view.numbers.iter().find(|n| n.sms_enabled).map(|n| &n.e164));
+        let own = header_number(view);
         let color = if !view.ready() {
             theme::red_soft()
         } else if matches!(view.sync, SyncState::Backoff { .. }) {
@@ -269,9 +290,17 @@ impl Render for PhonePanel {
         let view = self.hub.read(cx).view.clone();
         self.tick(&view, cx);
         let narrow = f32::from(window.viewport_size().width) < 850.;
+        let card = self.section == Section::Status || !view.ready() || asks(&view, self.texts_only);
+        // The lists load when the card shows and again each time it reopens.
+        if view.loading || !card || !view.connected {
+            self.picker = None;
+        } else if self.picker.is_none() {
+            let hub = self.hub.clone();
+            self.picker = Some(cx.new(|cx| AccountPicker::new(hub, cx)));
+        }
         let body = if view.loading {
             div().p_4().child(tr("phone.loading")).into_any_element()
-        } else if self.section == Section::Status || !view.ready() {
+        } else if card {
             self.setup(&view, cx).into_any_element()
         } else if self.section == Section::Calls {
             self.calls(&view, cx).into_any_element()
@@ -346,5 +375,58 @@ impl Render for PhonePanel {
             .children(incoming)
             .children(bars)
             .child(body)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{asks, header_number};
+    use crate::phone::worker::demo_snapshot;
+
+    #[test]
+    fn the_header_shows_no_number_without_a_choice() {
+        let mut view = demo_snapshot();
+        view.selected = None;
+        view.settings.default_number = None;
+        assert_eq!(header_number(&view), None);
+        // A number the last sync no longer lists is no choice.
+        view.settings.default_number = Some("+19995550123".into());
+        assert_eq!(header_number(&view), None);
+        let own = view.numbers[0].e164.clone();
+        view.settings.default_number = Some(own.as_e164().to_owned());
+        assert_eq!(header_number(&view), Some(&own));
+        // A selected conversation keeps its own number.
+        let row = view.model.conversations().first().expect("a demo thread");
+        view.selected = Some(row.id);
+        view.settings.default_number = None;
+        assert_eq!(header_number(&view), Some(&row.own));
+    }
+
+    #[test]
+    fn the_panel_asks_until_the_three_are_chosen() {
+        let mut view = demo_snapshot();
+        assert!(!asks(&view, false), "the demo has all three chosen");
+        view.settings.sub_account = None;
+        assert!(asks(&view, false));
+        view.settings.sub_account = Some("100000_demo".into());
+        view.settings.sip_server = None;
+        assert!(asks(&view, false));
+        view.settings.sip_server = Some("one.sip.example.net".into());
+        view.settings.default_number = Some("+19995550123".into());
+        assert!(asks(&view, false), "an unlisted number is not chosen");
+        view.settings.default_number = Some(view.numbers[0].e164.as_e164().to_owned());
+        assert!(!asks(&view, false));
+        // Nothing to choose before an account is connected.
+        view.settings.sub_account = None;
+        view.connected = false;
+        assert!(!asks(&view, false));
+    }
+
+    #[test]
+    fn texts_only_stops_the_asking() {
+        let mut view = demo_snapshot();
+        view.settings.sub_account = None;
+        assert!(asks(&view, false));
+        assert!(!asks(&view, true));
     }
 }

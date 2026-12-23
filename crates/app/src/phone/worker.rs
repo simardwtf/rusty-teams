@@ -481,6 +481,7 @@ fn load(demo: bool) -> phone_store::Result<(PhoneStore, Snapshot)> {
         // Chosen, not stored: the demo's calls and screenshots work from the start.
         view.settings.sub_account = Some(DEMO_SIP_USER.into());
         view.settings.default_number = Some(demo::own_number().as_e164().to_owned());
+        view.settings.sip_server = demo_servers().first().map(|server| server.hostname.clone());
         view.selected = store
             .list_conversations(DEFAULT_ACCOUNT)?
             .first()
@@ -522,6 +523,14 @@ pub(super) fn demo_snapshot() -> Snapshot {
     let (store, mut view) = load(true).expect("demo data");
     view.loading = false;
     view.connected = true;
+    // What the first sync of the demo provider lists.
+    view.numbers = vec![ProviderNumber {
+        e164: demo::own_number(),
+        provider_ref: "demo".into(),
+        sms_enabled: true,
+        sip_username: Some(DEMO_SIP_USER.into()),
+    }]
+    .into();
     view.model = Arc::new(
         build_model(
             &store,
