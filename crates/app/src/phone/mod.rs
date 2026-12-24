@@ -343,6 +343,34 @@ pub(crate) fn answer_demo_call(cx: &mut App) {
     });
 }
 
+/// Layout tests: the hub shows `answered` calls that are up (the first is the current one) and
+/// `ringing` calls that ring, all of the demo's caller.
+#[cfg(test)]
+pub(crate) fn set_demo_calls(cx: &mut App, answered: usize, ringing: usize) {
+    use state::phone::call_model::CallState;
+    hub(cx).update(cx, |hub, cx| {
+        let template = worker::demo_snapshot().live[0].clone();
+        let live: Vec<_> = (0..answered + ringing)
+            .map(|index| {
+                let mut call = template.clone();
+                call.row.id =
+                    phone_sip::CallId::new(&format!("demo-call-{index}")).expect("a call id");
+                call.row.state = if index < answered {
+                    CallState::Established {
+                        since: chrono::Utc::now(),
+                    }
+                } else {
+                    CallState::Incoming
+                };
+                call
+            })
+            .collect();
+        hub.view.current = (answered > 0).then(|| live[0].row.id.clone());
+        hub.view.live = live.into();
+        cx.notify();
+    });
+}
+
 /// Layout tests: edits the settings the demo hub shows, as a worker snapshot would.
 #[cfg(test)]
 pub(crate) fn edit_demo_settings(cx: &mut App, edit: impl FnOnce(&mut PhoneSettings)) {
