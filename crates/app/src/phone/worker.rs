@@ -1204,6 +1204,7 @@ impl Worker {
 
     async fn command(&mut self, command: Command) -> ResultUi<()> {
         match command {
+            // `run_with` ends its loop on Quit before a command is run; the arm completes the match.
             Command::Quit => return Ok(()),
             Command::Choices(reply) => {
                 self.choices(reply);
@@ -1339,6 +1340,9 @@ pub(super) async fn run(
     run_with(demo, commands, updates, engine_starter(), secrets, None).await;
 }
 
+/// How long a quit waits for a call engine start that is still in flight.
+const QUIT_START_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+
 async fn run_with(
     demo: bool,
     mut commands: mpsc::UnboundedReceiver<Command>,
@@ -1448,8 +1452,13 @@ async fn run_with(
             worker.view.error = Some(error);
         }
     }
-    if let Some(start) = worker.starting.take() {
-        start.abort();
+    // A start in flight may be about to bring baresip up: it gets a moment to finish, so that
+    // its calls are stopped with the others; one that hangs (a keyring prompt) is cut off.
+    if let Some(mut start) = worker.starting.take() {
+        match tokio::time::timeout(QUIT_START_WAIT, &mut start).await {
+            Ok(outcome) => worker.call_engine_started(outcome),
+            Err(_) => start.abort(),
+        }
     }
     worker.stop_calls().await;
     worker.stop().await;
@@ -1731,6 +1740,37 @@ mod tests {
             rig.call(CallCommand::RetrySip).await;
             assert_eq!(starts.load(Ordering::SeqCst), 2);
             assert!(!rig.views.borrow().sip.running);
+        }
+
+        #[tokio::test]
+        async fn a_start_that_ends_just_after_quit_gets_its_calls_stopped() {
+            let engines = Engines::default();
+            let started = Arc::new(AtomicUsize::new(0));
+            let (inner, counted) = (fake_starter(engines.clone()), started.clone());
+            // The engine comes up 300 ms after the start began.
+            let starter: CallStarter = Arc::new(move |request| {
+                counted.fetch_add(1, Ordering::SeqCst);
+                let start = inner(request);
+                Box::pin(async move {
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                    start.await
+                })
+            });
+            let rig = Rig::start(starter);
+            while started.load(Ordering::SeqCst) == 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            rig.commands.send(Command::Quit).unwrap();
+            tokio::time::timeout(Duration::from_secs(10), rig.task)
+                .await
+                .expect("the worker ended")
+                .unwrap();
+            let engines = engines.lock().unwrap();
+            assert!(!engines.is_empty(), "the start was waited for, not aborted");
+            assert!(
+                engines.iter().all(|(events, _)| events.is_closed()),
+                "the engine that came up was shut down"
+            );
         }
 
         #[tokio::test]
