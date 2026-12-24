@@ -72,6 +72,7 @@ fn config_has_only_the_listed_keys() {
         "account.so",
         "menu.so",
         "srtp.so",
+        "g722.so",
         "g711.so",
         "opus.so",
         "alsa.so",
