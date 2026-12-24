@@ -1,5 +1,5 @@
 // Decisions from the capability probe (Task 1 Steps 5 and 6, spec 7.2). Values marked `pending probe run`
-// are conservative defaults until the owner has run `teams-probe files-caps` and `--scratch` on a real account.
+// are conservative defaults until `teams-probe files-caps` and `--scratch` have run on a real account.
 //
 // - Scope name per call family: drive calls (`/me/drive`, `/drives/...`, uploads, search) use
 //   `FILES_SCOPE_NAME`; site calls (`/sites`, `/me/followedSites`) use `SITES_SCOPE_NAME`.

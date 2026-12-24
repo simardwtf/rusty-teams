@@ -326,7 +326,7 @@ let sharpMod; try { sharpMod = createRequire(`${process.env.WARDEN_WORKER_DIR}/t
     // PNG decode cost for the frame Teams would decode
     let decode = null;
     if (sharpMod && g.lastFrame) { const buf = Buffer.from(g.lastFrame.data, 'base64'); const ts = []; for (let i = 0; i < 20; i++) { const t = performance.now(); await sharpMod(buf).raw().toBuffer(); ts.push(performance.now() - t); } decode = { ...stats(ts), bytes: buf.length, size: dims(g.lastFrame.data) }; }
-    const r = { scale, keys: stats(keys), clicks: stats(clicks), hover: stats(hover), all: stats([...keys, ...clicks, ...hover]), frames: g.frames - f0, chromeCpuSecPerWallSec: +(cpu / secs).toFixed(2), loadavgBefore: la0, loadavgAfter: la1, nproc: 16, pngDecodeMs: decode };
+    const r = { scale, keys: stats(keys), clicks: stats(clicks), hover: stats(hover), all: stats([...keys, ...clicks, ...hover]), frames: g.frames - f0, chromeCpuSecPerWallSec: +(cpu / secs).toFixed(2), loadavgBefore: la0, loadavgAfter: la1, pngDecodeMs: decode };
     facts['latency' + scale] = r;
     if (r.all.p95 > 100) throw new Error('p95 over 100 ms: ' + JSON.stringify(r));
     return r;
@@ -362,7 +362,7 @@ facts.dialogsOpened = g.events.filter((e) => e.kind === 'Page.javascriptDialogOp
 facts.targetsCreated = g.events.filter((e) => e.kind === 'Target.targetCreated').map((e) => e.params.targetInfo.type + ':' + e.params.targetInfo.url.replace(/[?#].*/, ''));
 facts.failedRequests = [...failedReqs];
 { let kb = 0; for (const p of chromePids()) { try { kb += +readFileSync(`/proc/${p}/smaps_rollup`, 'utf8').match(/Pss:\s+(\d+)/)[1]; } catch {} } facts.chromePssMB = Math.round(kb / 1024); facts.chromeProcesses = chromePids().length; }
-const out = { scale: SCALE, results, facts, when: new Date().toISOString(), chrome: '159.0.8154.112' };
+const out = { scale: SCALE, results, facts, when: new Date().toISOString() };
 writeFileSync(`${ROOT}/result-s${SCALE}.json`, JSON.stringify(out, null, 2));
 console.log('\nSUMMARY'); for (const r of results) console.log(r.ok ? 'PASS' : 'FAIL', r.name);
 await g.close();

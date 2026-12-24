@@ -6,7 +6,7 @@
 
 **Architecture:** Four new crates. `phone-core` (types, number normalisation, emergency block, SMS rules, provider traits, secret scrubbing; no network, no GPUI), `phone-store` (own SQLite file `<local data dir>/phone/phone.db`, own migrations), `phone-voipms` (REST client implementing `SmsProvider`), `phone-sip` (baresip detection, private profile, netstring `ctrl_tcp` codec, supervisor). App-wide singletons in `crates/app-state/src/phone/` (credentials, sync service, view models); views in `crates/app/src/phone/` and a settings page.
 
-**Tech Stack:** Rust 2024, tokio (workspace features), rusqlite 0.37 (bundled, as `store`), reqwest 0.13 (`rustls`, `form`, `json`, as `chatsvc`), keyring 3 (as `app-state`), serde_json, chrono, GPUI (vendored); baresip as an external binary (distro 1.1.0 on the dev machine).
+**Tech Stack:** Rust 2024, tokio (workspace features), rusqlite 0.37 (bundled, as `store`), reqwest 0.13 (`rustls`, `form`, `json`, as `chatsvc`), keyring 3 (as `app-state`), serde_json, chrono, GPUI (vendored); baresip as an external binary (distro package, 1.1.0).
 
 **Spec:** `docs/specs/2026-12-17-phone-voipms-design.md` (read it first; section numbers below refer to it).
 
@@ -17,7 +17,7 @@
 - **Shared files** (also edited by other projects): `crates/app/src/views/sidebar.rs`, `crates/app/src/views/shell.rs`, `crates/app-base/locales/en.yml`, `crates/app-base/locales/de.yml`, `crates/app-state/src/lib.rs`, `crates/app/src/settings/{mod.rs,nav.rs}`, root `Cargo.toml` (`members`), the callers of `notify::rules::in_call`. **Rebase rule:** keep each edit to added lines in one contiguous block (new enum variant, new match arms, new `mod` line, new keys appended at the end of the locale files); on conflict keep both sides, never reorder or reformat upstream lines; run `cargo build -p app` after every rebase.
 - Secrets (API password, SIP password) live only in the OS keyring: service `rusty-teams.phone`, entries `<account_id>.api` and `<account_id>.sip.<username>`, behind `store::keyring_lock` / `store::try_keyring_lock` exactly like `crates/app-state/src/caldav_credentials.rs`. Never in argv, env, logs, error strings, `phone.db`, fixtures or screenshots. The only file that may hold the SIP password is baresip's 0600 `accounts` file, and only until registration (Task 13).
 - No real account data anywhere in code, fixtures, logs or screenshots: numbers from the fictional range `+1 438 555 0100`–`0199`, user `owner@example.com`, addresses from `192.0.2.0/24`. UI checks use `--demo`.
-- **Real-account checks need the owner's explicit yes in the conversation, recorded in the task report, every time.** Only the owner's own numbers; read-only methods first; test messages deleted afterwards. Without the yes the step is skipped and reported as skipped.
+- **Real-account checks need the owner's explicit yes in the conversation, recorded in the task report, every time.** Only the account holder's own numbers; read-only methods first; test messages deleted afterwards. Without the yes the step is skipped and reported as skipped.
 - Nothing is sent automatically twice: no automatic resend of an SMS in state `Unknown`, ever.
 - Emergency numbers are refused before any dial reaches baresip; incoming calls are not affected.
 - baresip is detected, never bundled; it runs only with `-f <private profile>`; `ctrl_tcp` listens on `127.0.0.1` only. Child env: inherit minus `TEAMS_*`.
@@ -39,7 +39,7 @@
 
 **Domain skills:** engineer. **Files:** the two docs only.
 
-- [ ] **Step 1: Worktree.** In `~/src/rusty-teams`: `git fetch origin upstream`, `git worktree add -b phone-voipms ~/src/rusty-teams-phone origin/main`. Expected: `git -C ~/src/rusty-teams-phone branch --show-current` prints `phone-voipms`.
+- [ ] **Step 1: Worktree.** In the main checkout: `git fetch origin upstream`, `git worktree add -b phone-voipms ../rusty-teams-phone origin/main`. Expected: `git -C ../rusty-teams-phone branch --show-current` prints `phone-voipms`.
 - [ ] **Step 2: Docs in.** Copy the spec and this plan into the worktree; `git add docs/specs/2026-12-17-phone-voipms-design.md docs/plans/2026-12-17-phone-voipms.md`; commit `docs: phone rail design and plan`.
 - [ ] **Step 3: Baseline.** `cargo test -p store keyring` and `cargo build -p app`. Expected: both pass; if `app` does not build, stop and report (Tasks 10, 15–17 need it). Record commands and results.
 - [ ] **Step 4: Push** `git push -u origin phone-voipms`.
@@ -48,12 +48,12 @@
 
 **Domain skills:** engineer. **Files:** Create `docs/specs/2026-12-17-phone-voipms-spike-notes.md` (section "VoIP.ms"), `crates/phone-voipms/tests/fixtures/` will receive the redacted responses in Task 6 (keep them in the notes until then).
 
-This is the project's first deliverable: a report of what the account allows. **Stop condition:** if the account cannot list its DIDs with SMS status, cannot `sendSMS`/`getSMS` through the REST API, or the allowlist does not accept the owner's DDNS hostname, stop and report to the owner before Task 4.
+This is the project's first deliverable: a report of what the account allows. **Stop condition:** if the account cannot list its DIDs with SMS status, cannot `sendSMS`/`getSMS` through the REST API, or the allowlist does not accept a DDNS hostname, stop and report to the owner before Task 4.
 
-- [ ] **Step 1: Documentation.** Read VoIP.ms's API reference (portal: Main Menu → SOAP and REST/JSON API, and `https://voip.ms/m/apidocs.php`; ask the owner to export the page if it needs a login). For `getIP`, `getDIDsInfo`, `getSMS`, `sendSMS`, `deleteSMS`, `getServersInfo`, `getSubAccounts`, `getCDR`, `getMMS`, `sendMMS` record: parameters, response fields, status strings (`success`, `no_sms`, `ip_not_enabled`, `invalid_credentials`, others), date format and time zone of `from`/`to` and of returned `date`, the `type` values for received/sent, the SMS-enabled flag in `getDIDsInfo`, number formats (10-digit vs E.164), international SMS, whether over-160 text is split, rejected or truncated, the daily limit, any rate limit, and whether POST is accepted. Write each as a row "fact — source (doc URL or observed)".
-- [ ] **Step 2: Owner consent.** Ask: "May I run `getIP` and `getDIDsInfo` (read-only) against your VoIP.ms account now? You type the API password; it is not stored." Record the answer. No yes → skip Steps 3–4, mark the related facts "doc only".
-- [ ] **Step 3: Read-only calls, owner at the keyboard.** The owner runs, for each method, `read -rs P; printf %s "$P" | curl -sS --fail-with-body https://voip.ms/api/v1/rest.php --data-urlencode api_username=<email> --data-urlencode api_password@- --data-urlencode method=getIP; unset P` (POST form), then the same with `--get` (GET) — the password never appears in argv or history. Repeat with `method=getDIDsInfo`. Then once from an address that is not on the allowlist (phone hotspot) for `getDIDsInfo` to observe the `ip_not_enabled` body. Record status, field names and shapes; replace numbers, emails and IPs with the fictional values from Global Constraints.
-- [ ] **Step 4: DDNS.** With the owner, record the allowlist entry type in use and whether a hostname is accepted; note the observed re-resolve delay if the address changed during the spike (else "not observed").
+- [ ] **Step 1: Documentation.** Read VoIP.ms's API reference (portal: Main Menu → SOAP and REST/JSON API, and `https://voip.ms/m/apidocs.php`; if it needs a login, someone with an account exports the page). For `getIP`, `getDIDsInfo`, `getSMS`, `sendSMS`, `deleteSMS`, `getServersInfo`, `getSubAccounts`, `getCDR`, `getMMS`, `sendMMS` record: parameters, response fields, status strings (`success`, `no_sms`, `ip_not_enabled`, `invalid_credentials`, others), date format and time zone of `from`/`to` and of returned `date`, the `type` values for received/sent, the SMS-enabled flag in `getDIDsInfo`, number formats (10-digit vs E.164), international SMS, whether over-160 text is split, rejected or truncated, the daily limit, any rate limit, and whether POST is accepted. Write each as a row "fact — source (doc URL or observed)".
+- [ ] **Step 2: Consent.** Ask the account holder: "May I run `getIP` and `getDIDsInfo` (read-only) against your VoIP.ms account now? You type the API password; it is not stored." Record the answer. No yes → skip Steps 3–4, mark the related facts "doc only".
+- [ ] **Step 3: Read-only calls, account holder at the keyboard.** The account holder runs, for each method, `read -rs P; printf %s "$P" | curl -sS --fail-with-body https://voip.ms/api/v1/rest.php --data-urlencode api_username=<email> --data-urlencode api_password@- --data-urlencode method=getIP; unset P` (POST form), then the same with `--get` (GET) — the password never appears in argv or history. Repeat with `method=getDIDsInfo`. Then once from an address that is not on the allowlist (phone hotspot) for `getDIDsInfo` to observe the `ip_not_enabled` body. Record status, field names and shapes; replace numbers, emails and IPs with the fictional values from Global Constraints.
+- [ ] **Step 4: DDNS.** Record whether the allowlist accepts a hostname; note the observed re-resolve delay if the address changed during the spike (else "not observed").
 - [ ] **Step 5: Constants.** Fix `SMS_MAX_CHARS` (160 unless Step 1 shows otherwise), `SMS_DAILY_LIMIT` (100 unless the account shows otherwise), the time zone rule for date parameters, and GET vs POST. Commit `docs(phone): voip.ms spike notes`.
 
 ### Task 3: Spike — baresip 1.1.0 control channel and SRTP over TLS
@@ -62,7 +62,7 @@ This is the project's first deliverable: a report of what the account allows. **
 
 No real credentials and no VoIP.ms registration in this task. Every run uses `P=$(mktemp -d)` as the profile; `~/.baresip` is never created or read.
 
-- [ ] **Step 1: Install and version.** With the owner's yes, `sudo apt install baresip` (distro package); `baresip -h` and `dpkg -s baresip | grep Version`. List modules shipped (`dpkg -L baresip | grep '\.so$'`): `ctrl_tcp`, `ctrl_dbus`, `stdio`, `srtp`, `account`, audio modules.
+- [ ] **Step 1: Install and version.** With the owner's yes, install the distro package (for example `sudo apt install baresip`); `baresip -h` and `dpkg -s baresip | grep Version`. List modules shipped (`dpkg -L baresip | grep '\.so$'`): `ctrl_tcp`, `ctrl_dbus`, `stdio`, `srtp`, `account`, audio modules.
 - [ ] **Step 2: Minimal private profile.** Write `$P/config` with explicit `module` lines only (`ctrl_tcp.so`, `account.so`, `srtp.so`, `g711.so`, `opus.so` and the distro's default audio module; no `stdio`, no `menu` hotkeys, no ICE), `ctrl_tcp_listen 127.0.0.1:0` and an empty `$P/accounts`; run `baresip -f $P` under `strace -f -e trace=openat` and record every file it opens or creates in `$P` and whether anything under `$HOME/.baresip` is touched. Record whether port `0` is accepted and how the bound port is reported (stdout line text); if not, record the error for a fixed port.
 - [ ] **Step 3: Commands and events.** Over the control port send netstrings (`printf '27:{"command":"help","token":"1"},' | nc 127.0.0.1 <port>`) and record: framing, response shape (`response`, `ok`, `data`, `token`), the exact names for dial, accept/answer, hangup, hold, resume, mute, send DTMF, `uanew`/`uadel`, `reginfo`, `quit`, and the event JSON (`class`, `type`, `param`, call id field) for register OK/fail, incoming, ringing, established, closed (with reason), DTMF. Also check whether 1.1.0 has a non-TCP control module usable from the app (`ctrl_dbus`, unix socket); record but do not switch.
 - [ ] **Step 4: TLS + SRTP without credentials.** Two throwaway profiles A and B on loopback, B listening on TLS with a self-signed certificate (`openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj /CN=localhost`), A dialling `sip:b@127.0.0.1:<port>;transport=tls` with `mediaenc=srtp-mand`: record whether the call establishes, whether a call without SRTP is refused, and whether A verifies B's certificate (a self-signed B must fail unless `sip_cafile` trusts it; record the config key that controls verification).
@@ -207,14 +207,14 @@ No real credentials and no VoIP.ms registration in this task. Every run uses `P=
 - [ ] **Step 4: Run** → PASS; `cargo build -p app`; `cargo run -p app -- --demo` and `scripts/headless-shot.sh "$(mktemp --suffix=.png)"` with the Phone rail open and with the setup card; note both paths.
 - [ ] **Step 5: Commit** `feat(app): phone rail with sms conversations`.
 
-### Task 11: Real-account SMS check (owner consent)
+### Task 11: Real-account SMS check (with consent)
 
 **Files:** none (report only).
 
-- [ ] **Step 1: Ask** the owner: "May I store your VoIP.ms API password in the keyring through the setup card and send ONE SMS from your DID to your own mobile number, then delete it?" Record the answer; no yes → skip and report.
-- [ ] **Step 2: Run** the app (`cargo run -p app`) with the owner entering the credentials; confirm the Status section shows the DIDs and SMS-enabled flags. Send one SMS (`test 1`) to the owner's own number; owner replies `ok` from the phone.
-- [ ] **Step 3: Observe:** outgoing row → `Sent` with a provider id; the reply arrives within one poll; restarting the app shows both without duplicates; `grep -rF` the app log dir and `phone.db` (`sqlite3 … .dump`) for the API password → no match (owner types the grep pattern; it is not echoed).
-- [ ] **Step 4: Clean up:** delete both messages via `deleteSMS` (if Task 2 confirmed it) or in the portal by the owner; report what ran, with numbers masked.
+- [ ] **Step 1: Ask** the account holder: "May I store your VoIP.ms API password in the keyring through the setup card and send ONE SMS from your DID to your own mobile number, then delete it?" Record the answer; no yes → skip and report.
+- [ ] **Step 2: Run** the app (`cargo run -p app`) with the account holder entering the credentials; confirm the Status section shows the DIDs and SMS-enabled flags. Send one SMS (`test 1`) to the account holder's own number, and reply `ok` from that phone.
+- [ ] **Step 3: Observe:** outgoing row → `Sent` with a provider id; the reply arrives within one poll; restarting the app shows both without duplicates; `grep -rF` the app log dir and `phone.db` (`sqlite3 … .dump`) for the API password → no match (the account holder types the grep pattern; it is not echoed).
+- [ ] **Step 4: Clean up:** delete both messages via `deleteSMS` (if Task 2 confirmed it) or in the portal; report what ran, with numbers masked.
 
 ### Task 12: phone-sip — detection, private profile, netstring codec, fake baresip
 
@@ -316,13 +316,13 @@ No real credentials and no VoIP.ms registration in this task. Every run uses `P=
 - [ ] **Step 2–4:** run → FAIL; implement; → PASS; layout guard and one `--demo` screenshot.
 - [ ] **Step 5: Commit** `feat(phone): settings page`.
 
-### Task 18: Real-account call check (owner consent)
+### Task 18: Real-account call check (with consent)
 
 **Domain skills:** engineer. **Files:** none (report only).
 
-- [ ] **Step 1: Ask** the owner: "May I store the SIP sub-account password in the keyring, enable encrypted SIP on that sub account in the portal (you click), register, and make ONE call to your own mobile and receive ONE call from it?" Record the answer; no yes → skip and report.
-- [ ] **Step 2: Register.** Owner enables TLS/SRTP on the sub account and picks the device server (e.g. `<pop>1.voip.ms`) in settings; app shows "registered"; portal shows the registration.
-- [ ] **Step 3: Calls.** Outgoing call to the owner's mobile: audio both ways, hold, mute, DTMF `1`, hang up. Incoming call from the mobile: toast, answer, hang up. Dial `911` once in the dial pad: refused, and `ss -tnp` / baresip stdout show no INVITE.
+- [ ] **Step 1: Ask** the account holder: "May I store the SIP sub-account password in the keyring, enable encrypted SIP on that sub account in the portal (you click), register, and make ONE call to your own mobile and receive ONE call from it?" Record the answer; no yes → skip and report.
+- [ ] **Step 2: Register.** The account holder enables TLS/SRTP on the sub account and picks the device server (e.g. `<pop>1.voip.ms`) in settings; app shows "registered"; portal shows the registration.
+- [ ] **Step 3: Calls.** Outgoing call to the account holder's mobile: audio both ways, hold, mute, DTMF `1`, hang up. Incoming call from the mobile: toast, answer, hang up. Dial `911` once in the dial pad: refused, and `ss -tnp` / baresip stdout show no INVITE.
 - [ ] **Step 4: Secrets.** `grep -c auth_pass <profile>/accounts` → `0` after registration (or, if Task 3 forced it, the documented 0600 exception); `ps -o args= -C baresip` shows no secret; log dir grep for both passwords → no match. Report what ran with numbers masked.
 
 ### Task 19: Polish spikes — MMS receive and call-detail reconcile
@@ -352,7 +352,7 @@ No real credentials and no VoIP.ms registration in this task. Every run uses `P=
 Calls made while planning, beyond spec section 10:
 
 1. Spike notes live in `docs/specs/2026-12-17-phone-voipms-spike-notes.md`; the spec is not edited.
-2. The read-only probe is run by the owner with `curl` and the password on stdin, before any client code exists, so the first deliverable needs no keyring entry.
+2. The read-only probe is run by the account holder with `curl` and the password on stdin, before any client code exists, so the first deliverable needs no keyring entry.
 3. Phone settings live in a `phone_settings` table inside `phone.db` (not in the app's shared settings file), so no upstream settings file changes.
 4. The redaction helper is phone-owned (`Scrubber` + a call to the existing `redact_secret_text`), instead of editing `caldav_credentials.rs`, to keep upstream edits registration-only.
 5. If baresip 1.1.0 supports `uanew` over the control channel, the SIP password is passed that way and never written to disk; otherwise the spec's file-then-strip path is used.

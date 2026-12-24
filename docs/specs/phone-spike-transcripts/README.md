@@ -1,7 +1,7 @@
 # baresip 1.1.0 spike transcripts
 
 Raw netstring transcripts captured by the Task 3 spike (`docs/specs/2026-12-17-phone-voipms-spike-notes.md`, section "baresip").
-All data is fictional (users `a`, `b`, `alice`, `mallory`; loopback; 192.0.2.57 stands for the host's primary address; passwords are throwaway). Format: `<seconds> <dir> <netstring payload without length/comma>` where `>` is client to baresip and `<` is baresip to client. SRTP keys in `callstat` output are ephemeral per-call values.
+All data is fictional (users `a`, `b`, `alice`, `mallory`; loopback; passwords are throwaway). Format: `<seconds> <dir> <netstring payload without length/comma>` where `>` is client to baresip and `<` is baresip to client. SRTP keys in `callstat` output are ephemeral per-call values.
 
 - `help-no-call-and-uanew.txt` help, unknown command, `uanew` (password echoed in the response), `reginfo`, `uafind`.
 - `call-plain-udp-caller-a.txt` / `call-plain-udp-callee-b.txt` full call: dial, ringing, answered, established, hold, resume, mute, DTMF, hangup.

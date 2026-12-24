@@ -693,7 +693,7 @@ fn saved_messages_rebuild_the_rows_the_events_built() {
     assert_eq!(loaded.rows().len(), 3);
 }
 
-/// A run recorded from omp with a local llama.cpp engine
+/// A run recorded from omp with a local engine
 /// (`crates/agents/tests/fixtures/omp-json.jsonl`): the model gave three
 /// different `read` calls the same tool-call id, `call_1`.
 fn recorded_shared_ids() -> Vec<Value> {

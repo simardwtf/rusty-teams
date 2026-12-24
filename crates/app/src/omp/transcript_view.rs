@@ -82,7 +82,7 @@ fn hash(text: &str) -> u64 {
 }
 
 /// For each row, how many tool rows of the same call id come before it (0
-/// for other rows). Several calls can share an id (a local llama.cpp engine
+/// for other rows). Several calls can share an id (a local engine
 /// names every call `call_1`): the id and this number name a row's fold
 /// state and its elements, and stay the same while the transcript grows.
 fn tool_ordinals(rows: &[Row]) -> Vec<usize> {

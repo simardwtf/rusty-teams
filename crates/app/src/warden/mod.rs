@@ -1,4 +1,4 @@
-//! Warden in Teams: the owner's Bitwarden-compatible web vault in a rail tab. The vault runs in a
+//! Warden in Teams: a Bitwarden-compatible web vault in a rail tab. The vault runs in a
 //! private headless Chromium (the `warden` crate) whose picture the surface page shows; Teams
 //! reads, stores and logs nothing of it. This module holds the setting (the server address), the
 //! one page that every window shares and the "forget this device" step.

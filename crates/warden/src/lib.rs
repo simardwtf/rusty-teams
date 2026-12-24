@@ -1,4 +1,4 @@
-//! Drives the owner's web vault in a private headless Chromium and maps it to the `surface`
+//! Drives a web vault in a private headless Chromium and maps it to the `surface`
 //! types. The browser is reachable only through its debugging pipe, never a port.
 
 mod address;
