@@ -4,9 +4,9 @@ Status: draft for approval, 2026-12-17. Target: the owner's fork `simardwtf/rust
 
 ## 1. Intent and why
 
-The owner reads mail in **MailCraft** ([github.com/UCSLabs/mailcraft](https://github.com/UCSLabs/mailcraft)): a clean-room Rust mail, calendar and contacts program for Microsoft 365, Outlook.com and IMAP, in public beta. Its apps are `mailcraft` (desktop), `mailcraft-cli`, `mailcraft-web` and `mailcraft-android`. (Not `ZIDAN44/mailcraft`, an unrelated project.)
+**MailCraft** ([github.com/UCSLabs/mailcraft](https://github.com/UCSLabs/mailcraft)) is a clean-room Rust mail, calendar and contacts program for Microsoft 365, Outlook.com and IMAP, in public beta. Its apps are `mailcraft` (desktop), `mailcraft-cli`, `mailcraft-web` and `mailcraft-android`. (Not `ZIDAN44/mailcraft`, an unrelated project.)
 
-Teams has no mail. The owner wants the two programs to work together without merging them: open MailCraft from the Teams rail, see how much unread mail is waiting, and send a Teams file by mail in two clicks. MailCraft stays a **separate installed program** that the user installs and updates. Teams finds it on the machine and never bundles or embeds it.
+Teams has no mail. The two programs should work together without being merged: open MailCraft from the Teams rail, see how much unread mail is waiting, and send a Teams file by mail in two clicks. MailCraft stays a **separate installed program** that the user installs and updates. Teams finds it on the machine and never bundles or embeds it.
 
 ## 2. Goals
 
@@ -33,17 +33,17 @@ Teams has no mail. The owner wants the two programs to work together without mer
 - Teams issues any MailCraft command outside a fixed allowlist, above all `compose.send` or anything that deletes.
 - A Teams file is mailed without the user seeing the draft first.
 - A staged copy outlives the attach step. Or the opposite: the clean-up deletes anything that is not a staged copy (an original or a file in Downloads).
-- The badge poller starts MailCraft, wakes it repeatedly, or reads the owner's mailbox file.
+- The badge poller starts MailCraft, wakes it repeatedly, or reads the user's mailbox file.
 - Real mailbox content (names, subjects, addresses) appears in fixtures, logs or screenshots.
 
 ## 5. Constraints and facts
 
-Facts marked **source** were read in the MailCraft repository at commit `a3f9547` (2026-12-17). Facts marked **machine** were observed read-only on the development machine. Everything else is unverified, and the spike (plan Task 1) checks all of it against a running MailCraft.
+Facts marked **source** were read in the MailCraft repository at commit `a3f9547` (2026-12-17). Facts marked **machine** were observed read-only on a computer with MailCraft installed. Everything else is unverified, and the spike (plan Task 1) checks all of it against a running MailCraft.
 
 | Fact | Evidence |
 |---|---|
-| MailCraft 0.18.0 is installed from a `.deb` at `/usr/bin/mailcraft` and `/usr/bin/mailcraft-cli`. `mailcraft --version` prints `mailcraft 0.18.0 (b7136c82)`; `mailcraft-cli --version` prints `mailcraft-cli 0.18.0`. | machine |
-| The owner has a real mailbox at `~/.config/mailcraft/mailbox.mailcraft` with `.lock` and `.instance` files. | machine (listed names only) |
+| The MailCraft 0.18.0 `.deb` installs `/usr/bin/mailcraft` and `/usr/bin/mailcraft-cli`. `mailcraft --version` prints `mailcraft 0.18.0 (b7136c82)`; `mailcraft-cli --version` prints `mailcraft-cli 0.18.0`. | machine |
+| A mailbox is a `.mailcraft` file with `.lock` and `.instance` files beside it. | machine (listed names only) |
 | `mailcraft-cli` works on **mailbox files** (`info`, `folders`, `list`, `show`, `import`, `export`, `convert`, `run --cmd`, `sync`, `commands`, `detect`, `mcp`). It has no `unread`, `accounts`, `compose` or `mailto` subcommand and cannot open a window in the running app. `folders <file>` prints JSON with unread counts, but it parses the whole mailbox file. | source `apps/mailcraft-cli/src/main.rs` |
 | The desktop app takes `mailcraft [--control <port> [--control-agents-only]] [--sample] [--mailbox <file>] [files or mailto: links…]`. A second start hands its files and `mailto:` links to the open window, brings that window forward, and exits. Flags are not handed over. | source `apps/mailcraft/src/main.rs` |
 | A `mailto:` link starts a new message from its recipients, subject and body. **`attach=` is ignored on purpose** (engine test feeds `attach=/etc/passwd`). | source `crates/engine/src/tests.rs`, `cmd/compose.rs` |
@@ -54,7 +54,7 @@ Facts marked **source** were read in the MailCraft repository at commit `a3f9547
 | Commands exist in 0.18.0: `mail.new` (safe; `to`, `subject`, `body`, …; answers `compose` id), `compose.attach` (safe; `{"path"}` or `{"name","data":base64}`), `compose.popOut`, `folder.list` (safe; per account `unread`, folder rows with `kind` and `unread`), `account.list`, `sync.progress`, `compose.send` (owner). 436 commands in total. | machine `mailcraft-cli commands --json`; source |
 | `compose.attach` reads the file into the draft at once, keeps only the file name (not the folders), refuses more than 64 MiB per file, and allows at most 200 attachments. | source `cmd/compose.rs` (`MAX_ATTACHMENT`, `attach`) |
 | `app.status` answers `opening` until the mailbox is read. Every other request gets "the mailbox is still opening" until then. | source `docs/control-protocol.md` |
-| At most 13 messages can be open for writing at once. A script's `mail.new` starts in the reading pane, and a draft the owner had there is put aside and saved to Drafts. | source `docs/control-protocol.md` |
+| At most 13 messages can be open for writing at once. A script's `mail.new` starts in the reading pane, and a draft that was already there is put aside and saved to Drafts. | source `docs/control-protocol.md` |
 | Releases ship `.deb`, `.rpm`, `.AppImage`, `.flatpak`, `.tar.gz`, `.msi`, a macOS image and a FreeBSD tarball, unsigned. The ArtCraft Launcher also installs it on Windows and Linux. Licence is MIT OR Apache-2.0. | source README |
 | Rusty Teams: rail items in `crates/app/src/views/rail.rs` (driven by `SidebarTab`), the folded-rail flyout reuses the same `RailView`, and chat file cards are in `views/attachments.rs` (`FileActions`). The download goes through `save_file` in `views/conversation.rs`. Right-click menus follow `views/image_menu.rs` (`ContextMenuExt`). Settings sections are listed in `app-state/src/settings_section.rs`; store meta keys follow `app_base::downloads::load_ask_where`; the app data root is `app_base::support::local_data_dir()`. Detected CLIs use `agents::catalog::resolve_program` (`PATH`, then `~/.local/bin`). | read `main` |
 
@@ -155,7 +155,7 @@ The same rule covers the omp and phone branches (`rail.rs`, `shell.rs`, `lib.rs`
 ## 9. Verification strategy
 
 - `crates/mailcraft-link` tests need no MailCraft. A **fake control server** (tokio listener on `127.0.0.1:0`, key file in a temp settings dir, scripted replies) covers the challenge (good, bad and missing proof), unauthorized-then-retry, line cap, still-opening, the compose sequence, the attach error, unread parsing, and the method allowlist. Fake `mailcraft` scripts printing versions cover detection.
-- Fixtures are recorded by the spike from `mailcraft --sample` (MailCraft's invented mailbox) with a temporary `XDG_CONFIG_HOME`. The owner's mailbox and settings are never opened.
+- Fixtures are recorded by the spike from `mailcraft --sample` (MailCraft's invented mailbox) with a temporary `XDG_CONFIG_HOME`. No real mailbox or settings are ever opened.
 - An integration test is skipped unless `MAILCRAFT_BIN` is set. It starts `mailcraft --sample --control <free port>` with a temp `XDG_CONFIG_HOME`, runs `status`, `capabilities`, `inbox_unread` and `compose_with_files` on a scratch file, then quits through `app.quit`. That method is used only by this test, through the test's own raw connection.
 - UI: `cargo test -p app layout_guard` with the launcher, `--demo` screenshots via `scripts/headless-shot.sh`. Demo mode spawns and connects nothing.
 - Per `AGENTS.md`: `cargo fmt` per touched crate (never `--all`), `cargo test -p <package> <module>`.
@@ -179,9 +179,9 @@ The same rule covers the omp and phone branches (`rail.rs`, `shell.rs`, `lib.rs`
 
 ## 11. Left to the builder
 
-- Confirm every control-channel fact in section 5 on the installed 0.18.0 (spike), including whether `--sample` writes the key file, and record the real `folder.list` shape.
+- Confirm every control-channel fact in section 5 on 0.18.0 (spike), including whether `--sample` writes the key file, and record the real `folder.list` shape.
 - The Flatpak app id and its settings path (`~/.var/app/<id>/config/mailcraft`?), and whether a Flatpak MailCraft can read the staging directory. If it cannot, Flatpak installs use level B for attachments.
-- Whether `compose.popOut` works for a script's draft, and how a draft the owner already has in the reading pane is affected (record it; accept MailCraft's own save-to-Drafts behaviour).
+- Whether `compose.popOut` works for a script's draft, and how a draft that is already in the reading pane is affected (record it; accept MailCraft's own save-to-Drafts behaviour).
 - How the app spawns tokio work from GPUI (follow `crates/app/src/agents`), which toast API to use (`app-state/src/notice.rs`), and the exact mail icon from `IconName`.
 - Windows detach flags and the macOS app-bundle path (`/Applications/MailCraft.app/Contents/MacOS/mailcraft`?): compile-only and best-effort respectively.
 - The next free ADR number at merge time.

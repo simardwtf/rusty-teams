@@ -4,7 +4,7 @@ Status: draft for approval, 2026-12-17. Target: the owner's fork `simardwtf/rust
 
 ## 1. Intent and why
 
-The owner works in the Rusty Teams client all day and wants their business phone number there too: send and receive SMS, and place and answer calls, using a number from an external VoIP provider. Teams Phone is out of scope upstream (it needs a Teams Phone licence), and Teams has no notion of an external number, so this is a **new rail beside chat**, not a change to the Teams data model.
+The Rusty Teams client should also handle a phone number: send and receive SMS, and place and answer calls, using a number from an external VoIP provider. Teams Phone is out of scope upstream (it needs a Teams Phone licence), and Teams has no notion of an external number, so this is a **new rail beside chat**, not a change to the Teams data model.
 
 The first provider is **VoIP.ms**. The code is built behind a provider interface so another provider can be added later without touching the UI.
 
@@ -25,7 +25,7 @@ The first provider is **VoIP.ms**. The code is built behind a provider interface
 - Reusing the Teams/libwebrtc call engine. libwebrtc dropped SDES-SRTP, which VoIP.ms's encrypted SIP requires.
 - Bundling or redistributing baresip. It is detected on the machine; the setup card shows install hints.
 - Emergency calling. Numbers such as 911/112 are **blocked** in the dial pad and the dial command, with a message telling the user to use a regular phone. The app never claims emergency support.
-- A public webhook/relay for inbound SMS (the owner has no fixed address; polling is used, see 7.2).
+- A public webhook/relay for inbound SMS (it needs a public address; polling is used, see 7.2).
 - Group messaging, RCS, voicemail management, call recording, conferencing, video, fax. Voicemail playback and call recording may come later.
 - Windows support claims. Windows code must compile; it is not claimed working until built and run there.
 - Teams-side integration (showing SMS in Teams chats, Teams contacts lookup).
@@ -41,19 +41,19 @@ The first provider is **VoIP.ms**. The code is built behind a provider interface
 
 ## 5. Constraints and facts
 
-Source notes: items marked **(web)** come from a search summary of third-party guides and VoIP.ms wiki pages; VoIP.ms's own API reference was not retrievable. **Every API parameter and error string below must be verified against the owner's account documentation before it is coded against**; the plan starts with that spike.
+Source notes: items marked **(web)** come from a search summary of third-party guides and VoIP.ms wiki pages; VoIP.ms's own API reference was not retrievable. **Every API parameter and error string below must be verified against the API reference in a VoIP.ms account before it is coded against**; the plan starts with that spike.
 
 | Fact | Source |
 |---|---|
 | REST endpoint `https://voip.ms/api/v1/rest.php`; every call carries `api_username` (account email) and `api_password` (a separate API password). | (web) |
-| API access needs the caller's address on an allowlist that accepts IPs, CIDR, wildcards or **DNS hostnames**; `0.0.0.0` disables the check. The owner has a DDNS name and no fixed IP: the hostname goes in the allowlist. How fast VoIP.ms re-resolves it is unknown. | (web) |
+| API access needs the caller's address on an allowlist that accepts IPs, CIDR, wildcards or **DNS hostnames**; `0.0.0.0` disables the check. Without a fixed IP, a DDNS hostname goes in the allowlist. How fast VoIP.ms re-resolves it is unknown. | (web) |
 | Credentials OK but address not allowed returns `ip_not_enabled`; bad credentials return `invalid_credentials`; `getIP` is the only method that works without the allowlist and returns the address VoIP.ms sees. | (web) |
 | `sendSMS(did, dst, message)`; message limited to 160 characters; default limit 100 SMS/day; business (A2P) messaging needs a separate verification. | (web) |
 | `getSMS` filters by date range (`from`, `to`), `did`, `type`, `limit`; ranges up to 92 days; returns status `no_sms` when empty. | (web) |
-| Inbound SMS is delivered only by a URL callback per DID (`setSMS`); no push without a public URL. Polling `getSMS` is the only option here. | (web) |
+| Inbound SMS is delivered only by a URL callback per DID (`setSMS`); no push without a public URL. Polling `getSMS` is the only option for a desktop app. | (web) |
 | SIP: encrypted SIP uses TLS (port 5061, device hostname like `london1.voip.ms`, which differs from the portal POP name `london.voip.ms`) plus **mandatory SRTP (SDES)**; once enabled on a sub account, plain SIP stops working for it. Registration status shows in the portal. | (web) |
 | baresip supports TLS and SDES-SRTP (`transport=tls;mediaenc=srtp-mand` on the account line) and has a `ctrl_tcp` module: JSON in netstrings, commands such as `dial`, responses with `ok`/`data`/`token`, pushed events with `class`/`type`/`param` (for example `CALL_CLOSED`). `ctrl_tcp` is off by default and unauthenticated. Command names `accept`/`hangup` and the exact event types were **not** confirmed. | (web) |
-| baresip 1.1.0 is available in the distro repository of the development machine (Pop!_OS 26.04). The `ctrl_tcp` docs found describe v4.11; the installed version may differ. | verified: `apt-cache policy` |
+| baresip 1.1.0 is in the repositories of current Ubuntu-based distributions. The `ctrl_tcp` docs found describe v4.11; the installed version may differ. | verified: `apt-cache policy` |
 | baresip version | Target is the distribution's baresip. The spike decides whether 1.1.0 has working `ctrl_tcp` JSON events and `mediaenc=srtp-mand` over TLS. If it falls short, the minimum-version constant is raised and the setup card tells the user to install a newer baresip themselves (backport, Flatpak or source build); the app never bundles it. | designer call |
 | rusty-teams: tokio, GPUI, `crates/<job>` layout; `store` crate with numbered SQL migrations (`crates/store/src/migrations.rs`); keyring pattern in `crates/app-state/src/caldav_credentials.rs` with `store::keyring_lock`; rails are `SidebarTab` variants in `crates/app/src/views/sidebar.rs` registered in `crates/app/src/views/shell.rs`; notifications in `crates/app-state/src/notify`. | read |
 
@@ -140,7 +140,7 @@ Setup card when something is missing: no credentials → account form (API email
 - baresip private profile as in 7.3; loopback control port; child environment inherits minus `TEAMS_*` variables.
 - SMS text is untrusted: rendered as plain text, links open through the external-browser path only on click, no automatic fetching.
 - Daily-limit and rate protection so a bug cannot send a flood; a global "pause sending" switch.
-- Real-account tests only against the owner's own numbers, with the owner's yes, deleting test messages afterwards.
+- Real-account tests only against the account holder's own numbers, with that person's yes, deleting test messages afterwards.
 
 ### 7.7 Failure behaviour
 
@@ -167,7 +167,7 @@ Phases: 1 SMS (spike, core, VoIP.ms client, store, sync service, UI). 2 Calling 
 - Concurrency tests: two polls racing, send while polling, restart during a call.
 - Secret tests: passwords absent from argv, env, logs, error strings and from the `accounts` file after registration (real baresip, behind `BARESIP_BIN`).
 - Isolation test (Linux, `strace -f -e trace=openat`): baresip started with the private profile opens nothing under the real `~/.baresip`.
-- Real checks, owner present and consenting: `getIP` and `getDIDsInfo` read-only first; one SMS to the owner's own number; one call to the owner's own number; each reported with what ran.
+- Real checks, account holder present and consenting: `getIP` and `getDIDsInfo` read-only first; one SMS and one call to the account holder's own number; each reported with what ran.
 - UI: layout guard and `--demo` screenshots as upstream requires (`--demo` shows fake conversations, a ringing call).
 - `cargo fmt -p <crate>` per touched crate, `cargo test -p <package>`; Windows-only code compiled on Windows or called out.
 
@@ -189,8 +189,8 @@ Phases: 1 SMS (spike, core, VoIP.ms client, store, sync service, UI). 2 Calling 
 
 ## 11. Left to the builder
 
-- Verify every VoIP.ms method, parameter, status string, rate limit, the 160-character rule (and whether longer texts are split or rejected), POST support, number formats, and international SMS against the owner's account documentation before coding.
-- baresip: confirm command names and event types on the installed version (`/help`, source of `ctrl_tcp`), the account-line option for the password, whether a non-TCP control module exists, how to select audio module and device, behaviour of `mediaenc=srtp-mand` against VoIP.ms (real registration needs the owner's sub account).
+- Verify every VoIP.ms method, parameter, status string, rate limit, the 160-character rule (and whether longer texts are split or rejected), POST support, number formats, and international SMS against the API reference in a VoIP.ms account before coding.
+- baresip: confirm command names and event types on the installed version (`/help`, source of `ctrl_tcp`), the account-line option for the password, whether a non-TCP control module exists, how to select audio module and device, behaviour of `mediaenc=srtp-mand` against VoIP.ms (real registration needs a VoIP.ms sub account).
 - Which provider call-detail API (if any) reconciles call history.
 - Exact emergency number list per region and the normalisation corner cases.
 - Windows and macOS packaging of baresip.

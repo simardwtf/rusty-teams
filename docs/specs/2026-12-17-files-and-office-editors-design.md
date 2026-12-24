@@ -4,7 +4,7 @@ Status: draft for approval, 2026-12-17. Target: the owner's fork `simardwtf/rust
 
 ## 1. Intent and why
 
-The owner works in the Rusty Teams client all day. Today a Word, Excel or PDF file from a chat or a channel opens in the browser (Office for the web) or downloads to `~/Downloads`; edits made locally do not go back to OneDrive or SharePoint. The owner wants:
+Today a Word, Excel or PDF file from a chat or a channel opens in the browser (Office for the web) or downloads to `~/Downloads`; edits made locally do not go back to OneDrive or SharePoint. This project adds:
 
 - a **Files rail** to browse OneDrive and SharePoint (sites, libraries, folders, search, recent, shared) without leaving the client, and
 - an **"Open in" flow** that opens PDFs in **PdfCraft**, Word files in **WordCraft** and spreadsheets in **GridCraft**, and uploads saved changes back to the same file, safely.
@@ -98,7 +98,7 @@ crates/app            + files/: Files rail, browser, dialogs, edit cards, setup 
 
 - **Token claims**: asks the session for a Graph token, decodes only the JWT payload (no signature check, token never printed or stored) and keeps `scp`, `aud` and the app id. Scope names are not secrets.
 - **Read checks** (GET only, `$top` ≤ 5): `/me/drive`, `/me/drive/root/children`, `/me/followedSites`, `/sites?search=*`, `/sites/{id}/drives`, library root children, `/me/drive/root/search(q='a')`, `POST /search/query` (driveItem, read-only), `/me/drive/recent`, `/me/drive/sharedWithMe`, `/drives/{d}/items/{i}/versions` on the first file found, `/me/drive/root/delta?token=latest`.
-- **Scratch checks** (`--scratch`, only with the owner's yes, only in the owner's own OneDrive root, which only the owner sees): create `rusty-teams-probe-<8 hex>.txt` with an upload session, replace it with the right `If-Match` (expect success and a new version), replace with a stale `If-Match` (expect 412), rename with a stale `If-Match` (expect 412), checkout → discard checkout → checkout → checkin, list versions, delete the file. `createLink` is never exercised (it creates a sharing artifact); it is reported from the scope claims.
+- **Scratch checks** (`--scratch`, only with the owner's yes, only in the signed-in user's own OneDrive root, which only that user sees): create `rusty-teams-probe-<8 hex>.txt` with an upload session, replace it with the right `If-Match` (expect success and a new version), replace with a stale `If-Match` (expect 412), rename with a stale `If-Match` (expect 412), checkout → discard checkout → checkout → checkin, list versions, delete the file. `createLink` is never exercised (it creates a sharing artifact); it is reported from the scope claims.
 - **Report**: `files-caps.json` and `files-caps.md` in `--out` (default `docs/research/`, which is local and untracked). One row per capability: name, endpoint template (no ids), outcome `ok | denied(status, code) | failed(status, code) | inferred(scope) | not-run`. No ids, names, URLs, tenant, user or token in the report.
 - **Verdict and stop condition**:
   - **Stop** (the project lead stops and reports to the owner): OneDrive list fails; or both site search and followed sites are denied (no SharePoint browsing); or, in scratch mode, a stale `If-Match` is accepted (safe save-back impossible); or replace-content is denied.
@@ -213,7 +213,7 @@ Invariants (tested): every replace carries `If-Match` equal to the last eTag the
 
 ## 8. Delivery
 
-Branch `files-office` created from `main` of the fork in its own worktree (`~/src/rusty-teams-files`); remote `upstream` = `danieldaeschle/rusty-teams`. New code lives in `crates/files`, `crates/app-state/src/files/`, `crates/app/src/files/`, `crates/app/src/settings/files.rs`, `crates/cli/src/files_caps.rs`, locale keys under `files.`, one ADR.
+Branch `files-office` created from `main` of the fork in its own worktree (`../rusty-teams-files`); remote `upstream` = `danieldaeschle/rusty-teams`. New code lives in `crates/files`, `crates/app-state/src/files/`, `crates/app/src/files/`, `crates/app/src/settings/files.rs`, `crates/cli/src/files_caps.rs`, locale keys under `files.`, one ADR.
 
 **Shared files** (the omp workspace and Phone projects edit them too): `crates/app/src/views/sidebar.rs`, `crates/app/src/views/shell.rs`, `crates/app-base/locales/en.yml`, `crates/app-base/locales/de.yml`, `crates/app-state/src/lib.rs`, `crates/app/src/settings/{mod.rs,nav.rs}`, `crates/app-state/src/settings_section.rs` (`SettingsSection::Files`), `crates/app/src/main.rs` (`mod` line), root `Cargo.toml` (`members`). Upstream files edited only by this project: `crates/cli/src/main.rs` (one subcommand), `crates/app/src/views/conversation.rs` (one click arm). Shared with the MailCraft project: `crates/app/src/views/file_card_menu.rs` (new file, created by the first lander) and the one optional field on `FileActions` in `views/attachments.rs`; `crates/app/src/views/conversation/shared.rs` hooks the same menu for channel Files tab rows. **Rebase rule:** each edit is added lines in one contiguous block (a new enum variant at the end, a new `mod` line, a new locale block, a new match arm), never a reformat or reorder of existing lines; on conflict, rebase onto `origin/main`, keep both sides' added blocks and re-run `cargo test -p app layout_guard`.
 
@@ -225,7 +225,7 @@ Phases: 1 probe (stop gate). 2 editors and drive API. 3 edit sessions (save-back
 - **Fake editor** (`fake_editor`, feature `fake-editor`): reads a script (`FAKE_EDITOR_SCRIPT`) of steps `sleep`, `write-in-place`, `write-atomic` (temp file then rename), `write-partial` (half, pause, rest), `lock-file <name>`, `save-as <name>`, `symlink-swap`, `detach` (exit 0 at once), `exit <code>`; writes its argv and environment to a capture file so tests assert no token, URL or `TEAMS_*` variable reached it.
 - **Unit**: name sanitising table (`../../x.docx`, `a/b.pdf`, `..`, `CON.xlsx`, `-rf.pdf`, RLO names, 300-byte names, trailing dots, case-only extension changes), conflict names, OData quoting, JWT claim reading (malformed, missing `scp`), probe verdict table, editor detection with fake binaries (missing, non-executable, too old, garbage version), state machine transition table and invariants, stable check (partial write, growing file, atomic rename), format completeness.
 - **Integration** (`crates/files/tests`, StubGraph + fake editor): open → in-place save → upload with `If-Match`; atomic save; two quick saves → one upload; save during upload → second upload; server change → conflict copy, later saves go to the copy; 403 → view-only; 423 → checkout, retry, check-in at Done; versions denied → edited copy; transient errors → retry then success; crash (drop the hub mid-upload) → recovery card, upload on request; detached editor; symlink swap refused; Save-as file keeps the folder; root folder with wrong mode refused.
-- **Real checks** (owner's yes recorded each time, owner's own OneDrive only, cleaned up afterwards): the probe (read, then scratch); one round trip per editor on a scratch file in the owner's OneDrive; a conflict produced by editing the same scratch file in Office for the web meanwhile.
+- **Real checks** (owner's yes recorded each time, the signed-in user's own OneDrive only, cleaned up afterwards): the probe (read, then scratch); one round trip per editor on a scratch file in that OneDrive; a conflict produced by editing the same scratch file in Office for the web meanwhile.
 - **UI**: `cargo test -p app layout_guard` cases for the rail, dialogs and cards; `cargo build -p app && scripts/headless-shot.sh "$(mktemp --suffix=.png)"` with `--demo`.
 - Per AGENTS.md: `cargo fmt` (never `--all`), `cargo test -p <package> <module>`; Windows-only code built on Windows or called out.
 
@@ -254,9 +254,9 @@ Phases: 1 probe (stop gate). 2 editors and drive API. 3 edit sessions (save-back
 
 ## 11. Left to the builder
 
-- Everything the probe measures: scope names that yield usable tokens, whether `If-Match` and 412 survive the page transport, whether the upload-session commit re-checks `If-Match`, `discardCheckout` availability, the error shape of "requires checkout", versions behaviour on a library without versioning (only if the owner has one).
+- Everything the probe measures: scope names that yield usable tokens, whether `If-Match` and 412 survive the page transport, whether the upload-session commit re-checks `If-Match`, `discardCheckout` availability, the error shape of "requires checkout", versions behaviour on a library without versioning (only if one is available).
 - Editor facts from the spike: binary names, `--version` format and minimum versions, whether `--` is accepted, single-instance hand-off, save style (in place or temp-and-rename) and lock/backup file names, which formats round-trip (`.odt`, `.rtf`, `.csv`, `.ods`).
-- Whether Graph returns `publication` on items in the owner's tenant (needed for "checked out by someone else" before upload).
+- Whether Graph returns `publication` on items in a real tenant (needed for "checked out by someone else" before upload).
 - Icons for the rail and file types (reuse existing file-card icons where possible).
 - Windows: folder ACL check, process creation flags, path length; macOS editor discovery beyond the path setting.
 - Whether Teams' own Files/OneDrive app has a source in `docs/research/` for the rail's element order; if found, follow it (GUARDRAILS "must match" for content of a screen).
