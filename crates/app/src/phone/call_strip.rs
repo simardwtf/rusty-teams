@@ -146,7 +146,10 @@ impl Render for CallStrip {
         let ringing = self.incoming(&view, cx);
         let is_ringing = ringing.is_some();
         let bars = self.call_bars(&view, cx);
-        let covered = self.covered || window.has_active_dialog(cx);
+        // A window without the library's root (a unit test) has no dialogs.
+        let dialog = window.root::<gpui_kit::base::Root>().flatten().is_some()
+            && window.has_active_dialog(cx);
+        let covered = self.covered || dialog;
         // The call's own buttons stay reachable over whatever covers the column; the keypad
         // would float over the layer, so it waits until the layer closes.
         let floating = (covered && !is_ringing)
