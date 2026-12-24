@@ -50,6 +50,7 @@ impl CallStrip {
                 ("phone.calls.hold", CallAction::Hold)
             };
             let (hold, mute, hangup) = (row.id.clone(), row.id.clone(), row.id.clone());
+            let open_for = row.id.clone();
             let muted = row.muted;
             h_flex()
                 .w_full()
@@ -115,10 +116,18 @@ impl CallStrip {
                         .child(
                             Button::new(SharedString::from(format!("phone-keypad-{id}")))
                                 .label(tr("phone.calls.keypad"))
-                                .when(current && self.keypad_open, |button| button.primary())
+                                .when(
+                                    current && self.keypad_open.as_ref() == Some(&row.id),
+                                    |button| button.primary(),
+                                )
                                 .disabled(!current)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.keypad_open = !this.keypad_open;
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.keypad_open =
+                                        if this.keypad_open.as_ref() == Some(&open_for) {
+                                            None
+                                        } else {
+                                            Some(open_for.clone())
+                                        };
                                     cx.notify();
                                 })),
                         ),

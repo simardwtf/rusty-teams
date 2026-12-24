@@ -7,7 +7,6 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use gpui_kit::component::v_flex;
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use phone_sip::CallId;
 use state::phone::call_model::CallState;
@@ -22,9 +21,13 @@ const CALL_CLOCK_TICK: Duration = Duration::from_secs(1);
 
 pub(super) const STRIP: &str = "shell/phone-calls";
 
-/// Above the splash, the image viewer and the dialogs (10 plus their layer), below menus (100)
-/// and tooltips (200). A call must be answerable whatever covers the page.
-const PRIORITY: usize = 50;
+/// While a call rings the strip is above the splash, the image viewer and the dialogs (10 plus
+/// their layer), below menus (100) and tooltips (200): a call must be answerable whatever covers
+/// the page.
+const RINGING_PRIORITY: usize = 50;
+
+/// The keypad over the page, under the dialogs (10 plus their layer).
+const KEYPAD_PRIORITY: usize = 5;
 
 /// How far the keypad panel sits in from the window's right edge.
 const KEYPAD_INSET: f32 = 12.;
@@ -32,11 +35,13 @@ const KEYPAD_INSET: f32 = 12.;
 pub struct CallStrip {
     pub(super) hub: Entity<PhoneHub>,
     pub(super) keypad: Entity<DialPad>,
-    pub(super) keypad_open: bool,
+    /// The call the keypad was opened for.
+    pub(super) keypad_open: Option<CallId>,
     /// Calls with a command in flight: their buttons wait for the answer, so a double click
     /// sends one command.
     pub(super) busy: HashSet<CallId>,
-    call_error: Option<&'static str>,
+    /// What the last command of a call answered with; shown while that call is live.
+    call_error: Option<(CallId, &'static str)>,
     /// A repaint is scheduled for the call clock.
     ticking: bool,
     _subscriptions: Vec<Subscription>,
@@ -48,8 +53,16 @@ impl CallStrip {
         let hub = hub(cx);
         let keypad = cx.new(|cx| DialPad::new(hub.clone(), PadMode::Dtmf, window, cx));
         let subscriptions = vec![cx.observe(&hub, |this, hub, cx| {
-            if hub.read(cx).view.live.is_empty() {
-                this.keypad_open = false;
+            let view = &hub.read(cx).view;
+            let live = |call: &CallId| view.live.iter().any(|live| &live.row.id == call);
+            if this.keypad_open.as_ref().is_some_and(|call| !live(call)) {
+                this.keypad_open = None;
+            }
+            if this
+                .call_error
+                .as_ref()
+                .is_some_and(|(call, _)| !live(call))
+            {
                 this.call_error = None;
             }
             cx.notify();
@@ -57,7 +70,7 @@ impl CallStrip {
         Self {
             hub,
             keypad,
-            keypad_open: false,
+            keypad_open: None,
             busy: HashSet::new(),
             call_error: None,
             ticking: false,
@@ -81,7 +94,7 @@ impl CallStrip {
             let result = answer.await.unwrap_or(Err("phone.calls.error.action"));
             let _ = this.update(cx, |this, cx| {
                 this.busy.remove(&call);
-                this.call_error = result.err();
+                this.call_error = result.err().map(|key| (call, key));
                 cx.notify();
             });
         })
@@ -112,53 +125,70 @@ impl CallStrip {
 
 impl Render for CallStrip {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let view = self.hub.read(cx).view.clone();
-        self.tick(&view, cx);
-        let ringing = self.incoming(&view, cx);
-        let bars = self.call_bars(&view, cx);
-        if ringing.is_none() && bars.is_none() {
+        if self.hub.read(cx).view.live.is_empty() {
             // No call: no space, nothing to hit.
             return div().into_any_element();
         }
-        let keypad = self.keypad_open && dtmf_target(&view.live, view.current.as_ref()).is_some();
-        // Deferred paints it over the page, the dialogs and the splash; the layout still
-        // reserves its row in the shell's column, so the islands start below it. A press on it
-        // stops here: a dialog's backdrop under it must not close.
-        deferred(
-            v_flex()
-                .debug_selector(|| STRIP.into())
-                .relative()
-                .flex_none()
-                .w_full()
+        let view = self.hub.read(cx).view.clone();
+        self.tick(&view, cx);
+        let ringing = self.incoming(&view, cx);
+        let is_ringing = ringing.is_some();
+        let bars = self.call_bars(&view, cx);
+        let target = dtmf_target(&view.live, view.current.as_ref());
+        let keypad = target.is_some() && self.keypad_open.as_ref() == target;
+        let error = self
+            .call_error
+            .as_ref()
+            .filter(|(call, _)| view.live.iter().any(|live| &live.row.id == call))
+            .map(|(_, key)| *key);
+        // The keypad floats below the strip: the page does not move when it opens.
+        let keypad = keypad.then(|| {
+            let panel = div()
+                .absolute()
+                .top_full()
+                .right(px(KEYPAD_INSET))
+                .pt_2()
+                .rounded_b(px(10.))
+                .bg(theme::surface_raised())
+                .shadow_md()
                 .occlude()
-                .children(ringing)
-                .children(bars)
-                .children(self.call_error.map(|key| {
-                    div()
-                        .px_3()
-                        .py_1()
-                        .bg(theme::surface_raised())
-                        .text_color(theme::red_soft())
-                        .child(tr(key))
-                }))
-                // The keypad floats below the strip: the page does not move when it opens.
-                .when(keypad, |strip| {
-                    strip.child(
-                        div()
-                            .absolute()
-                            .top_full()
-                            .right(px(KEYPAD_INSET))
-                            .pt_2()
-                            .rounded_b(px(10.))
-                            .bg(theme::surface_raised())
-                            .shadow_md()
-                            .occlude()
-                            .child(self.keypad.clone()),
-                    )
-                }),
-        )
-        .with_priority(PRIORITY)
-        .into_any_element()
+                .child(self.keypad.clone());
+            if is_ringing {
+                panel.into_any_element()
+            } else {
+                deferred(panel)
+                    .with_priority(KEYPAD_PRIORITY)
+                    .into_any_element()
+            }
+        });
+        let strip = v_flex()
+            .debug_selector(|| STRIP.into())
+            .relative()
+            .flex_none()
+            .w_full()
+            .occlude()
+            .children(ringing)
+            .children(bars)
+            .children(error.map(|key| {
+                div()
+                    .px_3()
+                    .py_1()
+                    .bg(theme::surface_raised())
+                    .text_color(theme::red_soft())
+                    .child(tr(key))
+            }))
+            .children(keypad);
+        if is_ringing {
+            // Deferred paints it over the page, the dialogs and the splash; the layout still
+            // reserves its row in the shell's column, so the islands start below it. A press on
+            // it stops here: a dialog's backdrop under it must not close.
+            deferred(strip)
+                .with_priority(RINGING_PRIORITY)
+                .into_any_element()
+        } else {
+            // An answered call is a normal row of the column: dialogs and viewers cover it.
+            strip.into_any_element()
+        }
     }
 }
 
@@ -364,5 +394,68 @@ mod tests {
                 ("call-a".to_owned(), "Hangup".to_owned())
             ]
         );
+    }
+
+    fn set_live(window_cx: &mut VisualTestContext, hub: &Entity<PhoneHub>, live: Vec<LiveCall>) {
+        window_cx.update(|window, cx| {
+            hub.update(cx, |hub, cx| {
+                hub.view.current = live
+                    .iter()
+                    .find(|call| matches!(call.row.state, CallState::Established { .. }))
+                    .map(|call| call.row.id.clone());
+                hub.view.live = live.into();
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+        });
+    }
+
+    fn up(mut call: LiveCall) -> LiveCall {
+        call.row.state = CallState::Established { since: Utc::now() };
+        call
+    }
+
+    #[gpui_kit::test]
+    fn a_late_error_of_an_ended_call_never_shows_under_another_call(cx: &mut TestAppContext) {
+        let (hub, window_cx, mut sent) = mount(cx, vec![ringing("call-a"), ringing("call-b")]);
+        let rows = window_cx.debug_bounds("shell/phone-calls/ringing").unwrap();
+        let answer = window_cx
+            .debug_bounds("shell/phone-calls/ringing/answer")
+            .unwrap();
+        click_at(
+            window_cx,
+            point(answer.center().x, rows.top() + rows.size.height / 4.),
+        );
+        let Ok(Command::Calls(CallCommand::Act(call, _, reply))) = sent.try_recv() else {
+            panic!("no command sent");
+        };
+        assert_eq!(call.as_str(), "call-a");
+        // A ends; B keeps ringing and the late error of A arrives.
+        set_live(window_cx, &hub, vec![ringing("call-b")]);
+        let alone = window_cx.debug_bounds(STRIP).unwrap().size.height;
+        reply.send(Err("phone.calls.error.action")).ok();
+        window_cx.run_until_parked();
+        window_cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(window_cx.debug_bounds(STRIP).unwrap().size.height, alone);
+        // Nor under a call that rings later.
+        set_live(window_cx, &hub, vec![ringing("call-c")]);
+        assert_eq!(window_cx.debug_bounds(STRIP).unwrap().size.height, alone);
+    }
+
+    #[gpui_kit::test]
+    fn the_keypad_belongs_to_the_call_it_was_opened_for(cx: &mut TestAppContext) {
+        let (hub, window_cx, _sent) = mount(cx, vec![up(ringing("call-a")), ringing("call-b")]);
+        set_live(
+            window_cx,
+            &hub,
+            vec![up(ringing("call-a")), ringing("call-b")],
+        );
+        click(window_cx, "shell/phone-calls/bar/keypad-toggle");
+        assert!(window_cx.debug_bounds("shell/phone-keypad").is_some());
+        // A ends, B is answered: the keypad does not reopen for B.
+        set_live(window_cx, &hub, vec![ringing("call-b")]);
+        set_live(window_cx, &hub, vec![up(ringing("call-b"))]);
+        assert!(window_cx.debug_bounds("shell/phone-calls/bar").is_some());
+        assert!(window_cx.debug_bounds("shell/phone-keypad").is_none());
     }
 }
