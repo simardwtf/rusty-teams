@@ -192,6 +192,9 @@ fn start(
     Snapshot::initial()
 }
 
+/// How long the app waits for the worker's goodbye when it ends.
+pub(crate) const STOP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+
 /// The running worker, so the app can wait for its goodbye to the server before it ends.
 static WORKER: Mutex<Option<tokio::task::JoinHandle<()>>> = Mutex::new(None);
 
@@ -251,6 +254,9 @@ pub(crate) fn install(demo: bool, cx: &mut App) -> Entity<PhoneHub> {
     let initial = start(demo, rx, updates);
     cx.on_app_quit(move |_| {
         let _ = quit.send(Command::Quit);
+        // macOS: the event loop never returns there, so `main` never reaches `finish`.
+        #[cfg(target_os = "macos")]
+        finish(STOP_TIMEOUT);
         async {}
     })
     .detach();
