@@ -1709,6 +1709,16 @@ impl Render for AppShell {
         let chats_tab = self.sidebar.read(cx).tab() == SidebarTab::Chats;
         let calls_tab = self.sidebar.read(cx).tab() == SidebarTab::Calls;
         let splash = self.render_splash(window, cx);
+        // The strip's row is under any of these: the call's own buttons float over them.
+        let covered = open_dialogs > 0
+            || self.lightbox.is_some()
+            || self.switcher.is_some()
+            || self.email_prompt.is_some()
+            || self.calendar_event_peek.is_some()
+            || self.profile_card.is_some()
+            || splash.is_some();
+        self.call_strip
+            .update(cx, |strip, cx| strip.set_covered(covered, cx));
         let calendar_open = calendar_tab;
         let calls_open = calls_tab;
         let omp_open = self.sidebar.read(cx).tab() == SidebarTab::Omp;

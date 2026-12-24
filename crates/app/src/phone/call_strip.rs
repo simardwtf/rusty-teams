@@ -6,7 +6,7 @@
 use std::collections::HashSet;
 use std::time::Duration;
 
-use gpui_kit::component::v_flex;
+use gpui_kit::component::{WindowExt as _, v_flex};
 use gpui_kit::*;
 use phone_sip::CallId;
 use state::phone::call_model::CallState;
@@ -40,6 +40,9 @@ pub struct CallStrip {
     /// Calls with a command in flight: their buttons wait for the answer, so a double click
     /// sends one command.
     pub(super) busy: HashSet<CallId>,
+    /// A layer (a dialog, a viewer, the splash) covers the column the strip is a row of; the
+    /// shell says so each render.
+    covered: bool,
     /// What the last command of a call answered with; shown while that call is live.
     call_error: Option<(CallId, &'static str)>,
     /// A repaint is scheduled for the call clock.
@@ -72,9 +75,18 @@ impl CallStrip {
             keypad,
             keypad_open: None,
             busy: HashSet::new(),
+            covered: false,
             call_error: None,
             ticking: false,
             _subscriptions: subscriptions,
+        }
+    }
+
+    /// Whether a layer covers the strip's row. A change repaints the strip, nothing else.
+    pub fn set_covered(&mut self, covered: bool, cx: &mut Context<Self>) {
+        if self.covered != covered {
+            self.covered = covered;
+            cx.notify();
         }
     }
 
@@ -124,7 +136,7 @@ impl CallStrip {
 }
 
 impl Render for CallStrip {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.hub.read(cx).view.live.is_empty() {
             // No call: no space, nothing to hit.
             return div().into_any_element();
@@ -134,8 +146,14 @@ impl Render for CallStrip {
         let ringing = self.incoming(&view, cx);
         let is_ringing = ringing.is_some();
         let bars = self.call_bars(&view, cx);
+        let covered = self.covered || window.has_active_dialog(cx);
+        // The call's own buttons stay reachable over whatever covers the column; the keypad
+        // would float over the layer, so it waits until the layer closes.
+        let floating = (covered && !is_ringing)
+            .then(|| self.floating_bar(&view, window, cx))
+            .flatten();
         let target = dtmf_target(&view.live, view.current.as_ref());
-        let keypad = target.is_some() && self.keypad_open.as_ref() == target;
+        let keypad = !covered && target.is_some() && self.keypad_open.as_ref() == target;
         let error = self
             .call_error
             .as_ref()
@@ -177,7 +195,8 @@ impl Render for CallStrip {
                     .text_color(theme::red_soft())
                     .child(tr(key))
             }))
-            .children(keypad);
+            .children(keypad)
+            .children(floating);
         if is_ringing {
             // Deferred paints it over the page, the dialogs and the splash; the layout still
             // reserves its row in the shell's column, so the islands start below it. A press on

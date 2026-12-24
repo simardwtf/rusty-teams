@@ -1684,6 +1684,250 @@ pub(crate) mod frames {
         Settings,
         ImageViewer,
         Splash,
+        Switcher,
+    }
+
+    #[gpui_kit::test]
+    fn answer_works_over_the_quick_switcher(cx: &mut TestAppContext) {
+        answer_over(cx, Layer::Switcher);
+    }
+
+    /// With an answered call and a layer over the column, Hang up is one click on the floating
+    /// bar: the call ends, the layer stays, an open keypad is not drawn over the layer.
+    fn hang_up_over(cx: &mut TestAppContext, layer: Layer) {
+        let (handle, state) = match layer {
+            Layer::Splash => mount_prepared(cx, false, |state, cx| {
+                state.update(cx, |state, _| {
+                    state.browser_sign_in =
+                        crate::browser_sign_in::BrowserSignInState::AwaitingSignIn
+                })
+            }),
+            _ => mount(cx),
+        };
+        let mut visual = VisualTestContext::from_window(handle, cx);
+        visual.simulate_resize(size(px(1280.), px(800.)));
+        visual.update(|_, cx| crate::phone::answer_demo_call(cx));
+        let mut tag = "";
+        if !matches!(layer, Layer::Splash) {
+            collect(&mut visual, Some("shell/phone-calls/bar/keypad-toggle"));
+            assert!(
+                visual.debug_bounds("shell/phone-calls/floating").is_none(),
+                "no floating bar without a layer"
+            );
+            let toggle = visual
+                .debug_bounds("shell/phone-calls/bar/keypad-toggle")
+                .unwrap();
+            visual.simulate_click(toggle.center(), Default::default());
+            visual.update(|window, cx| window.render_frame(cx));
+            assert!(visual.debug_bounds("shell/phone-keypad").is_some());
+        }
+        tag = open_layer(&mut visual, &state, handle, &layer).max(tag);
+        visual.update(|window, cx| window.render_frame(cx));
+        assert!(visual.debug_bounds(tag).is_some(), "{tag} is not up");
+        assert!(
+            visual.debug_bounds("shell/phone-keypad").is_none(),
+            "{tag}: the keypad floats over the layer"
+        );
+        for (width, height) in SIZES {
+            visual.simulate_resize(size(px(width), px(height)));
+            visual.update(|window, cx| window.render_frame(cx));
+            let window = Bounds {
+                origin: point(px(0.), px(0.)),
+                size: size(px(width), px(height)),
+            };
+            for path in [
+                "shell/phone-calls/floating",
+                "shell/phone-calls/floating/mute",
+                "shell/phone-calls/floating/hangup",
+            ] {
+                let found = visual
+                    .debug_bounds(path)
+                    .unwrap_or_else(|| panic!("{tag}@{width}x{height}: {path} missing"));
+                assert!(
+                    contains(window, found),
+                    "{tag}@{width}x{height}: {path} {} leaves the window",
+                    describe(found)
+                );
+            }
+            let floating = visual.debug_bounds("shell/phone-calls/floating").unwrap();
+            assert!(floating.size.width <= px(320. + TOLERANCE));
+        }
+        visual.simulate_resize(size(px(1280.), px(800.)));
+        visual.update(|window, cx| window.render_frame(cx));
+        let hangup = visual
+            .debug_bounds("shell/phone-calls/floating/hangup")
+            .unwrap();
+        crate::phone::take_sent_call_actions();
+        visual.simulate_click(hangup.center(), Default::default());
+        visual.run_until_parked();
+        assert_eq!(
+            crate::phone::take_sent_call_actions(),
+            [("demo-ring".to_owned(), "Hangup".to_owned())],
+            "{tag}: Hang up reaches the phone worker"
+        );
+        visual.update(|window, cx| window.render_frame(cx));
+        assert!(
+            visual.debug_bounds(tag).is_some(),
+            "{tag} stays open after Hang up"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn hang_up_works_over_the_settings_dialog(cx: &mut TestAppContext) {
+        hang_up_over(cx, Layer::Settings);
+    }
+
+    #[gpui_kit::test]
+    fn hang_up_works_over_a_dialog(cx: &mut TestAppContext) {
+        hang_up_over(cx, Layer::Dialog);
+    }
+
+    #[gpui_kit::test]
+    fn hang_up_works_over_the_image_viewer(cx: &mut TestAppContext) {
+        hang_up_over(cx, Layer::ImageViewer);
+    }
+
+    #[gpui_kit::test]
+    fn hang_up_works_over_the_quick_switcher(cx: &mut TestAppContext) {
+        hang_up_over(cx, Layer::Switcher);
+    }
+
+    #[gpui_kit::test]
+    fn hang_up_works_over_the_startup_splash(cx: &mut TestAppContext) {
+        hang_up_over(cx, Layer::Splash);
+    }
+
+    /// The dialog's own close button still works with the floating bar up, and the keypad is
+    /// drawn again once the layer is closed.
+    #[gpui_kit::test]
+    fn the_floating_bar_leaves_the_dialog_and_the_keypad_alone(cx: &mut TestAppContext) {
+        let (handle, state) = mount(cx);
+        let mut visual = VisualTestContext::from_window(handle, cx);
+        visual.simulate_resize(size(px(1280.), px(800.)));
+        visual.update(|_, cx| crate::phone::answer_demo_call(cx));
+        collect(&mut visual, Some("shell/phone-calls/bar/keypad-toggle"));
+        let toggle = visual
+            .debug_bounds("shell/phone-calls/bar/keypad-toggle")
+            .unwrap();
+        visual.simulate_click(toggle.center(), Default::default());
+        open_layer(&mut visual, &state, handle, &Layer::Settings);
+        assert!(visual.debug_bounds("shell/phone-calls/floating").is_some());
+        let close = visual.debug_bounds("settings/main/header/close").unwrap();
+        visual.simulate_click(close.center(), Default::default());
+        collect(&mut visual, None);
+        assert!(
+            visual.debug_bounds("settings").is_none(),
+            "the dialog closed"
+        );
+        assert!(visual.debug_bounds("shell/phone-calls/floating").is_none());
+        assert!(
+            visual.debug_bounds("shell/phone-keypad").is_some(),
+            "the keypad is back"
+        );
+    }
+
+    /// The floating bar is only for an answered call under a layer.
+    #[gpui_kit::test]
+    fn there_is_no_floating_bar_while_a_call_rings_or_without_a_call(cx: &mut TestAppContext) {
+        let (handle, state) = mount(cx);
+        let mut visual = VisualTestContext::from_window(handle, cx);
+        visual.simulate_resize(size(px(1280.), px(800.)));
+        open_layer(&mut visual, &state, handle, &Layer::Settings);
+        assert!(
+            visual.debug_bounds("shell/phone-calls/floating").is_none(),
+            "ringing"
+        );
+        visual.update(|_, cx| crate::phone::end_demo_calls(cx));
+        visual.update(|window, cx| window.render_frame(cx));
+        assert!(
+            visual.debug_bounds("shell/phone-calls/floating").is_none(),
+            "no call"
+        );
+        assert!(visual.debug_bounds("shell/phone-calls").is_none());
+    }
+
+    /// Opens `layer` over the window and waits until it is drawn; returns a tag that is there
+    /// while it is open.
+    fn open_layer(
+        visual: &mut VisualTestContext,
+        state: &Entity<AppState>,
+        handle: gpui_kit::AnyWindowHandle,
+        layer: &Layer,
+    ) -> &'static str {
+        let tag = match *layer {
+            Layer::Dialog => {
+                use gpui_kit::component::WindowExt as _;
+                use gpui_kit::component::dialog::Dialog;
+                use gpui_kit::{InteractiveElement as _, ParentElement as _};
+                visual.update(|window, cx| {
+                    window.open_dialog(cx, |dialog: Dialog, _, _| {
+                        dialog.title("Layer").w(px(420.)).child(
+                            gpui_kit::div()
+                                .debug_selector(|| "layout-guard/dialog".into())
+                                .child("Open"),
+                        )
+                    });
+                });
+                "layout-guard/dialog"
+            }
+            Layer::Settings => {
+                visual.update(|_, cx| {
+                    state.update(cx, |state, cx| {
+                        state.open_settings(SettingsSection::General, cx)
+                    })
+                });
+                "settings"
+            }
+            Layer::ImageViewer => {
+                let window = handle.window_id();
+                visual.update(|_, cx| {
+                    state.update(cx, |state, cx| {
+                        state.request_image_viewer(
+                            window,
+                            crate::image_view_gallery::ViewerRequest {
+                                conversation_id: "chat".into(),
+                                conversation_title: "Chat".into(),
+                                items: vec![crate::image_view_gallery::GalleryItem {
+                                    message_key: "message".into(),
+                                    image: teams_core::ImageRef {
+                                        id: "picture".into(),
+                                        url: "https://example.com/picture.png".into(),
+                                        width: Some(60),
+                                        height: Some(30),
+                                        alt: None,
+                                    },
+                                    sender_id: None,
+                                    author: "Ada".into(),
+                                    time: "10:00".into(),
+                                    caption: String::new(),
+                                }],
+                                index: 0,
+                                file: None,
+                            },
+                            cx,
+                        )
+                    })
+                });
+                crate::views::image_viewer::IMAGE_VIEWER_TAG
+            }
+            Layer::Splash => "shell/splash",
+            Layer::Switcher => {
+                visual.dispatch_action(crate::views::actions::OpenSwitcher);
+                crate::views::switcher::SWITCHER_TAG
+            }
+        };
+        match layer {
+            // `collect` waits for the splash to go.
+            Layer::Splash => {
+                for _ in 0..2 {
+                    visual.update(|window, cx| window.render_frame(cx));
+                }
+            }
+            _ => {
+                collect(visual, Some(tag));
+            }
+        }
+        tag
     }
 
     fn answer_over(cx: &mut TestAppContext, layer: Layer) {
@@ -1700,75 +1944,7 @@ pub(crate) mod frames {
             };
             let mut visual = VisualTestContext::from_window(handle, cx);
             visual.simulate_resize(size(px(1280.), px(800.)));
-            let tag = match layer {
-                Layer::Dialog => {
-                    use gpui_kit::component::WindowExt as _;
-                    use gpui_kit::component::dialog::Dialog;
-                    use gpui_kit::{InteractiveElement as _, ParentElement as _};
-                    visual.update(|window, cx| {
-                        window.open_dialog(cx, |dialog: Dialog, _, _| {
-                            dialog.title("Layer").w(px(420.)).child(
-                                gpui_kit::div()
-                                    .debug_selector(|| "layout-guard/dialog".into())
-                                    .child("Open"),
-                            )
-                        });
-                    });
-                    "layout-guard/dialog"
-                }
-                Layer::Settings => {
-                    visual.update(|_, cx| {
-                        state.update(cx, |state, cx| {
-                            state.open_settings(SettingsSection::General, cx)
-                        })
-                    });
-                    "settings"
-                }
-                Layer::ImageViewer => {
-                    let window = handle.window_id();
-                    visual.update(|_, cx| {
-                        state.update(cx, |state, cx| {
-                            state.request_image_viewer(
-                                window,
-                                crate::image_view_gallery::ViewerRequest {
-                                    conversation_id: "chat".into(),
-                                    conversation_title: "Chat".into(),
-                                    items: vec![crate::image_view_gallery::GalleryItem {
-                                        message_key: "message".into(),
-                                        image: teams_core::ImageRef {
-                                            id: "picture".into(),
-                                            url: "https://example.com/picture.png".into(),
-                                            width: Some(60),
-                                            height: Some(30),
-                                            alt: None,
-                                        },
-                                        sender_id: None,
-                                        author: "Ada".into(),
-                                        time: "10:00".into(),
-                                        caption: String::new(),
-                                    }],
-                                    index: 0,
-                                    file: None,
-                                },
-                                cx,
-                            )
-                        })
-                    });
-                    crate::views::image_viewer::IMAGE_VIEWER_TAG
-                }
-                Layer::Splash => "shell/splash",
-            };
-            match layer {
-                // `collect` waits for the splash to go.
-                Layer::Splash => {
-                    for _ in 0..2 {
-                        visual.update(|window, cx| window.render_frame(cx));
-                    }
-                }
-                _ => {
-                    collect(&mut visual, Some(tag));
-                }
-            }
+            let tag = open_layer(&mut visual, &state, handle, &layer);
             assert!(visual.debug_bounds(tag).is_some(), "{tag} is not up");
             let answer = visual
                 .debug_bounds("shell/phone-calls/ringing/answer")
