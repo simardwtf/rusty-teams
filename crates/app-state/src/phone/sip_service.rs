@@ -425,6 +425,17 @@ fn parse_call_id(data: &str) -> Option<CallId> {
     CallId::new(rest.split_whitespace().next()?).ok()
 }
 
+/// Seconds between registrations. baresip's default is 3600, but its SIP library closes a
+/// connection after 900 s of silence; behind NAT nothing could then reach the app until the next
+/// registration while the page still said "registered". 300 s is the interval VoIP.ms
+/// recommends and keeps the connection open.
+const REGISTER_EVERY_S: u32 = 300;
+
+/// The account line sent to baresip for `registration`.
+pub fn account_line(registration: &SipRegistration) -> Result<AccountLine, AccountError> {
+    Ok(AccountLine::new(&registration.username, &registration.host)?.with_regint(REGISTER_EVERY_S))
+}
+
 /// The running call service; dropping it stops the event pump (baresip stops when the last
 /// supervisor handle is dropped, or on [`shutdown`](Self::shutdown)).
 pub struct SipService {
@@ -455,8 +466,7 @@ impl SipService {
             .await
             .unwrap_or(Err(BinaryError::NotFound))
             .map_err(StartError::Baresip)?;
-        let line = AccountLine::new(&registration.username, &registration.host)
-            .map_err(StartError::Account)?;
+        let line = account_line(registration).map_err(StartError::Account)?;
         let secret = load_sip_password_async(cfg.account.clone(), registration.username.clone())
             .await
             .map_err(StartError::Password)?;

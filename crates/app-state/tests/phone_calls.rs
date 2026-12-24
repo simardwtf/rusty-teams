@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chrono::{DateTime, TimeDelta, TimeZone, Utc};
-use phone_core::{CountryCode, PhoneNumber, SmsPeer};
+use phone_core::{CountryCode, PhoneNumber, SipRegistration, SmsPeer, Transport};
 use phone_sip::{BinaryError, CallId, Command, ControlError, EngineState, Response, SipEvent};
 use phone_store::{CallDirection, CallResult, PhoneStore};
 use state::phone::call_model::{CallModel, CallNotice, CallState, peer_user};
@@ -14,7 +14,7 @@ use state::phone::setup::{
 };
 use state::phone::sip_service::{
     CallError, CallsSnapshot, DialUiError, Engine, EngineFuture, RegTracker, SipService,
-    baresip_status, loggable_reason,
+    account_line, baresip_status, loggable_reason,
 };
 use tokio::sync::{mpsc, watch};
 
@@ -866,4 +866,35 @@ fn the_logged_reason_holds_no_number_or_address() {
         loggable_reason("404 no route to 15145550100 at sip:15145550100@h.example\n"),
         "404 no route to <removed> at <removed>"
     );
+}
+
+#[tokio::test]
+async fn an_unanswered_call_with_a_providers_call_id_is_missed_in_the_history() {
+    let mut r = rig();
+    let id = "0123456789abcdef0123456789abcdef@192.0.2.10:5061";
+    r.event(SipEvent::Incoming {
+        call: cid(id),
+        peer: PEER.into(),
+    })
+    .await;
+    r.event(closed(id, "Connection reset by peer")).await;
+    r.until("closed", |s| is_closed(s, id)).await;
+    let rows = r.history();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].direction, CallDirection::Incoming);
+    assert_eq!(rows[0].result, Some(CallResult::Missed));
+    assert_eq!(rows[0].peer, SmsPeer::Number(num("+1 438 555 0102")));
+}
+
+#[test]
+fn the_account_registers_every_five_minutes() {
+    let reg = SipRegistration {
+        host: "example.com".into(),
+        port: 5061,
+        transport: Transport::Tls,
+        srtp_mandatory: true,
+        username: "100000_demo".into(),
+    };
+    let line = account_line(&reg).unwrap().render(None).unwrap();
+    assert!(line.contains(";regint=300"), "{line}");
 }

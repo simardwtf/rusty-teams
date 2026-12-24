@@ -17,6 +17,10 @@ required-features = ["fake-baresip"]
 phone-core = { path = "../phone-core" }
 serde_json.workspace = true
 tempfile.workspace = true
+log = "0.4"
 thiserror.workspace = true
 tokio.workspace = true
 zeroize = "1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
