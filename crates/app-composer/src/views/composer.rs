@@ -1600,6 +1600,11 @@ impl Composer {
         self.draft.is_blank() && !self.has_attachments(cx)
     }
 
+    /// The cloud file picker covers the whole window while it is open.
+    pub fn cloud_picker_open(&self) -> bool {
+        self.cloud_picker.is_some()
+    }
+
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.input.update(cx, |state, cx| state.focus(window, cx));
     }

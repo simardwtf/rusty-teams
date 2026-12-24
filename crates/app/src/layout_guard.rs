@@ -1691,6 +1691,7 @@ pub(crate) mod frames {
         ImageViewer,
         Splash,
         Switcher,
+        CloudPicker,
     }
 
     #[gpui_kit::test]
@@ -1796,6 +1797,11 @@ pub(crate) mod frames {
     #[gpui_kit::test]
     fn hang_up_works_over_the_quick_switcher(cx: &mut TestAppContext) {
         hang_up_over(cx, Layer::Switcher);
+    }
+
+    #[gpui_kit::test]
+    fn hang_up_works_over_the_cloud_file_picker(cx: &mut TestAppContext) {
+        hang_up_over(cx, Layer::CloudPicker);
     }
 
     #[gpui_kit::test]
@@ -1917,6 +1923,16 @@ pub(crate) mod frames {
                 crate::views::image_viewer::IMAGE_VIEWER_TAG
             }
             Layer::Splash => "shell/splash",
+            Layer::CloudPicker => {
+                for tag in ["composer/actions/attach", "composer/attach-menu/cloud"] {
+                    visual.update(|window, cx| window.render_frame(cx));
+                    let button = visual
+                        .debug_bounds(tag)
+                        .unwrap_or_else(|| panic!("{tag} missing"));
+                    visual.simulate_click(button.center(), Default::default());
+                }
+                "composer/cloud-picker"
+            }
             Layer::Switcher => {
                 visual.dispatch_action(crate::views::actions::OpenSwitcher);
                 crate::views::switcher::SWITCHER_TAG

@@ -669,6 +669,7 @@ impl Render for CloudPicker {
             anchored().position(point(px(0.), px(0.))).child(
                 div()
                     .id("cloud-picker-backdrop")
+                    .debug_selector(|| "composer/cloud-picker".into())
                     .window_corners(window, cx)
                     .track_focus(&self.focus_handle)
                     .w(viewport.width)

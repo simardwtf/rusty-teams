@@ -1716,7 +1716,8 @@ impl Render for AppShell {
             || self.email_prompt.is_some()
             || self.calendar_event_peek.is_some()
             || self.profile_card.is_some()
-            || splash.is_some();
+            || splash.is_some()
+            || self.conversation.read(cx).cloud_picker_open(cx);
         self.call_strip
             .update(cx, |strip, cx| strip.set_covered(covered, cx));
         let calendar_open = calendar_tab;

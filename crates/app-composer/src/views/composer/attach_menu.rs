@@ -23,6 +23,7 @@ use crate::views::widgets::symbol;
 
 pub const ATTACH_BUTTON_TAG: &str = "composer/actions/attach";
 pub const ATTACH_MENU_TAG: &str = "composer/attach-menu";
+pub const ATTACH_CLOUD_TAG: &str = "composer/attach-menu/cloud";
 const BUTTON_LABEL: &str = "composer.attach.button";
 pub(super) const FILES_EXTERNAL: &str = "attachments.files_external";
 const SEARCH_PLACEHOLDER: &str = "composer.attach.search";
@@ -448,6 +449,7 @@ impl Composer {
         };
         let browse = h_flex()
             .id("composer-attach-cloud")
+            .debug_selector(|| ATTACH_CLOUD_TAG.into())
             .w_full()
             .h(MENU_ITEM_HEIGHT)
             .px(MENU_ITEM_PADDING_X)
