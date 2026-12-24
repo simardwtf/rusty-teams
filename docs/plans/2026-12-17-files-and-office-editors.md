@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- Branch `files-office` created from `main` of the fork (`simardwtf/rusty-teams`) in its own worktree `~/src/rusty-teams-files`; remote `upstream` = `danieldaeschle/rusty-teams`. Independent of `omp-workspace` and `phone-voipms`.
+- Branch `files-office` created from `main` of the fork (`simardwtf/rusty-teams`) in its own worktree `../rusty-teams-files`; remote `upstream` = `danieldaeschle/rusty-teams`. Independent of `omp-workspace` and `phone-voipms`.
 - New code only in `crates/files`, `crates/app-state/src/files/`, `crates/app/src/files/`, `crates/app/src/settings/files.rs`, `crates/cli/src/files_caps.rs`, a top-level `files:` locale block, one ADR. Upstream files are edited for registration only.
 - **Shared files** (other projects edit them too): `crates/app/src/views/sidebar.rs`, `views/shell.rs`, `crates/app-base/locales/{en,de}.yml`, `crates/app-state/src/lib.rs`, `crates/app-state/src/settings_section.rs`, `crates/app/src/settings/{mod.rs,nav.rs}`, `crates/app/src/main.rs`, root `Cargo.toml` (`members`), and with the MailCraft project `crates/app/src/views/file_card_menu.rs` plus the one optional field on `FileActions` in `views/attachments.rs`. **Rebase rule:** every edit there is one contiguous block of added lines (variant at the end, `mod` line, locale block, match arm); never reorder or reformat; on conflict rebase onto `origin/main`, keep both sides' blocks, re-run `cargo test -p app layout_guard`.
 - **Stop condition:** Task 1's verdict `Stop` (spec 7.2) ends the project at Task 1: report to the owner, do not start Task 3. A `Provisional` verdict (no scratch run) blocks Task 4 until a scratch run is done.
@@ -20,7 +20,7 @@
 - Temp files: root `<local data dir>/file-edits/` mode 0700, owned by the user, not a symlink, checked on every start; edit folders 0700 with a 128-bit random id; files `O_CREAT|O_EXCL|O_NOFOLLOW` 0600 (`.original` 0400).
 - Editors get exactly one argument (the absolute path, after `--` if Task 2 shows it is accepted); env inherited minus `TEAMS_*`; no shell; the app never kills an editor.
 - Never on argv, env, logs, journal, reports, fixtures or screenshots: the token, pre-authenticated URLs (logged as host only), real names, ids or URLs. Fixtures use `contoso.example`, `Anna Demo`, `Ben Demo`. UI checks use `--demo`.
-- **Real-account steps need the owner's explicit yes in the conversation, recorded in the task report, every time.** Only the owner's own OneDrive; scratch files named `rusty-teams-probe-*`; deleted afterwards. Without the yes the step is skipped and reported as skipped.
+- **Real-account steps need the owner's explicit yes in the conversation, recorded in the task report, every time.** Only the signed-in user's own OneDrive; scratch files named `rusty-teams-probe-*`; deleted afterwards. Without the yes the step is skipped and reported as skipped.
 - Constants: `DEBOUNCE = 2 s`, `STABLE_GAP = 1 s`, `STABLE_GIVE_UP = 30 s`, `DETACH_WINDOW = 3 s`, `BACKOFF = 5 s .. 5 min`, `MAX_EDIT_BYTES = 250 MiB` and `MAX_UPLOAD_BYTES = 2 GiB` (settings), `MAX_LOCAL_NAME_BYTES = 200`, `VERSION_TIMEOUT = 5 s`.
 - Strings: `en.yml` and `de.yml` only. Format with `cargo fmt -p <crate>` (never `--all`). Test with `cargo test -p <package> <filter>`.
 - v1 verified on Linux; macOS best-effort; Windows code must compile and is not claimed working until built and run there.
@@ -57,7 +57,7 @@
   - `pub struct StubGraph` (feature `stub-graph`): `StubGraph::new()`, `add_drive`, `add_site`, `add_item`, `fail_next(matcher: &str, status: u16, code: Option<&str>)`, `requests() -> Vec<DriveRequest>`; `impl DriveSend for StubGraph` (this task: the routes `run_read`/`run_scratch` touch; Tasks 3 and 4 extend it)
   - CLI: `teams-probe files-caps [--scratch] [--out <dir>]` (default `docs/research/`)
 
-- [ ] **Step 1: Worktree and baseline.** In `~/src/rusty-teams`: `git fetch origin upstream`, `git worktree add -b files-office ~/src/rusty-teams-files origin/main`; copy the spec and this plan in; commit `docs: files rail and office editors design and plan`; `cargo build -p app` and `cargo test -p graph`. Expected: both pass; if `app` does not build, stop and report. `git push -u origin files-office`.
+- [ ] **Step 1: Worktree and baseline.** In the main checkout: `git fetch origin upstream`, `git worktree add -b files-office ../rusty-teams-files origin/main`; copy the spec and this plan in; commit `docs: files rail and office editors design and plan`; `cargo build -p app` and `cargo test -p graph`. Expected: both pass; if `app` does not build, stop and report. `git push -u origin files-office`.
 - [ ] **Step 2: Failing tests** (`crates/files/tests/probe.rs`, StubGraph):
   - `claims_read_scp_aud_and_app_id`, `malformed_or_unsigned_token_is_an_error_without_the_token_text` (error `Display` does not contain any token segment).
   - `read_probe_marks_denied_sites_as_denied` (stub answers 403 `accessDenied` for `/sites?search=*`).
@@ -84,7 +84,7 @@
 
 This task installs programs: ask the owner before Step 1.
 
-- [ ] **Step 1: Install (owner's yes).** Download the Linux release of each editor from `github.com/storytold/{pdfcraft,wordcraft,gridcraft}/releases/latest` into `~/.local/bin` (or the owner's preferred place). Record versions and SHA-256 of the downloads.
+- [ ] **Step 1: Install (owner's yes).** Download the Linux release of each editor from `github.com/storytold/{pdfcraft,wordcraft,gridcraft}/releases/latest` into `~/.local/bin` (or another folder on `PATH`). Record versions and SHA-256 of the downloads.
 - [ ] **Step 2: Observe**, in `P=$(mktemp -d)` with demo files (generate a `.docx`/`.xlsx`/`.ods`/`.csv`/`.pdf` from public sample content): binary name; `--version` output; whether `<bin> -- <path>` works; whether a second launch while one runs exits at once (hand-off); save style (`inotifywait -m $P` while saving: in-place write or temp-and-rename, names of lock/backup files); for each type, whether Save writes the same format back (`file` and a re-open). Write the notes.
 - [ ] **Step 3: Failing tests:** `pdf_maps_to_pdfcraft_docx_to_wordcraft_xlsx_csv_ods_to_gridcraft`, `macro_and_pptx_types_are_unmapped`, `open_only_types_are_not_round_trip`, `configured_path_wins_over_path_var`, `found_in_local_bin_then_cargo_bin`, `missing_is_not_found`, `non_executable_is_rejected` (Unix), `older_than_min_is_too_old`, `garbage_version_is_unreadable`, `slow_version_times_out_as_unreadable` (script sleeps 10 s; returns within 6 s), `editor_choice_without_ready_editor_falls_back_to_ask`.
 - [ ] **Step 4: Run** `cargo test -p files editors` → FAIL. **Implement** with the facts from Step 2 (`round_trip` only for formats seen to round-trip). Run → PASS.
@@ -242,7 +242,7 @@ This task installs programs: ask the owner before Step 1.
 - [ ] **Step 2: Run** `cargo test -p app files` and `cargo test -p app layout_guard` → FAIL.
 - [ ] **Step 3: Implement** spec 7.3 and 7.10: places column (My files, Recent, Shared with me, followed and quick-access sites, Find a site), breadcrumbs, list with columns and badges, paging on scroll, search box (drive-scoped), toolbar Upload (file picker, `MAX_UPLOAD_BYTES` check, `upload_new` then numbered free name on `NameConflict`) and New folder, row menu (Open, Open in `<Editor>`, Open in browser, Download, Rename, Delete, Copy link), Pending edits section. Delete and rename go through the dialogs; errors 412/409/403 show inline messages. `--demo` uses `demo_browser()` and never calls Graph.
 - [ ] **Step 4: Run** the tests → PASS; `cargo build -p app && scripts/headless-shot.sh "$(mktemp --suffix=.png)" -- <xdotool clicks to the Files rail>`; note the screenshot path in the task report.
-- [ ] **Step 5: Real check (owner's yes):** browse My files, one followed site and one library; download one file; create, rename and delete a `rusty-teams-probe-*` folder in the owner's OneDrive. Report what ran. Commit `feat(app): files rail`.
+- [ ] **Step 5: Real check (owner's yes):** browse My files, one followed site and one library; download one file; create, rename and delete a `rusty-teams-probe-*` folder in the signed-in user's OneDrive. Report what ran. Commit `feat(app): files rail`.
 
 ### Task 10: Editor settings, setup card and edit cards
 
@@ -257,7 +257,7 @@ This task installs programs: ask the owner before Step 1.
 
 - [ ] **Step 1: Failing tests:** `open_item` routing table for each `OpenChoice` × editor status (demo mode never spawns and shows the demo toast); layout-guard cases for Settings > Files, the setup card with all three statuses, and every edit-card state from `demo_cards()`.
 - [ ] **Step 2: Run** `cargo test -p app open_in` and `cargo test -p app layout_guard` → FAIL. **Implement** spec 7.4 and 7.10 (path chooser, Check again, release URL, per-type selects, size limits, edit-folder path with Show; first detection offers to switch the type to the editor). Run → PASS; headless screenshot of Settings > Files and of the rail with cards.
-- [ ] **Step 3: Real round trip (owner's yes)** for each installed editor on a scratch copy in the owner's OneDrive (`rusty-teams-probe-edit.<ext>`): open, change, save, see "Saved"; then edit the same file in Office for the web, save again in the editor, see the conflict copy; Done; delete both files. Report what ran.
+- [ ] **Step 3: Real round trip (owner's yes)** for each installed editor on a scratch copy in the signed-in user's OneDrive (`rusty-teams-probe-edit.<ext>`): open, change, save, see "Saved"; then edit the same file in Office for the web, save again in the editor, see the conflict copy; Done; delete both files. Report what ran.
 - [ ] **Step 4: Commit** `feat(app): editor settings, setup card and edit cards`.
 
 ### Task 11: Open from chat file cards and the channel Files tab
@@ -273,7 +273,7 @@ This task installs programs: ask the owner before Step 1.
 
 - [ ] **Step 1: Failing tests:** `share_card_resolves_through_shares_then_opens` (StubGraph), `library_row_uses_drive_and_item_ids_without_share_lookup`, `browser_default_keeps_the_existing_path` (no `EditHub` call), `pptx_and_xlsm_cards_get_no_editor_item`. Define `pub type FileOpenIn = Rc<dyn Fn(usize, EditorId, &mut Window, &mut App)>` in `views/file_card_menu.rs`.
 - [ ] **Step 2: Run** `cargo test -p app open_in` and `cargo test -p app conversation` → FAIL on the new tests only. **Implement.** Run → PASS; `cargo test -p app layout_guard`; headless screenshot of a demo chat with the card menu open.
-- [ ] **Step 3: Real check (owner's yes):** in the owner's `48:notes` chat, attach a scratch `.docx`, open it from the card in WordCraft, save, confirm the upload; delete the message and the file afterwards. Report what ran.
+- [ ] **Step 3: Real check (owner's yes):** in the signed-in user's own `48:notes` chat, attach a scratch `.docx`, open it from the card in WordCraft, save, confirm the upload; delete the message and the file afterwards. Report what ran.
 - [ ] **Step 4: Commit** `feat(app): open chat and channel files in external editors`.
 
 ### Task 12: ADR, docs and final checks
