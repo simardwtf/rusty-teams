@@ -189,7 +189,7 @@ pub enum Reach {
 pub struct MailCraftModel {
     pub availability: Availability,
     pub reach: Reach,
-    /// Unread messages in the Inbox folders of the owner's own accounts, read while the
+    /// Unread messages in the Inbox folders of the user's own accounts, read while the
     /// control channel answers and the badge is on.
     pub unread: Option<u32>,
 }
