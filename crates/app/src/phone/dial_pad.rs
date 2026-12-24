@@ -252,7 +252,7 @@ impl DialPad {
 }
 
 pub(super) const DIAL_PAD: &str = "shell/islands/main/phone-calls/dial-pad";
-pub(super) const KEYPAD: &str = "shell/islands/main/phone-call-bar/keypad";
+pub(super) const KEYPAD: &str = "shell/phone-keypad";
 
 impl Render for DialPad {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -559,7 +559,7 @@ mod tests {
         };
         // The demo call is still ringing.
         window_cx.update(|window, cx| window.draw(cx).clear(cx));
-        click(window_cx, "shell/islands/main/phone-call-bar/keypad/key-1");
+        click(window_cx, "shell/phone-keypad/key-1");
         assert!(tones(&mut sent).is_empty());
         window_cx.update(|window, cx| {
             hub.update(cx, |hub, _| {
@@ -570,8 +570,8 @@ mod tests {
             });
             window.draw(cx).clear(cx);
         });
-        click(window_cx, "shell/islands/main/phone-call-bar/keypad/key-1");
-        click(window_cx, "shell/islands/main/phone-call-bar/keypad/key-#");
+        click(window_cx, "shell/phone-keypad/key-1");
+        click(window_cx, "shell/phone-keypad/key-#");
         assert_eq!(
             tones(&mut sent),
             [("demo-ring".to_owned(), '1'), ("demo-ring".to_owned(), '#')]
@@ -586,7 +586,7 @@ mod tests {
             });
             window.draw(cx).clear(cx);
         });
-        click(window_cx, "shell/islands/main/phone-call-bar/keypad/key-1");
+        click(window_cx, "shell/phone-keypad/key-1");
         assert!(tones(&mut sent).is_empty());
     }
 }

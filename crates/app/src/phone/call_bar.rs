@@ -1,4 +1,4 @@
-//! The in-call bar: one row per call that is dialling, ringing out, up or on hold, with hang
+//! The in-call bar of the call strip: one row per call that is dialling, ringing out, up or on hold, with hang
 //! up, hold/resume, mute and the DTMF keypad. Hold, resume and mute show what the call events
 //! said, not what a command answered.
 
@@ -9,12 +9,13 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use state::phone::call_model::CallState;
 
+use super::call_strip::CallStrip;
 use super::dial_pad::dtmf_target;
 use super::worker::CallAction;
-use super::{PhonePanel, Snapshot, call_title, clock};
+use super::{Snapshot, call_title, clock};
 use crate::{i18n::tr, theme};
 
-pub(super) const CALL_BAR: &str = "shell/islands/main/phone-call-bar";
+pub(super) const CALL_BAR: &str = "shell/phone-calls/bar";
 
 fn status(state: &CallState) -> String {
     match state {
@@ -26,7 +27,7 @@ fn status(state: &CallState) -> String {
     }
 }
 
-impl PhonePanel {
+impl CallStrip {
     pub(super) fn call_bars(&self, view: &Snapshot, cx: &mut Context<Self>) -> Option<Div> {
         let calls: Vec<_> = view
             .live
@@ -53,13 +54,15 @@ impl PhonePanel {
             h_flex()
                 .w_full()
                 .px_3()
-                .py_2()
+                .py_1()
                 .gap_2()
+                .items_center()
                 .bg(theme::surface_raised())
                 .child(
-                    v_flex()
+                    h_flex()
                         .flex_1()
                         .min_w_0()
+                        .gap_2()
                         .child(
                             div()
                                 .truncate()
@@ -68,7 +71,7 @@ impl PhonePanel {
                         )
                         .child(
                             div()
-                                .truncate()
+                                .flex_none()
                                 .text_size(px(12.))
                                 .text_color(theme::text_muted())
                                 .child(status(&row.state)),
@@ -140,10 +143,7 @@ impl PhonePanel {
                 .debug_selector(|| CALL_BAR.into())
                 .flex_none()
                 .w_full()
-                .children(rows)
-                .when(self.keypad_open && keypad_call.is_some(), |bar| {
-                    bar.child(self.keypad.clone())
-                }),
+                .children(rows),
         )
     }
 }

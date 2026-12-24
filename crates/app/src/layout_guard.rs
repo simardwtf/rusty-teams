@@ -359,10 +359,32 @@ pub(crate) mod frames {
         "shell/islands/main/call-stage/share-content/zoom-chip",
         "shell/islands/main/call-stage/share-strip",
     ];
-    const OVERLAY_PANELS: &[&str] = &[CALL_TRANSCRIPT, PEOPLE_PANEL];
+    /// The call strip over the page: the ringing row or the in-call bar, and the DTMF keypad
+    /// that floats below it.
+    const STRIP_RINGING: &[&str] = &[
+        "shell/phone-calls",
+        "shell/phone-calls/ringing",
+        "shell/phone-calls/ringing/answer",
+        "shell/phone-calls/ringing/decline",
+    ];
+    const STRIP_IN_CALL: &[&str] = &[
+        "shell/phone-calls",
+        "shell/phone-calls/bar",
+        "shell/phone-calls/bar/mute",
+        "shell/phone-calls/bar/hold",
+        "shell/phone-calls/bar/keypad-toggle",
+        "shell/phone-calls/bar/hangup",
+    ];
+    const STRIP_KEYPAD: &[&str] = &[
+        "shell/phone-keypad",
+        "shell/phone-keypad/key-1",
+        "shell/phone-keypad/key-#",
+    ];
+    const OVERLAY_PANELS: &[&str] = &[CALL_TRANSCRIPT, PEOPLE_PANEL, "shell/phone-keypad"];
     /// A side panel too wide for the row floats over the stage and its
     /// banners, never over the toolbar above them.
     const OVERLAY_CHROME: &[&str] = &[
+        "shell/islands",
         "shell/islands/main/call-banners",
         "shell/islands/main/call-stage",
     ];
@@ -712,6 +734,7 @@ pub(crate) mod frames {
             .iter()
             .chain(CALL_GUARDED)
             .chain(CALLS_TAGS)
+            .chain(STRIP_RINGING)
             .chain(CHAT_FILTER_TAGS)
             .chain(CHAT_FILTER_OPEN_TAGS)
             .chain(FIND_TAGS)
@@ -1421,41 +1444,257 @@ pub(crate) mod frames {
             "shell/islands/main/phone-calls/dial-pad/call",
             "shell/islands/main/phone-calls/history",
         ];
-        let mut ringing = vec![
-            "shell/islands/main/phone-header",
-            "shell/islands/main/phone-ringing",
-            "shell/islands/main/phone-ringing/answer",
-            "shell/islands/main/phone-ringing/decline",
-        ];
+        let mut ringing = vec!["shell/islands/main/phone-header"];
+        ringing.extend(STRIP_RINGING);
         ringing.extend(calls_section);
         check(&mut visual, &ringing);
         visual.update(|_, cx| crate::phone::answer_demo_call(cx));
-        let mut in_call = vec![
-            "shell/islands/main/phone-header",
-            "shell/islands/main/phone-call-bar",
-            "shell/islands/main/phone-call-bar/mute",
-            "shell/islands/main/phone-call-bar/hold",
-            "shell/islands/main/phone-call-bar/keypad-toggle",
-            "shell/islands/main/phone-call-bar/hangup",
-        ];
+        let mut in_call = vec!["shell/islands/main/phone-header"];
+        in_call.extend(STRIP_IN_CALL);
         in_call.extend(calls_section);
         check(&mut visual, &in_call);
         assert!(
-            visual
-                .debug_bounds("shell/islands/main/phone-ringing")
-                .is_none(),
+            visual.debug_bounds("shell/phone-calls/ringing").is_none(),
             "an answered call no longer rings"
         );
         let keypad = visual
-            .debug_bounds("shell/islands/main/phone-call-bar/keypad-toggle")
+            .debug_bounds("shell/phone-calls/bar/keypad-toggle")
             .unwrap();
         visual.simulate_click(keypad.center(), Default::default());
-        in_call.extend([
-            "shell/islands/main/phone-call-bar/keypad",
-            "shell/islands/main/phone-call-bar/keypad/key-1",
-            "shell/islands/main/phone-call-bar/keypad/key-#",
-        ]);
+        in_call.extend(STRIP_KEYPAD);
         check(&mut visual, &in_call);
+    }
+
+    /// A ringing call is answerable on every page, at every size; once answered, the keypad
+    /// floats below the strip and fits too.
+    #[gpui_kit::test]
+    fn a_ringing_call_can_be_answered_on_every_page(cx: &mut TestAppContext) {
+        let (handle, _) = mount(cx);
+        let mut visual = VisualTestContext::from_window(handle, cx);
+        visual.simulate_resize(size(px(1280.), px(800.)));
+        collect(&mut visual, Some("rail/phone"));
+        let strip_fits = |visual: &mut VisualTestContext, page: &str, keypad: bool| {
+            for (width, height) in SIZES {
+                visual.simulate_resize(size(px(width), px(height)));
+                let window = Bounds {
+                    origin: point(px(0.), px(0.)),
+                    size: size(px(width), px(height)),
+                };
+                let mut paths = if keypad {
+                    STRIP_IN_CALL.to_vec()
+                } else {
+                    STRIP_RINGING.to_vec()
+                };
+                if keypad {
+                    paths.extend(STRIP_KEYPAD);
+                }
+                collect(visual, paths.last().copied());
+                let at = |visual: &mut VisualTestContext, path: &'static str| {
+                    visual
+                        .debug_bounds(path)
+                        .unwrap_or_else(|| panic!("{page}@{width}x{height}: {path} missing"))
+                };
+                let strip = at(visual, "shell/phone-calls");
+                let islands = at(visual, "shell/islands");
+                assert!(
+                    contains(window, strip),
+                    "{page}@{width}x{height}: the strip {} leaves the window",
+                    describe(strip)
+                );
+                assert!(
+                    islands.top() >= strip.bottom() - px(TOLERANCE),
+                    "{page}@{width}x{height}: the islands {} start inside the strip {}",
+                    describe(islands),
+                    describe(strip)
+                );
+                for path in paths
+                    .iter()
+                    .filter(|path| path.starts_with("shell/phone-calls/"))
+                {
+                    let button = at(visual, path);
+                    assert!(
+                        contains(window, button) && contains(strip, button),
+                        "{page}@{width}x{height}: {path} {} is outside the strip {}",
+                        describe(button),
+                        describe(strip)
+                    );
+                }
+                if keypad {
+                    for path in STRIP_KEYPAD {
+                        let key = at(visual, path);
+                        assert!(
+                            contains(window, key),
+                            "{page}@{width}x{height}: {path} {} leaves the window",
+                            describe(key)
+                        );
+                    }
+                    let keypad = at(visual, "shell/phone-keypad");
+                    assert!(
+                        keypad.top() >= strip.bottom() - px(TOLERANCE),
+                        "{page}@{width}x{height}: the keypad overlaps the strip"
+                    );
+                }
+            }
+        };
+        let rail = [
+            ("activity", "rail/activity"),
+            ("chats", "rail/chats"),
+            ("channels", "rail/channels"),
+            ("calendar", "rail/calendar"),
+            ("calls", "rail/calls"),
+            ("agents", "rail/agents"),
+            ("omp", "rail/omp"),
+            ("phone", "rail/phone"),
+        ];
+        for (tab, path) in rail {
+            visual.simulate_resize(size(px(1280.), px(800.)));
+            collect(&mut visual, None);
+            let button = visual
+                .debug_bounds(path)
+                .unwrap_or_else(|| panic!("{path} is not on the rail"));
+            visual.simulate_click(button.center(), Default::default());
+            visual.run_until_parked();
+            strip_fits(&mut visual, tab, false);
+        }
+        visual.simulate_resize(size(px(1280.), px(800.)));
+        visual.update(|_, cx| crate::phone::answer_demo_call(cx));
+        collect(&mut visual, Some("shell/phone-calls/bar/keypad-toggle"));
+        let toggle = visual
+            .debug_bounds("shell/phone-calls/bar/keypad-toggle")
+            .unwrap();
+        visual.simulate_click(toggle.center(), Default::default());
+        strip_fits(&mut visual, "phone, answered", true);
+    }
+
+    /// Answer works while something else covers the page: the click reaches the phone worker and
+    /// the layer stays open, not closed by its backdrop.
+    #[gpui_kit::test]
+    fn answer_works_over_a_dialog(cx: &mut TestAppContext) {
+        answer_over(cx, Layer::Dialog);
+    }
+
+    #[gpui_kit::test]
+    fn answer_works_over_the_settings_dialog(cx: &mut TestAppContext) {
+        answer_over(cx, Layer::Settings);
+    }
+
+    #[gpui_kit::test]
+    fn answer_works_over_the_image_viewer(cx: &mut TestAppContext) {
+        answer_over(cx, Layer::ImageViewer);
+    }
+
+    #[gpui_kit::test]
+    fn answer_works_over_the_startup_splash(cx: &mut TestAppContext) {
+        answer_over(cx, Layer::Splash);
+    }
+
+    enum Layer {
+        /// A dialog of the component library: a deferred layer whose backdrop closes on press.
+        Dialog,
+        Settings,
+        ImageViewer,
+        Splash,
+    }
+
+    fn answer_over(cx: &mut TestAppContext, layer: Layer) {
+        {
+            let (handle, state) = mount(cx);
+            let mut visual = VisualTestContext::from_window(handle, cx);
+            visual.simulate_resize(size(px(1280.), px(800.)));
+            let tag = match layer {
+                Layer::Dialog => {
+                    use gpui_kit::component::WindowExt as _;
+                    use gpui_kit::component::dialog::Dialog;
+                    use gpui_kit::{InteractiveElement as _, ParentElement as _};
+                    visual.update(|window, cx| {
+                        window.open_dialog(cx, |dialog: Dialog, _, _| {
+                            dialog.title("Layer").w(px(420.)).child(
+                                gpui_kit::div()
+                                    .debug_selector(|| "layout-guard/dialog".into())
+                                    .child("Open"),
+                            )
+                        });
+                    });
+                    "layout-guard/dialog"
+                }
+                Layer::Settings => {
+                    visual.update(|_, cx| {
+                        state.update(cx, |state, cx| {
+                            state.open_settings(SettingsSection::General, cx)
+                        })
+                    });
+                    "settings"
+                }
+                Layer::ImageViewer => {
+                    let window = handle.window_id();
+                    visual.update(|_, cx| {
+                        state.update(cx, |state, cx| {
+                            state.request_image_viewer(
+                                window,
+                                crate::image_view_gallery::ViewerRequest {
+                                    conversation_id: "chat".into(),
+                                    conversation_title: "Chat".into(),
+                                    items: vec![crate::image_view_gallery::GalleryItem {
+                                        message_key: "message".into(),
+                                        image: teams_core::ImageRef {
+                                            id: "picture".into(),
+                                            url: "https://example.com/picture.png".into(),
+                                            width: Some(60),
+                                            height: Some(30),
+                                            alt: None,
+                                        },
+                                        sender_id: None,
+                                        author: "Ada".into(),
+                                        time: "10:00".into(),
+                                        caption: String::new(),
+                                    }],
+                                    index: 0,
+                                    file: None,
+                                },
+                                cx,
+                            )
+                        })
+                    });
+                    crate::views::image_viewer::IMAGE_VIEWER_TAG
+                }
+                Layer::Splash => "shell/splash",
+            };
+            match layer {
+                // Before the splash fades, so no `collect`: the first frames only, until the
+                // strip stopped moving (the connection banner joins when the splash starts to go).
+                Layer::Splash => {
+                    let mut last = None;
+                    for _ in 0..SETTLE_LIMIT {
+                        visual.update(|window, cx| window.render_frame(cx));
+                        let now = visual.debug_bounds("shell/phone-calls/ringing/answer");
+                        if now.is_some() && now == last {
+                            break;
+                        }
+                        last = now;
+                    }
+                }
+                _ => {
+                    collect(&mut visual, Some(tag));
+                }
+            }
+            assert!(visual.debug_bounds(tag).is_some(), "{tag} is not up");
+            let answer = visual
+                .debug_bounds("shell/phone-calls/ringing/answer")
+                .expect("Answer on the strip");
+            crate::phone::take_sent_call_actions();
+            visual.simulate_click(answer.center(), Default::default());
+            visual.run_until_parked();
+            assert_eq!(
+                crate::phone::take_sent_call_actions(),
+                [("demo-ring".to_owned(), "Accept".to_owned())],
+                "{tag}: Answer reaches the phone worker"
+            );
+            visual.update(|window, cx| window.render_frame(cx));
+            assert!(
+                visual.debug_bounds(tag).is_some(),
+                "{tag} stays open after Answer"
+            );
+        }
     }
 
     #[gpui_kit::test]
@@ -5329,6 +5568,8 @@ pub(crate) mod frames {
     fn text_viewer_drag_selects_from_mid_line(cx: &mut TestAppContext) {
         let (handle, _state) = mount(cx);
         let mut visual = VisualTestContext::from_window(handle, cx);
+        // The demo's ringing call is not what is asked about.
+        visual.update(|_, cx| crate::phone::end_demo_calls(cx));
         let text = format!("{}\n{}", "a".repeat(60), "b".repeat(60));
         let list =
             visual.update(|window, cx| open_with_text_for_test(text.into_bytes(), window, cx));
@@ -6738,6 +6979,8 @@ pub(crate) mod frames {
     fn agent_proposals_in_activity_stay_inside_the_sidebar(cx: &mut TestAppContext) {
         let (handle, _) = mount_with(cx, true);
         let mut visual = VisualTestContext::from_window(handle, cx);
+        // The demo's ringing call is not what is asked about.
+        visual.update(|_, cx| crate::phone::end_demo_calls(cx));
         visual.dispatch_action(OpenActivity);
         for (width, height) in SIZES {
             visual.simulate_resize(size(px(width), px(height)));
@@ -6888,6 +7131,8 @@ pub(crate) mod frames {
     fn agent_proposals_stay_inside_the_main_island(cx: &mut TestAppContext) {
         let (handle, state) = mount_with(cx, true);
         let mut visual = VisualTestContext::from_window(handle, cx);
+        // The demo's ringing call is not what is asked about.
+        visual.update(|_, cx| crate::phone::end_demo_calls(cx));
         for (width, height) in SIZES {
             visual.simulate_resize(size(px(width), px(height)));
             let window = Bounds {

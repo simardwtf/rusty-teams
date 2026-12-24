@@ -335,6 +335,7 @@ pub struct AppShell {
     _sidebar_subscription: Subscription,
     _agents_subscription: Option<Subscription>,
     phone_panel: Entity<crate::phone::PhonePanel>,
+    call_strip: Entity<crate::phone::CallStrip>,
     _phone_subscription: Subscription,
     warden_panel: Entity<crate::warden::WardenPanel>,
     _warden_subscription: Subscription,
@@ -488,6 +489,8 @@ impl AppShell {
                 }
             },
         );
+        // After the panel, which installs the phone hub the strip reads.
+        let call_strip = cx.new(|cx| crate::phone::CallStrip::new(window, cx));
         let warden_panel = cx.new(|cx| crate::warden::WardenPanel::new(state.clone(), cx));
         let warden_subscription = cx.subscribe_in(
             &warden_panel,
@@ -746,6 +749,7 @@ impl AppShell {
             _sidebar_subscription: sidebar_subscription,
             _agents_subscription: agents_subscription,
             phone_panel,
+            call_strip,
             warden_panel,
             _warden_subscription: warden_subscription,
             _phone_subscription: phone_subscription,
@@ -2012,6 +2016,8 @@ impl Render for AppShell {
                     .when(!self.splash.is_up(), |column| {
                         column.child(self.meeting_banner.clone())
                     })
+                    // On every page and over the splash: a ringing call must be answerable.
+                    .child(self.call_strip.clone())
                     .child(rising_in(
                         self.islands(
                             show_sidebar,

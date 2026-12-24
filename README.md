@@ -113,6 +113,7 @@ Expect dropped audio or video, failed joins and crashes. For an important call, 
 <summary><b>Phone (VoIP.ms)</b></summary>
 
 - SMS and calls through your own VoIP.ms number, in a Phone rail beside Teams: conversations, dial pad, incoming-call toast, call history
+- Incoming calls show a strip with Answer and Decline at the top of the window on every page, also over dialogs; a click on the desktop pop-up opens the window
 - Needs a VoIP.ms account and an installed [baresip](https://github.com/baresip/baresip) 1.1.0 or newer (`MIN_BARESIP_VERSION`); the setup card says what is missing
 - No emergency calls: numbers such as 911 and 112 are blocked, use a regular phone
 - Linux verified, macOS best-effort, Windows compiles only

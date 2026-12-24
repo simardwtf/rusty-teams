@@ -136,15 +136,19 @@ fn ring_number(id: &CallId) -> u64 {
 pub enum RingReply {
     Answer(CallId),
     Decline(CallId),
+    /// A click on the pop-up itself: some desktops draw no buttons, so it opens the app, where
+    /// the call strip answers.
+    Show(CallId),
 }
 
 /// The call action behind a desktop action on a phone toast (`logical_key` is the replace key
-/// the toast was published under). `None` for SMS toasts, clicks on the body and unknown keys.
+/// the toast was published under). `None` for SMS toasts and unknown keys.
 pub fn ring_reply(logical_key: &str, action_id: &str) -> Option<RingReply> {
     let call = CallId::new(logical_key.strip_prefix(RING_KEY)?).ok()?;
     match action_id {
         action::ACCEPT_AUDIO => Some(RingReply::Answer(call)),
         action::DECLINE => Some(RingReply::Decline(call)),
+        action::DEFAULT => Some(RingReply::Show(call)),
         _ => None,
     }
 }
@@ -500,7 +504,12 @@ mod tests {
             ring_reply(&first.replace_key, action::DECLINE),
             Some(RingReply::Decline(CallId::new("aa01").unwrap()))
         );
-        assert_eq!(ring_reply(&first.replace_key, action::DEFAULT), None);
+        assert_eq!(
+            ring_reply(&first.replace_key, action::DEFAULT),
+            Some(RingReply::Show(CallId::new("aa01").unwrap()))
+        );
+        assert_eq!(ring_reply(&first.replace_key, "unknown"), None);
         assert_eq!(ring_reply("phone-sms:7", action::ACCEPT_AUDIO), None);
+        assert_eq!(ring_reply("phone-sms:7", action::DEFAULT), None);
     }
 }
