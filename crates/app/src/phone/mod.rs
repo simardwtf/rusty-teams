@@ -198,7 +198,9 @@ static WORKER: Mutex<Option<tokio::task::JoinHandle<()>>> = Mutex::new(None);
 pub(crate) fn finish(timeout: std::time::Duration) {
     let worker = WORKER.lock().unwrap_or_else(PoisonError::into_inner).take();
     if let Some(worker) = worker {
-        let _ = app_base::runtime::handle().block_on(tokio::time::timeout(timeout, worker));
+        // The timeout future needs the runtime's timer, so it is built inside `block_on`.
+        let _ = app_base::runtime::handle()
+            .block_on(async move { tokio::time::timeout(timeout, worker).await });
     }
 }
 
@@ -367,5 +369,38 @@ mod tests {
         assert_eq!(super::clock(-3), "0:00");
         assert_eq!(super::clock(65), "1:05");
         assert_eq!(super::clock(3_725), "1:02:05");
+    }
+}
+
+#[cfg(test)]
+mod finish_tests {
+    use std::time::{Duration, Instant};
+
+    use super::{WORKER, finish};
+
+    /// `finish` runs on the main thread, outside any runtime.
+    #[test]
+    fn finish_waits_for_the_worker_at_most_the_timeout() {
+        let handle = app_base::runtime::handle();
+        let timeout = Duration::from_millis(300);
+        std::thread::spawn(move || {
+            *WORKER.lock().unwrap() = Some(handle.spawn(async {}));
+            std::thread::sleep(Duration::from_millis(100));
+            let started = Instant::now();
+            finish(timeout);
+            assert!(
+                started.elapsed() < timeout,
+                "a finished worker returns at once"
+            );
+
+            *WORKER.lock().unwrap() = Some(handle.spawn(std::future::pending()));
+            let started = Instant::now();
+            finish(timeout);
+            assert!(started.elapsed() >= timeout, "a hung worker is waited for");
+            assert!(started.elapsed() < timeout * 5);
+            finish(timeout);
+        })
+        .join()
+        .unwrap();
     }
 }
