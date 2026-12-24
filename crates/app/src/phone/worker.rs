@@ -57,6 +57,8 @@ pub(super) enum Command {
     Settings(PhoneSettings, oneshot::Sender<ResultUi<()>>),
     /// A new SIP password for the number calls register as.
     ReplaceSip(Secret, oneshot::Sender<ResultUi<()>>),
+    /// The app is closing: stop the calls (the server hears the goodbye) and end the worker.
+    Quit,
     /// Deletes the account's keyring entries and stops sync and calls; history stays.
     Remove(oneshot::Sender<ResultUi<()>>),
     /// An empty name removes the alias.
@@ -1202,6 +1204,7 @@ impl Worker {
 
     async fn command(&mut self, command: Command) -> ResultUi<()> {
         match command {
+            Command::Quit => return Ok(()),
             Command::Choices(reply) => {
                 self.choices(reply);
                 return Ok(());
@@ -1438,6 +1441,9 @@ async fn run_with(
             }
         };
         let Some(command) = command else { break };
+        if matches!(command, Command::Quit) {
+            break;
+        }
         if let Err(error) = worker.command(command).await {
             worker.view.error = Some(error);
         }
@@ -1623,6 +1629,7 @@ mod tests {
         struct Rig {
             commands: mpsc::UnboundedSender<Command>,
             views: watch::Receiver<Snapshot>,
+            task: tokio::task::JoinHandle<()>,
         }
 
         impl Rig {
@@ -1641,7 +1648,7 @@ mod tests {
             ) -> Self {
                 let (commands, rx) = mpsc::unbounded_channel();
                 let (updates, views) = watch::channel(Snapshot::initial());
-                tokio::spawn(run_with(
+                let task = tokio::spawn(run_with(
                     true,
                     rx,
                     updates,
@@ -1649,7 +1656,11 @@ mod tests {
                     Arc::new(secrets),
                     provider,
                 ));
-                Self { commands, views }
+                Self {
+                    commands,
+                    views,
+                    task,
+                }
             }
 
             async fn settings(&self, settings: PhoneSettings) {
@@ -1720,6 +1731,26 @@ mod tests {
             rig.call(CallCommand::RetrySip).await;
             assert_eq!(starts.load(Ordering::SeqCst), 2);
             assert!(!rig.views.borrow().sip.running);
+        }
+
+        #[tokio::test]
+        async fn quit_ends_the_worker_and_stops_the_calls() {
+            let engines = Engines::default();
+            let mut rig = Rig::start(fake_starter(engines.clone()));
+            rig.until("engine running", |v| {
+                v.sip.running && v.numbers.iter().any(|n| n.sip_username.is_some())
+            })
+            .await;
+            let (events, _) = engines.lock().unwrap().last().unwrap().clone();
+            assert!(!events.is_closed());
+            // The sender stays alive: only the command ends the worker, as when the app quits.
+            rig.commands.send(Command::Quit).unwrap();
+            tokio::time::timeout(Duration::from_secs(10), &mut rig.task)
+                .await
+                .expect("the worker ended")
+                .unwrap();
+            assert!(events.is_closed(), "the call service was shut down");
+            drop(rig.commands);
         }
 
         #[tokio::test]

@@ -66,6 +66,7 @@ const WINDOW_HEIGHT: f32 = 820.;
 const WINDOW_MIN_WIDTH: f32 = 640.;
 const WINDOW_MIN_HEIGHT: f32 = 480.;
 const ENDPOINT_UNREGISTER_TIMEOUT: Duration = Duration::from_millis(800);
+const PHONE_STOP_TIMEOUT: Duration = Duration::from_secs(3);
 const SINGLE_INSTANCE_NAME: &str = "rusty-teams";
 
 #[derive(Default)]
@@ -503,6 +504,8 @@ fn main() {
             .detach();
         });
     presence.on_exit(ENDPOINT_UNREGISTER_TIMEOUT);
+    // baresip ends with this process: wait for the worker to hang up and deregister first.
+    phone::finish(PHONE_STOP_TIMEOUT);
     #[cfg(target_os = "linux")]
     if let Some(browser) = browser_on_exit {
         browser.stop();

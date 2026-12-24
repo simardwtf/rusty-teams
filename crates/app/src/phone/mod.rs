@@ -28,6 +28,7 @@ mod worker;
 use app_widgets::views::app_hooks::{self, PhoneStatus};
 use gpui_kit::*;
 use state::phone::settings::PhoneSettings;
+use std::sync::{Mutex, PoisonError};
 use tokio::sync::{mpsc, oneshot, watch};
 use worker::{ChoiceEdit, Choices, Command, Snapshot};
 
@@ -184,8 +185,21 @@ fn start(
     commands: mpsc::UnboundedReceiver<Command>,
     updates: watch::Sender<Snapshot>,
 ) -> Snapshot {
-    app_base::runtime::handle().spawn(worker::run(demo, commands, updates));
+    let worker = app_base::runtime::handle().spawn(worker::run(demo, commands, updates));
+    *WORKER.lock().unwrap_or_else(PoisonError::into_inner) = Some(worker);
     Snapshot::initial()
+}
+
+/// The running worker, so the app can wait for its goodbye to the server before it ends.
+static WORKER: Mutex<Option<tokio::task::JoinHandle<()>>> = Mutex::new(None);
+
+/// Waits at most `timeout` for the worker to stop its calls after `Command::Quit`. baresip dies
+/// with the app, so ending first would cut the goodbye and the other side would hear a dead line.
+pub(crate) fn finish(timeout: std::time::Duration) {
+    let worker = WORKER.lock().unwrap_or_else(PoisonError::into_inner).take();
+    if let Some(worker) = worker {
+        let _ = app_base::runtime::handle().block_on(tokio::time::timeout(timeout, worker));
+    }
 }
 
 // Layout tests run on GPUI's deterministic scheduler, which the runtime's threads must never wake.
@@ -201,7 +215,14 @@ pub(crate) fn install(demo: bool, cx: &mut App) -> Entity<PhoneHub> {
     }
     let (commands, rx) = mpsc::unbounded_channel();
     let (updates, mut views) = watch::channel(Snapshot::initial());
+    // Sent from the quit hook, so the goodbye goes out before the graphics are torn down.
+    let quit = commands.clone();
     let initial = start(demo, rx, updates);
+    cx.on_app_quit(move |_| {
+        let _ = quit.send(Command::Quit);
+        async {}
+    })
+    .detach();
     let entity = cx.new(|cx: &mut Context<PhoneHub>| {
         cx.spawn(async move |this, cx| {
             while views.changed().await.is_ok() {
