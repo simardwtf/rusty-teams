@@ -298,6 +298,9 @@ fn render_config(cfg: &ProfileConfig, ca: &Path, root: &Path) -> io::Result<Stri
         "srtp.so",
         "account.so",
         "menu.so",
+        // Offered in this order. A VoIP.ms sub account may allow G.722 only, and answers 488
+        // to an offer without it.
+        "g722.so",
         "g711.so",
         "opus.so",
     ] {
