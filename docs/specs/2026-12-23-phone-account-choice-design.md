@@ -4,7 +4,7 @@ Status: draft for approval, 2026-12-23. Target: the owner's fork. Branch `phone-
 
 ## 1. Intent
 
-The owner connects his **main** VoIP.ms account through the API. That account has several numbers and sub accounts. Today Rusty Teams picks for him: calls register as the SIP user the first routed number points to, and new texts default to the first number with SMS on. It never asks which sub account he wants on this computer. He wants to choose; all numbers stay available and his choice is the default.
+A VoIP.ms account that is connected through the API can have several numbers and sub accounts. Today Rusty Teams picks for the user: calls register as the SIP user the first routed number points to, and new texts default to the first number with SMS on. It never asks which sub account to use on this computer. The user should choose; all numbers stay available and the choice is the default.
 
 ## 2. Goals, non-goals, anti-goals
 
@@ -35,7 +35,7 @@ Only sub accounts are offered, not the main account's own SIP user. With no sub 
 - recorded as the own number of calls.
 Without a choice, nothing is preselected and the header shows no number. Existing conversations keep their own number.
 
-**Server** (`sip_server`, already exists). Chosen from the VoIP.ms server list. The server that matches the default number's Point of Presence is labelled "your number's server"; it is not selected for him. The typed server field stays, for when the list cannot be loaded (my call).
+**Server** (`sip_server`, already exists). Chosen from the VoIP.ms server list. The server that matches the default number's Point of Presence is labelled "your number's server"; it is not selected automatically. The typed server field stays, for when the list cannot be loaded (my call).
 
 **Why calls are off**, first that applies: no account; no sub account chosen; no default number chosen; no server chosen; no SIP password; then the existing errors. 
 **Warnings** (calls still register):
@@ -54,7 +54,7 @@ Read-only API calls with the existing API password:
 - `getDIDsInfo`: adds `pop` to what is already read (`did`, `routing`, `sms_enabled`).
 - `getServersInfo`: already read; `server_pop` matches a number's `pop`.
 
-Field names come from the `ecliptical/voip-ms` client, which was checked against live responses; VoIP.ms's own documentation is behind a browser challenge. The parser tolerates missing fields. The owner's first opening of the settings is the live check.
+Field names come from the `ecliptical/voip-ms` client, which was checked against live responses; VoIP.ms's own documentation is behind a browser challenge. The parser tolerates missing fields. The first opening of the settings with a real account is the live check.
 
 No database migration: the two new values are rows in the existing `phone_settings` table. The lists are fetched when the settings or the setup card open and are not stored.
 
@@ -68,7 +68,7 @@ No database migration: the two new values are rows in the existing `phone_settin
 ## 6. Approaches
 
 1. **Choose sub account, number and server (picked).** Three lists, nothing automatic.
-2. Route-following: ask only for the number and use whatever sub account it is routed to. Fewer clicks, but the owner cannot pick the sub account, which is what he asked for.
+2. Route-following: ask only for the number and use whatever sub account it is routed to. Fewer clicks, but the user cannot pick the sub account, which is the point of this change.
 3. A second field for typing the SIP user. No API call, but typos, and the server and encryption checks are lost.
 
 ## 7. Limits

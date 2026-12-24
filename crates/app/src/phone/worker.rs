@@ -76,7 +76,7 @@ pub(crate) enum ChoiceEdit {
     Server(String),
 }
 
-/// What the owner can choose from, as the provider lists it now.
+/// What the user can choose from, as the provider lists it now.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Choices {
     pub accounts: Vec<SipAccount>,

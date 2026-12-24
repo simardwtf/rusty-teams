@@ -56,7 +56,7 @@ Verified in this session against omp 19.7.1 and rusty-teams `main` (shallow clon
 | Provider logins: RPC `login` supports OAuth (`open_url`, non-secret `input`); secret prompts are refused. `omp login <provider>` reads prompts from stdin and saves to `agent.db`. `agent.db` credentials can be encrypted under the OS keyring. | `rpc.md`, `providers.md`, `omp login --help`. |
 | `omp config list --json` returns 708 keys as `{value, type, description}` (277 boolean, 164 number, 123 enum, 77 string, 44 array, 23 record). It does **not** list enum members or group keys into tabs. `omp config set/reset` validate against the schema. | Ran it. |
 | omp watches `config.yml` in long-lived RPC processes and reloads after a debounce. | `settings.md`. |
-| An *empty* profile still resolved a model (`llama.cpp` at `127.0.0.1:8080`). Cause not determined: likely loopback auto-discovery of local engines, but a leak from `~/.omp` is not ruled out. | `get_state` output. |
+| An *empty* profile can still resolve a model, for example from a local `llama.cpp` server. Cause not determined: likely loopback auto-discovery of local engines, but a leak from `~/.omp` is not ruled out. | `get_state` output. |
 | rusty-teams: tokio runtime, GPUI UI, `crates/<job>` layout, a SQLite `store` with a `meta` key table, a `keyring` dependency for Google tokens, an existing MCP server with bearer token and per-chat policy, `agents` panel and settings in `crates/app/src/agents/`, ADRs in `docs/decisions/`. | Read the clone. |
 
 Unverified and carried as risks: omp licence terms; behaviour of `omp login <provider>` for API-key providers when fed from a pipe; how to register an MCP server in a profile; Windows behaviour of every item above; cost of starting an RPC child to resume a session.
@@ -102,7 +102,7 @@ New rail entry "OMP" beside Agents (upstream's `agents` rail stays untouched). T
 
 ```
 ┌ OMP ───────────────────────────────────────────────────────────────┐
-│ Sessions            │  refactor parser          claude-sonnet · ~/src│
+│ Sessions            │  refactor parser          claude-sonnet · ~/dev│
 │ ● refactor parser   │  ───────────────────────────────────────────── │
 │ ○ fix flaky test    │  you      split lex() out of parse.rs          │
 │ ○ release notes     │  omp      I'll start by reading…               │
@@ -143,7 +143,7 @@ New rail entry "OMP" beside Agents (upstream's `agents` rail stays untouched). T
 - **Child environment.** Inherit the user's environment except `TEAMS_*` and the Teams MCP token; set `PI_CODING_AGENT_DIR`; set `PI_NO_TITLE`-style flags only as omp sets them in RPC mode.
 - **Teams MCP bridge (off by default).** Enabling it writes the app's MCP endpoint and bearer token into the profile's MCP config (file mode 0600) and **forces** the approval mode to asking while on. Reason: chat text is untrusted input, and an agent with shell tools plus chat access is a prompt-injection path (a colleague's message instructing the agent). The existing policy (per-chat access, review before send) still governs what the MCP tools can read and propose; agents never send. State machine: enabling stores the previous `tools.approvalMode`, sets the asking mode, locks that key in the settings UI, and after every config reload reads it back with `omp config get` and re-asserts it if changed (including by `omp config set` from elsewhere). Disabling removes the MCP registration and restores the stored value. The forced mode already makes each MCP tool call ask, because omp declares MCP server tools at the `write` tier. v1 reuses the app's single existing bearer token (no change to upstream `crates/mcp`); distinguishing the embedded omp from other agents in audit is deferred and listed in section 11.
 - **Rendering untrusted output.** Transcript markdown goes through the app's existing message renderer; links open via the external-browser path; no remote images load automatically.
-- **Local engine discovery.** Because an empty profile resolved a loopback model, the provider UI lists discovered local engines explicitly and offers `disabledProviders` per provider. The isolation test in section 9 decides whether this is only discovery or a leak.
+- **Local engine discovery.** Because an empty profile can resolve a loopback model, the provider UI lists discovered local engines explicitly and offers `disabledProviders` per provider. The isolation test in section 9 decides whether this is only discovery or a leak.
 
 ### 7.6 Failure behaviour
 

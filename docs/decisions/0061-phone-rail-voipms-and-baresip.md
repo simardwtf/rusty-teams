@@ -8,12 +8,12 @@ superseded-by:
 
 ## Context
 
-The owner wants a business number in the client: SMS and calls. Teams Phone needs a licence and is out of scope upstream, so the number comes from an external provider, VoIP.ms first. Design: `docs/specs/2026-12-17-phone-voipms-design.md`. Facts measured before coding: [spike notes](../specs/2026-12-17-phone-voipms-spike-notes.md).
+The client should also handle a phone number: SMS and calls. Teams Phone needs a licence and is out of scope upstream, so the number comes from an external provider, VoIP.ms first. Design: `docs/specs/2026-12-17-phone-voipms-design.md`. Facts measured before coding: [spike notes](../specs/2026-12-17-phone-voipms-spike-notes.md).
 
 The options on the table:
 
 - Calls: an in-process SIP/RTP stack (PJSIP or a Rust one), the Teams libwebrtc engine, or an installed baresip driven by the app. libwebrtc dropped SDES-SRTP, which VoIP.ms encrypted SIP requires. A linked stack means owning SIP, RTP and codecs.
-- Inbound SMS: a VoIP.ms URL callback or polling `getSMS`. The owner has no public address.
+- Inbound SMS: a VoIP.ms URL callback or polling `getSMS`. A callback needs a public address, which a desktop app usually does not have.
 - Storage: the shared Teams cache or a database of its own.
 - Password to baresip: write it into the accounts file and strip it afterwards, or pass it over the control channel.
 
@@ -27,7 +27,7 @@ The options on the table:
 - **`ctrl_tcp` trust boundary.** The control port binds `127.0.0.1` only. The app picks the port (bind port 0, read it, release, write it into the config). Before it sends anything secret it runs a secret-free probe, so a squatter on that port sees nothing. "Ready" is a TCP connect within 5 s; baresip prints no ready line.
 - **Password handling as built.** The SIP password goes over the control channel with `uanew` after the connect and again after every restart. The accounts file stays empty and never holds `auth_pass` (not the file-then-strip path). The `uanew` response is redacted and not stored, the encoded buffer is zeroized after the write, `callstat` is never sent, and registered secrets are scrubbed before `redact_secret_text`. Credentials live in the OS keyring only.
 - **Server CA pin.** `sip_cafile` is an app-shipped PEM of the Let's Encrypt / ISRG hierarchy seen on the VoIP.ms SIP servers (origin and update steps in `crates/phone-sip/certs/README.md`); `sip_verify_server` stays yes. A chain failure fails closed and the setup card says "server certificate changed".
-- **The owner chooses the account for calls.** Sub account, default number and SIP server are picked from lists VoIP.ms returns (`getSubAccounts`, `getDIDsInfo`, `getServersInfo`), stored in `phone_settings` and never guessed from the numbers. Calls register as the chosen sub account only. While one is missing, the Phone panel shows the setup card with the three selects, until "Texts only for now"; texting needs none. The default number is preselected in New message only when it has SMS on, and is the header number without a selected conversation. Design: `docs/specs/2026-12-23-phone-account-choice-design.md`.
+- **The user chooses the account for calls.** Sub account, default number and SIP server are picked from lists VoIP.ms returns (`getSubAccounts`, `getDIDsInfo`, `getServersInfo`), stored in `phone_settings` and never guessed from the numbers. Calls register as the chosen sub account only. While one is missing, the Phone panel shows the setup card with the three selects, until "Texts only for now"; texting needs none. The default number is preselected in New message only when it has SMS on, and is the header number without a selected conversation. Design: `docs/specs/2026-12-23-phone-account-choice-design.md`.
 - **Provisional, pending the owner probe.** The `Transport::{Get, Post}` switch defaults to GET (the Task 2 source); it flips after the owner's read-only probe. MMS receive and CDR reconciliation are deferred to the same probe: their response shapes are known only from secondary sources.
 
 ## Consequences

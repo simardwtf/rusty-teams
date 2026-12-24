@@ -64,7 +64,7 @@ pub const OUTPUT_CUT_MARKER: &str = "[…]\n";
 /// Transcript rows built by replaying omp's event stream.
 ///
 /// A tool call's events name it by its tool-call id, and some providers give
-/// several calls the same id (a local llama.cpp engine named every call
+/// several calls the same id (a local engine can name every call
 /// `call_1`). So each call the model writes gets a row of its own, and
 /// omp's events about a call go to the oldest row of that id that has not
 /// reached their stage yet: a start to the oldest call not started, an

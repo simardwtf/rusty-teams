@@ -6,8 +6,8 @@ Result: **GATE PASS**: every spec 7 item works at 1280x800 scale 1, with the one
 ## What it drives
 
 - Fixture: `scripts/warden-fixture.sh` starts `node tests/org-worker.mjs` (Miniflare, `127.0.0.1:18787`, fake `@example.test`
-  accounts, no Cloudflare login) from `WARDEN_WORKER_DIR`, a **copy** of `warden-worker` (without `target/`), never the owner's checkout.
-  Web vault 2026.6.4 (the patched Vaultwarden Web with Secrets Manager screens), Chromium 159.0.8154.112 (`google-chrome --headless=new`).
+  accounts, no Cloudflare login) from `WARDEN_WORKER_DIR`, a **copy** of `warden-worker` (without `target/`), never a real checkout.
+  The web vault is the one the fixture serves; the browser is headless Chrome (`google-chrome --headless=new`).
 - `cdp.mjs`: CDP over `--remote-debugging-pipe` only (fd 3/4, NUL-framed JSON). Checked: no `--remote-debugging-port`, zero TCP listeners owned by the browser processes.
 - `page.mjs`: `Page.startScreencast` (PNG, acked per frame), `Input.dispatchKeyEvent/MouseEvent`, `Input.insertText`, `Input.imeSetComposition`,
   `Page.setInterceptFileChooserDialog` + `DOM.setFileInputFiles`, `Browser.setDownloadBehavior` (`allowAndName`, events on).
@@ -24,7 +24,7 @@ The browser is launched with `--host-resolver-rules="MAP vault.example.test 127.
 
 | Spec 7 item | Result |
 |---|---|
-| Account + second factor | Register through the UI, turn on authenticator, log out, sign in with master password **and** one-time code: works. The server supports TOTP only. |
+| Account + second factor | Register through the UI, turn on authenticator, log out, sign in with master password **and** one-time code: works. |
 | Text legible | 1280x800 scale 1 frame and 1920x1200 frame (scale 1.5) read well: body text, small print, the TOTP digits. Frames: `/tmp/warden-gate/final/run-s1/shots/legible-*-s1.png`, `.../run-s1.5/shots/legible-*-s1.5.png`. |
 | Input to picture, 1280x800 scale 1 | 190 samples (120 keystrokes, 40 clicks opening the New menu (click latency means first visual response), 30 hover moves): **p50 22.5 ms, p95 33.3 ms**, max 37.6 ms. Keys p95 25.1, clicks p95 34.2, hover p95 20.8. Plus PNG decode 4.3 ms p50 / 4.6 p95 (libvips via `sharp`; Teams' decoder will differ). **Pass (limit 100 ms).** |
 | Same at scale 1.5 (frame 1920x1200) | p50 46.5 ms, **p95 81.5 ms**, max 93.1 ms; decode 12.2 ms p50 / 17.1 ms p95 (so about 99 ms p95 with decode). Under the limit, but barely; see finding 4. |
@@ -40,7 +40,7 @@ The browser is launched with `--host-resolver-rules="MAP vault.example.test 127.
 | Secondary copy path | After `Browser.grantPermissions(clipboardReadWrite)`, `navigator.clipboard.readText()` in headless returned the copied password, so the browser clipboard is real; but nothing signals "a copy happened" without the injected hook. |
 | Cost | 11 Chromium processes, about 455-471 MB PSS after the full journey. Chromium also exposes browser-internal `chrome-extension://` service-worker targets. Screencast 17-20 ms frame cadence; browser CPU 0.2 cores while typing/clicking at scale 1 (0.4 at 1.5). |
 
-Load during the measurement: 16 cores; load average 2.0-2.5 before and after at scale 1 (3.7 -> 5.0 at 1.5; other work on the machine); the owner's desktop session was running (other programs, not measured).
+Other programs were running during the measurement, and the computer was busier at scale 1.5 than at scale 1; their share was not measured.
 Latency is measured in Node as `frame receipt time - time just before sending Input.*`, counting only frames whose PNG bytes differ from the previous one, with the text caret hidden so blinking cannot fake a frame.
 It includes Chromium's PNG encode and the pipe, not Teams' decode/upload/paint (decode measured separately above).
 

@@ -12,7 +12,7 @@ use super::worker::Snapshot;
 use super::{Command, PhoneHub, number_label};
 use crate::{i18n::tr, theme};
 
-/// The default number, when it can send texts; no other number is ever picked for the owner.
+/// The default number, when it can send texts; no other number is ever picked for the user.
 fn default_from(view: &Snapshot) -> Option<PhoneNumber> {
     account_choice::default_number(&view.settings, &view.numbers)
         .filter(|number| number.sms_enabled)

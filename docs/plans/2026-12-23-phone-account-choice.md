@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** The owner picks the VoIP.ms sub account, default number and SIP server; nothing is picked for him.
+**Goal:** The user picks the VoIP.ms sub account, default number and SIP server; nothing is picked automatically.
 
 **Architecture:** `phone-voipms` reads sub accounts and number routes (types in `phone-core`). The rules (what is missing, what to warn) are pure functions in `app-state`. The `app` phone worker and views use them.
 
@@ -18,7 +18,7 @@
 - Nothing is preselected on a new or upgraded install; demo mode is the only exception (`100000_demo`, the demo own number).
 - TLS with mandatory SRTP, unchanged. All API calls added are read-only.
 - Texts: English and German; the other locale files get the English text (`cargo test -p app-base ui_locale` passes).
-- No real account data in tests, logs or screenshots. Never use the owner's keyring, phone database or running apps.
+- No real account data in tests, logs or screenshots. Never use a real keyring, phone database or running app.
 - `cargo fmt -p <package>`, never `--all`. Branch `phone-account-choice`.
 
 ## Review Focus
@@ -26,7 +26,7 @@
 1. A saved sub account or number that no longer exists: calls stay off and say which is missing; no fallback to another. (Tasks 2, 3)
 2. The lists fail to load (offline, IP not allowed): saved choices stay, calls still start from them, the error shows. (Tasks 3, 4)
 3. Switching the sub account: the old SIP password leaves the keyring, and the new one is never registered with the old password. (Task 3)
-4. A default number with SMS off (toll-free): New message preselects nothing; texting from the other numbers works. (Task 4)
+4. A default number with SMS off (for example toll-free): New message preselects nothing; texting from the other numbers works. (Task 4)
 5. A number routed to a ring group or menu: no false "will not ring here" warning. (Task 2)
 
 ---
@@ -143,4 +143,4 @@ The panel shows the setup card while `missing(..)` is some and the account is co
 - [ ] **Step 4:** `cargo test -p app --bin teams phone`, `cargo test -p app layout_guard`, `cargo test -p app-base ui_locale` pass; `scripts/headless-shot.sh` screenshots of the card and the settings in `--demo`, looked at.
 - [ ] **Step 5:** Commit `feat(phone): ask for the sub account, number and server`.
 
-After the whole-branch review: merge into `combined`, build release, install to `~/.local/lib/rusty-teams-combined/teams`. The owner chooses his three and saves the SIP password himself; that is the first live check of the VoIP.ms field names.
+After the whole-branch review: merge into `combined`, build release. The first set-up with a real account is the live check of the VoIP.ms field names.
