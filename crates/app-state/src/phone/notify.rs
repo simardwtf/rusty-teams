@@ -6,7 +6,7 @@
 //! [`PREVIEW_TEXT`] is on: SMS often carry one-time codes.
 //!
 //! A ringing call gets a toast with Answer and Decline for that call. Do not disturb, quiet mode
-//! and paused notifications keep the toast away, never the ringing row in the Phone rail.
+//! and paused notifications keep the toast away, never the ringing row of the call strip.
 //!
 //! Phone toasts are published on their own desktop connection and keyed by their replace key
 //! (`phone-sms:<conversation>`, `phone-ring:<call id>`), so actions come back with the call id.
@@ -184,7 +184,7 @@ pub fn sms_alert(settings: &Settings, environment: Environment) -> Decision {
 /// What a ringing call shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Ringing {
-    /// The ringing row in the Phone rail; never hidden by quiet settings.
+    /// The ringing row of the call strip; never hidden by quiet settings.
     pub row: bool,
     /// The desktop toast.
     pub toast: bool,
