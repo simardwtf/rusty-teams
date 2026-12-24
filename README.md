@@ -124,7 +124,7 @@ Expect dropped audio or video, failed joins and crashes. For an important call, 
 <details>
 <summary><b>Warden (web vault)</b></summary>
 
-- A Warden rail item shows your Bitwarden-compatible web vault (for example `warden-worker`) inside the Teams window, once Settings > Warden has the server address ([ADR 0063](docs/decisions/0063-warden-tab-in-a-headless-browser.md))
+- A Warden rail item shows your Bitwarden-compatible web vault inside the Teams window, once Settings > Warden has the server address ([ADR 0063](docs/decisions/0063-warden-tab-in-a-headless-browser.md))
 - Runs the real web vault in a private headless Chromium or Chrome (must be installed); Teams reads and stores nothing of the vault, shows only your server, and the tab is covered while you share your screen
 - Copied passwords are marked secret and cleared from the clipboard after 30 seconds; Settings > Warden > Forget this device removes the browser profile
 - Linux only, not in the Flatpak build; passkeys and hardware keys are not supported

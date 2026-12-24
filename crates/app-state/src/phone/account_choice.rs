@@ -1,4 +1,4 @@
-//! Whether the owner's account choices are complete, and what looks wrong about them.
+//! Whether the user's account choices are complete, and what looks wrong about them.
 
 use phone_core::{NumberRoute, ProviderNumber, SipAccount};
 
@@ -43,7 +43,7 @@ pub fn sub_account_gone(s: &PhoneSettings, accounts: &[SipAccount]) -> bool {
         .is_some_and(|mine| !accounts.iter().any(|a| &a.username == mine))
 }
 
-/// Something that makes calls work worse than the owner expects; calls still register.
+/// Something that makes calls work worse than the user expects; calls still register.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Warning {
     /// The number is routed directly to another SIP account.

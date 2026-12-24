@@ -1,9 +1,9 @@
 use std::fmt;
 
 /// Maximum SMS length in Unicode scalar values. VoIP.ms rejects longer text (`sms_toolong`)
-/// and never splits. Documentation value pending the owner probe (spike notes, VoIP.ms).
+/// and never splits. Documentation value, not confirmed by a probe yet (spike notes, VoIP.ms).
 pub const SMS_MAX_CHARS: usize = 160;
-/// Provider daily API SMS limit. Documentation value pending the owner probe.
+/// Provider daily API SMS limit. Documentation value, not confirmed by a probe yet.
 pub const SMS_DAILY_LIMIT: u32 = 100;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

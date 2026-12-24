@@ -2,11 +2,11 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Show the owner's Bitwarden-compatible web vault inside the Rusty Teams window.
+**Goal:** Show a Bitwarden-compatible web vault inside the Rusty Teams window.
 
 **Architecture:** `crates/warden` runs headless Chromium on a debugging pipe and speaks the GPUI-free "surface" types of `crates/surface`. One reusable GPUI page in `crates/app/src/surface/` draws frames and forwards input. Teams holds no vault logic.
 
-**Tech Stack:** Rust 2024, GPUI, tokio, Chrome DevTools Protocol, `teams_browser::PipeConnection`, `wl-clipboard-rs`; tests with Miniflare through `warden-worker`'s fixture.
+**Tech Stack:** Rust 2024, GPUI, tokio, Chrome DevTools Protocol, `teams_browser::PipeConnection`, `wl-clipboard-rs`; tests with Miniflare through `scripts/warden-fixture.sh`.
 
 **Spec:** `docs/specs/2026-12-22-warden-tab-design.md`
 
@@ -22,7 +22,7 @@ Domain skills: cloud-engineer, engineer
 - Never log or write: typed text, copied text, frames, URLs beyond their origin.
 - Clipboard: marked `x-kde-passwordManagerHint` = `secret`, cleared after 30 s if unchanged.
 - No MCP tool or OMP access to the tab.
-- No change to `warden-worker`. No test opens the owner's server, vault or keyring; tests run with temp `HOME` and `XDG_*` folders.
+- No change to the server. No test opens a real server, vault or keyring; tests run with temp `HOME` and `XDG_*` folders.
 - Every feature-crate rule of `AGENTS.md` and `crates/app/src/crate_layers.rs` holds. `cargo fmt -p <pkg>`, never `--all`.
 - UI texts: English and German; every other complete locale file gets the English text.
 - Code on branch `spike/mailcraft-tab` is reference only; do not copy it without tests.
@@ -115,11 +115,11 @@ Domain skills: cloud-engineer, engineer
 - [ ] **Step 2:** Fails. **Step 3:** Implement. **Step 4:** `cargo test -p app --bin teams`, `-p app-sidebar`, `-p app-settings`, `-p app-base ui_locale` pass; screenshots with `scripts/headless-shot.sh --demo` against the fixture show sign-in, the vault and the cover.
 - [ ] **Step 5:** Commit `feat(warden): a Warden tab with your web vault`.
 
-### Task 6: End to end and install
+### Task 6: End to end and release build
 
 **Files:**
 - Modify: the decision record with the measured numbers.
 
 - [ ] **Step 1:** In the app against the fixture: sign in with a second factor, add an item, copy password and code, upload and download an attachment, create a Send, open Secrets Manager; record what ran.
 - [ ] **Step 2:** `strace` the run in a temp `HOME`: no TCP listener from the browser, no writes outside the temp folder, no typed password in any file.
-- [ ] **Step 3:** Merge `warden-tab` into `combined`, build release, update `~/.local/lib/rusty-teams-combined/teams`. The owner sets the server address and signs in himself.
+- [ ] **Step 3:** Merge `warden-tab` into `combined` and build release. The user sets the server address and signs in.

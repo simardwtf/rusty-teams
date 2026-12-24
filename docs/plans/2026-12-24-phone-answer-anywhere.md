@@ -13,9 +13,9 @@
 What was wrong, measured on 2026-12-23:
 
 1. `CallId::new` allows only letters, digits and `-`. Incoming calls carry the provider's Call-ID, for example `<32 hex>@192.0.2.10:5061`, so `decode_event` dropped every incoming call without a trace: the phone client rang, the app showed nothing and wrote no history row.
-2. Answer and Decline exist only on the Phone page and as buttons of the desktop pop-up. Some desktops (COSMIC) advertise pop-up actions but draw no buttons, and a click on the pop-up itself (`default`) was ignored.
+2. Answer and Decline exist only on the Phone page and as buttons of the desktop pop-up. Some desktops advertise pop-up actions but draw no buttons, and a click on the pop-up itself (`default`) was ignored.
 3. baresip registers every 3600 s, but its SIP library closes a connection after 900 s of silence. Behind NAT nothing can reach the app until the next registration, while everything says "registered".
-4. When the display server dies, the NVIDIA driver calls `exit()` while the graphics are torn down and the main thread deadlocks. The 8 s safety timer calls `std::process::exit`, which runs the same exit handlers and hangs too.
+4. When the display server dies, the graphics driver can call `exit()` while the graphics are torn down, and the main thread deadlocks. The 8 s safety timer calls `std::process::exit`, which runs the same exit handlers and hangs too.
 5. baresip survives an app that was killed or crashed and stays registered.
 
 What gets built:
@@ -32,7 +32,7 @@ Not built: caller names from the provider, a shortcut to answer, changes to how 
 
 ## Global Constraints
 
-- Never touch the owner's running app or its baresip, `~/.local/share/rustyteams*`, the keyring, `~/.baresip`, or any SIP provider. Run tests with `XDG_DATA_HOME`, `XDG_CONFIG_HOME` and `XDG_CACHE_HOME` in a temp folder.
+- Never touch a running copy of the app, its baresip or its data folder, the keyring, `~/.baresip`, or any SIP provider. Run tests with `XDG_DATA_HOME`, `XDG_CONFIG_HOME` and `XDG_CACHE_HOME` in a temp folder.
 - Never run `baresip -v` or a bare `baresip`: it starts a live client and writes `~/.baresip`.
 - No real numbers, account ids or server addresses in code, tests or docs: `+1 438 555 01xx`, `192.0.2.x`, `100000_demo`.
 - A Call-ID, a number or a password is never logged.
@@ -115,6 +115,6 @@ Not built: caller names from the provider, a shortcut to answer, changes to how 
 ### Task 3: End to end, merge and install (controller)
 
 - [ ] Merge Task 1 into the branch; full suites of the touched packages.
-- [ ] The real app and the real baresip against a stand-in VoIP.ms server on this computer: it registers every 300 s, a call with a provider's Call-ID shows on the Chat page, a click on Answer connects it, Hang up ends it, an unanswered call is in the history.
+- [ ] The real app and the real baresip against a stand-in VoIP.ms server on the same computer: it registers every 300 s, a call with a provider's Call-ID shows on the Chat page, a click on Answer connects it, Hang up ends it, an unanswered call is in the history.
 - [ ] 20 crashes of a private test desktop: the app and its baresip are gone every time.
 - [ ] Whole-branch review, then merge into `combined`, release build, install.

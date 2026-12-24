@@ -120,7 +120,7 @@ impl AccountLine {
 
     /// `<sip:user@host;transport=tls>;mediaenc=srtp-mand[;regint=n][;auth_pass="…"]`.
     ///
-    /// `transport=tls` must sit inside the `<…>` URI. On the installed baresip 1.1.0 that
+    /// `transport=tls` must sit inside the `<…>` URI. On baresip 1.1.0 that
     /// parameter selects the REGISTER transport: present, the process opens TLS (port 5061)
     /// and emits no SIP on UDP or TCP; absent, it emits a UDP REGISTER. `srtp-mand` does not
     /// require TLS (spike t6). `sip_trans_def tls` in the generated config is the default

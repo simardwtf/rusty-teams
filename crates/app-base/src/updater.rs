@@ -278,8 +278,8 @@ mod platform {
 
     pub fn wait_for_exit(_process_id: u32, _timeout: Duration) {}
 
-    /// `_exit` instead of `exit`: when the display server dies, the NVIDIA driver's exit handler
-    /// runs while the graphics are torn down and never returns. `std::process::exit` runs the
+    /// `_exit` instead of `exit`: when the display server dies, a graphics driver's exit handler
+    /// can run while the graphics are torn down and never return. `std::process::exit` runs the
     /// same handlers, so the safety timer that calls this must skip them or it hangs too.
     pub fn terminate_current() {
         // SAFETY: `_exit` ends the process at once and has no preconditions.

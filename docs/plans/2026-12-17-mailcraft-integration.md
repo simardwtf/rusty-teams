@@ -19,7 +19,7 @@
 - The control key goes out only after the HMAC proof matches. It is read fresh per connection, never stored, logged, shown or put in argv.
 - No mail credentials anywhere. Nothing goes to the OS keyring, because this project has no secret of its own.
 - Staged copies live only under `<local_data_dir>/mailcraft-outgoing/`. They are deleted right after `compose.attach` answers. Nothing outside that root is ever deleted.
-- No real mailbox data in tests, fixtures, logs or screenshots. Fixtures come from `mailcraft --sample` with a temporary `XDG_CONFIG_HOME`. The owner's `~/.config/mailcraft` is never opened by tests or the spike.
+- No real mailbox data in tests, fixtures, logs or screenshots. Fixtures come from `mailcraft --sample` with a temporary `XDG_CONFIG_HOME`. A real `~/.config/mailcraft` is never opened by tests or the spike.
 - Strings: `en.yml` and `de.yml` only (German uses "Sie", as the existing file does). Format with `cargo fmt -p <crate>` (never `--all`). Test with `cargo test -p <package> <module>`.
 - Linux verified; macOS best-effort; Windows code must compile and is not claimed working.
 - `MIN_MAILCRAFT_VERSION = "0.18.0"`, `DEFAULT_CONTROL_PORT = 7991`, `MAX_ATTACHMENT_BYTES = 64 MiB` (67108864).
@@ -43,7 +43,7 @@
 - Create: `crates/mailcraft-link/tests/fixtures/{challenge.jsonl,commands-subset.json,folder-list.json,mail-new.json,compose-attach.json,still-opening.json}` (recorded from `--sample`)
 - Throwaway, never committed: `/tmp/mc-probe.py`
 
-This task is read-only towards the owner's mail. It starts its own MailCraft instances with `--sample` or a scratch `--mailbox`, each under a temporary `XDG_CONFIG_HOME`. If MailCraft were missing on the machine, installing it changes the machine, so the owner would be asked first. It was installed (0.18.0, `.deb`) when the spec was written.
+This task does not touch real mail. It starts its own MailCraft instances with `--sample` or a scratch `--mailbox`, each under a temporary `XDG_CONFIG_HOME`. If MailCraft is missing, ask before installing it, because that changes the machine.
 
 - [ ] **Step 1: Versions and install shape.** Run `mailcraft --version`, `mailcraft-cli --version`, `dpkg -S /usr/bin/mailcraft`, `flatpak list --app | grep -i mailcraft`, and `mailcraft-cli commands --json | jq '[.[] | select(.id|test("^(mail.new|compose.attach|compose.popOut|folder.list|account.list|sync.progress|app.status)$"))]' > crates/mailcraft-link/tests/fixtures/commands-subset.json`. If the command output is an object rather than an array, adjust the jq path and record that. Expected: `mailcraft 0.18.0 (…)`, the commands present. Record the Flatpak app id from the release's `.flatpak` metadata (`flatpak info --show-metadata` after a user install only with the owner's yes, or read `packaging/` in the MailCraft repo).
 - [ ] **Step 2: Start a sample instance.** `export XDG_CONFIG_HOME=$(mktemp -d); mailcraft --sample --control 7999 &`. Check that `$XDG_CONFIG_HOME/mailcraft/control-key.local-7999` appears and has mode 0600. Measure seconds until it appears.
@@ -175,7 +175,7 @@ mailcraft:                       # de.yml: same keys
 ```
 
 - [ ] **Step 4: Run** the tests → PASS. Run `cargo build -p app`. Run `cargo run -p app -- --demo` and `scripts/headless-shot.sh "$(mktemp --suffix=.png)"` for the rail with the badge and for Settings → MailCraft; note the paths.
-- [ ] **Step 5: Manual check** (owner's machine, no mail content shown): with MailCraft closed, click the launcher → MailCraft opens and `control-key.local-7991` appears. Click again → its window comes forward. Within 60 s the badge shows a number. The task report states only that a number appeared, never the number. Report what ran.
+- [ ] **Step 5: Manual check** (on a real desktop, no mail content shown): with MailCraft closed, click the launcher → MailCraft opens and `control-key.local-7991` appears. Click again → its window comes forward. Within 60 s the badge shows a number. The task report states only that a number appeared, never the number. Report what ran.
 - [ ] **Step 6: Commit** `feat(mailcraft): launcher, setup card, settings and unread badge`.
 
 ### Task 5: "Email this file"
@@ -214,7 +214,7 @@ mailcraft:                       # de.yml: same keys
 
 - [ ] **Step 4: Files rail.** If `crates/app/src/files/row_menu.rs` exists on `main`, rebase onto it and add one `email_this_file` item to `row_menu_items` that calls `crate::mailcraft::email_file` (with `FileSource::Fetch` from that module's download function for remote rows, `FileSource::Local` for local ones). If it does not exist, change nothing there; the Files/Office lead adds the item when they land second (spec 8, rule 3), and this task's report says so.
 - [ ] **Step 5: Run** the tests → PASS. Run `cargo test -p app layout_guard`, `cargo build -p app`, and `--demo` plus a headless shot of the card menu open.
-- [ ] **Step 6: Manual check** (owner's machine; a scratch Teams chat with a file the owner posted to themselves). (a) With MailCraft started from Teams: right-click → Email this file → a popped-out draft with the file attached and subject = file name. Afterwards, `ls <local_data_dir>/mailcraft-outgoing` is empty. Close the draft without sending. (b) With MailCraft started from its own desktop entry (no control): the new message opens without the file, the toast names Downloads, and the file is there. Nothing is sent in either case. Report what ran.
+- [ ] **Step 6: Manual check** (on a real desktop; a scratch Teams chat that holds a test file). (a) With MailCraft started from Teams: right-click → Email this file → a popped-out draft with the file attached and subject = file name. Afterwards, `ls <local_data_dir>/mailcraft-outgoing` is empty. Close the draft without sending. (b) With MailCraft started from its own desktop entry (no control): the new message opens without the file, the toast names Downloads, and the file is there. Nothing is sent in either case. Report what ran.
 - [ ] **Step 7: Commit** `feat(mailcraft): email a Teams file through MailCraft`.
 
 ### Task 6: ADR, docs, final checks and rebase rehearsal
@@ -240,7 +240,7 @@ The spec's section 10 holds the full list. The ones that shape this plan:
 
 ## Left to the builder
 
-- Everything listed in spec section 11, in particular: the Flatpak id and settings path, `compose.popOut` behaviour, and how a draft the owner already has in the reading pane is treated. Task 1 records them.
+- Everything listed in spec section 11, in particular: the Flatpak id and settings path, `compose.popOut` behaviour, and how a draft that is already in the reading pane is treated. Task 1 records them.
 - The tokio-from-GPUI pattern (copy `crates/app/src/agents`), the toast API (`app-state/src/notice.rs`) and the mail icon (`IconName`).
 - Windows detach flags (compile-only) and the macOS bundle path (best-effort).
 - If Files/Office lands first with `file_card_menu.rs`, add the `email` member and item instead of creating the file.

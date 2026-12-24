@@ -1,5 +1,5 @@
 //! The three choices behind calls, as one view for the setup card and the settings page: the
-//! sub account, the default number and the SIP server. Nothing is picked for the owner. The
+//! sub account, the default number and the SIP server. Nothing is picked for the user. The
 //! lists come from the provider when the view first shows; a pick goes to the worker and shows
 //! as chosen only once the worker's snapshot holds it.
 

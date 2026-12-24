@@ -4,7 +4,7 @@ Status: draft for approval, 2026-12-22. Target: the owner's fork. Branch `warden
 
 ## 1. Intent
 
-The owner runs `warden-worker`, a Bitwarden-compatible server on Cloudflare Workers that serves its own patched web vault (private invitation links, Secrets Manager screens). They want "a full warden integration" inside Rusty Teams, and chose a **vault tab**: the server's own web vault shown inside the Teams window. Teams does not use the vault for anything else.
+A user of a Bitwarden-compatible server should be able to use its web vault inside Rusty Teams. The form is a **vault tab**: the server's own web vault shown inside the Teams window. Teams does not use the vault for anything else.
 
 ## 2. Goals
 
@@ -16,10 +16,10 @@ The owner runs `warden-worker`, a Bitwarden-compatible server on Cloudflare Work
 ## 3. Non-goals
 
 - Teams reads, decrypts, searches or caches no vault data. No encryption code in Teams.
-- No autofill of other apps or of Teams' own sign-ins. No change to `rbw` or `keywarden`.
+- No autofill of other apps or of Teams' own sign-ins. No change to other vault clients.
 - No native re-design of the vault screens. It looks like the web vault.
 - No passkeys or hardware keys. Linux only; the rail item is hidden elsewhere.
-- No change to `warden-worker`.
+- No change to the server.
 
 ## 4. Anti-goals (failure even if it works)
 
@@ -28,7 +28,7 @@ The owner runs `warden-worker`, a Bitwarden-compatible server on Cloudflare Work
 - Typed text, copied text, page pictures or full page URLs end up in a log, a diagnostics bundle or a file written by Teams.
 - An agent (the Teams MCP server or the OMP panel) gets a tool that reads or drives the vault tab.
 - A copied password stays on the clipboard indefinitely.
-- The vault is visible to others because the owner shares their screen from Teams without noticing.
+- The vault is visible to others because the user shares their screen from Teams without noticing.
 
 ## 5. Approaches
 
@@ -65,7 +65,7 @@ The surface page is written so the MailCraft and editor tabs can use it later wi
 - Only the pipe. No debugging port, even when `TEAMS_DEBUG_PORT` is set.
 - Top-level navigation is allowed only to the configured origin. Other `https` links open in the system browser; other schemes are dropped. What the page itself may call is left to the server's own content security policy, as in any browser: blocking more would break the breach reports and the email-alias generator. *(My call.)*
 - Keystrokes, including the master password, pass through the Teams process. Teams does not store or log them.
-- **Copy:** text the page copies is put on the system clipboard, marked secret for clipboard managers (`x-kde-passwordManagerHint`), and cleared after 30 seconds if it is still there. This uses the data-control protocol, which the owner's COSMIC session offers. On a desktop without it, copy still works, unmarked, and is cleared when the Teams window next has focus after the 30 seconds; the tab says so. *(My call.)*
+- **Copy:** text the page copies is put on the system clipboard, marked secret for clipboard managers (`x-kde-passwordManagerHint`), and cleared after 30 seconds if it is still there. This uses the data-control protocol. On a desktop without it, copy still works, unmarked, and is cleared when the Teams window next has focus after the 30 seconds; the tab says so. *(My call.)*
 - **Paste:** the clipboard is read only when the user presses paste while the tab has focus.
 - **Screen sharing:** while Teams is sharing the screen, the tab is covered, with a button to show it anyway.
 - **Downloads** go to a private temporary folder, then to the place the user picks. Cancelling deletes them.
@@ -76,7 +76,7 @@ No server address: a setup card. Server unreachable or browser crashed: a messag
 
 ### 6.5 Testing
 
-`warden-worker`'s local fixture (`tests/org-worker.mjs`, Miniflare on `127.0.0.1:18787`) serves the web vault with fake accounts and no Cloudflare login. Automated and manual tests use it or a static test page. Tests never open the owner's server, vault or keyring. In `--demo`, only a loopback address is accepted.
+The local fixture (`scripts/warden-fixture.sh`, Miniflare on `127.0.0.1:18787`) serves the web vault with fake accounts and no Cloudflare login. Automated and manual tests use it or a static test page. Tests never open a real server, vault or keyring. In `--demo`, only a loopback address is accepted.
 
 ## 7. Gate before building the rest
 
@@ -84,7 +84,7 @@ The first task drives the real web vault from the local fixture in headless Chro
 
 ## 8. Risks
 
-- The embedding approach is shared with the MailCraft prototype, which the owner has not yet tried on the real desktop. If typing or speed is poor there, it will be here too.
+- The embedding approach is shared with the MailCraft prototype, which has not yet been tried on a real desktop. If typing or speed is poor there, it will be here too.
 - Headless Chromium does not draw native pop-ups. Missing tooltips and the browser's right-click menu are accepted. If the web vault uses a native select list, Teams draws it. Anything else the vault needs and Chromium does not draw stops the work. *(My call.)*
 - The mouse pointer shape must be reported by a script in the page.
 - A second Chromium costs a few hundred MB while the tab has been opened.

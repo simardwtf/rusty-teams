@@ -8,10 +8,10 @@ superseded-by:
 
 ## Context
 
-The owner runs `warden-worker`, a Bitwarden-compatible server that serves its own patched web vault. They want the vault inside the Teams window. Teams has no use for the vault's contents. Three ways were on the table:
+A user of a Bitwarden-compatible server should be able to open its web vault inside the Teams window. Teams has no use for the vault's contents. Three ways were on the table:
 
 - **Embed a webview widget.** Not possible here: the repo's `webview` crate is Windows only, and a Wayland window cannot host another toolkit's surface.
-- **Rebuild the vault screens natively.** All of Bitwarden's cryptography and every screen again, with no gain for one user.
+- **Rebuild the vault screens natively.** All of Bitwarden's cryptography and every screen again, with no gain for the user.
 - **Run the real web vault in a headless Chromium that Teams drives, and show its picture.**
 
 ## Decision
@@ -30,9 +30,9 @@ The third. A Warden rail item appears once Settings → Warden holds a server ad
 
 ## Consequences
 
-The web vault works as served, including the server's private invitation links and Secrets Manager screens, with no cryptography in Teams. Costs: a second Chromium (a few hundred MB while the tab has been opened); the browser's own pop-ups (tooltips, right-click menu) do not appear, and its one native drop-down is drawn by Teams; passkeys and hardware keys do not work. The surface page is reusable by other tabs that show another program's picture. Not doing: autofill for Teams or other apps, changes to `rbw` or `keywarden`, and any change to `warden-worker`.
+The web vault works as served, with no cryptography in Teams. Costs: a second Chromium (a few hundred MB while the tab has been opened); the browser's own pop-ups (tooltips, right-click menu) do not appear, and its one native drop-down is drawn by Teams; passkeys and hardware keys do not work. The surface page is reusable by other tabs that show another program's picture. Not doing: autofill for Teams or other apps, changes to other vault clients, and any change to the server.
 
-## Measured (2026-12-22, `--demo` against a local copy of warden-worker, fake `@example.test` account)
+## Measured (2026-12-22, `--demo` against the local test server, fake `@example.test` account)
 
 Run on a private headless sway (wlroots, data-control) with its own runtime folder, a temporary `HOME`, `TMPDIR` and `XDG_*`, and a private D-Bus bus whose only service was a stand-in for the file-chooser portal. The app ran under `strace -f`.
 
@@ -42,5 +42,5 @@ Run on a private headless sway (wlroots, data-control) with its own runtime fold
 - **Forget this device.** About 5 s from the second click to "This device was forgotten"; the browser processes ended, the profile, `.downloads` and `.lock` were gone, and the tab then started a new browser on an empty profile (log-in page). A quit with the window close ends the app with status 0, no browser left, the demo folder removed.
 - **Processes.** 15 browser processes while the vault was open.
 - **Network.** No TCP listener from the browser: its only `listen` is the unix `SingletonSocket` in its temporary folder. Teams itself listens on loopback for its MCP server (and one other loopback socket), as it always does. The browser nevertheless contacts Google on its own (`clients2.google.com`, `optimizationguide-pa.googleapis.com`, `accounts.google.com`, `www.google.com`), also on `about:blank`, despite `--disable-background-networking --no-pings --disable-component-update`; the extra `--disable-features` entries that were tried silenced two of the four. Fixed by the resolver rules above: a run of the real browser on `about:blank` and on the fixture afterwards resolved and connected to no Google host (the only remaining connect is Chromium's UDP IPv6 reachability probe to the literal `2001:4860:4860::8888`, no name lookup, no data).
-- **Writes.** Everything written was under the temporary `HOME`, `TMPDIR` or the file the user chose, apart from `$XDG_RUNTIME_DIR/dconf/user` (dconf's shared memory, opened read-write by GIO) and `/dev/null`, `/dev/udmabuf` (GPU) and the browser's own `/proc/<pid>/oom_score_adj` and `clear_refs`. Chromium also tried `/dev/bus/usb/<bus>/<dev>` read-write for a USB camera and was refused.
+- **Writes.** Everything written was under the temporary `HOME`, `TMPDIR` or the file the user chose, apart from `$XDG_RUNTIME_DIR/dconf/user` (dconf's shared memory, opened read-write by GIO) and `/dev/null`, `/dev/udmabuf` (GPU) and the browser's own `/proc/<pid>/oom_score_adj` and `clear_refs`. Chromium also tried to open `/dev/bus/usb/<bus>/<dev>` read-write and was refused.
 - **Secrets on disk.** Neither the typed master password, the copied password, the Secrets Manager value, the typed Send text nor the authenticator key was found in any file written (profile, cache, logs, strace output). The only hit was the string `JBSWY3DPEHPK3PXP`, a constant inside the web vault's own JavaScript bundle.

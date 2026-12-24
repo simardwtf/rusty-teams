@@ -387,7 +387,7 @@ impl ControlClient {
         compose_flow(&mut self.session().await?, subject, files, &paths).await
     }
 
-    /// Unread messages in the Inbox folders of the owner's own accounts.
+    /// Unread messages in the Inbox folders of the user's own accounts.
     /// The account-level count also holds Junk, so it is not used.
     pub async fn inbox_unread(&self) -> Result<u32, ControlError> {
         let result = self.session().await?.call("folder.list", json!({})).await?;

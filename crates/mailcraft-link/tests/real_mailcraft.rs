@@ -1,7 +1,7 @@
 //! Runs the control client against a real MailCraft, only when `MAILCRAFT_BIN`
 //! names the binary.
 //!
-//! The owner's own MailCraft may be running on the machine, so this test
+//! Another MailCraft may be running on the machine, so this test
 //! shares nothing with it: a temporary `HOME` and XDG folders, no Wayland and
 //! no session bus, a private Xvfb display, `--sample` data and a port that
 //! this test picked. It only ever kills the two processes it started and
