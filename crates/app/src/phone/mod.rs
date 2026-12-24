@@ -1,6 +1,7 @@
 mod account_picker;
 mod call_bar;
 mod call_history;
+mod call_strip;
 mod composer;
 mod conversation_list;
 mod dial_pad;
@@ -31,6 +32,7 @@ use state::phone::settings::PhoneSettings;
 use tokio::sync::{mpsc, oneshot, watch};
 use worker::{ChoiceEdit, Choices, Command, Snapshot};
 
+pub use call_strip::CallStrip;
 pub use panel::{PhonePanel, PhonePanelEvent};
 
 struct PhoneGlobal(Entity<PhoneHub>);
@@ -190,8 +192,35 @@ fn start(
 
 // Layout tests run on GPUI's deterministic scheduler, which the runtime's threads must never wake.
 #[cfg(test)]
-fn start(_: bool, _: mpsc::UnboundedReceiver<Command>, _: watch::Sender<Snapshot>) -> Snapshot {
+fn start(
+    _: bool,
+    commands: mpsc::UnboundedReceiver<Command>,
+    _: watch::Sender<Snapshot>,
+) -> Snapshot {
+    SENT.set(Some(commands));
     worker::demo_snapshot()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// What the demo hub of this test thread sent to the worker that never ran.
+    static SENT: std::cell::RefCell<Option<mpsc::UnboundedReceiver<Command>>> = const {
+        std::cell::RefCell::new(None)
+    };
+}
+
+/// Layout tests: the call commands (call id, action) the demo hub sent since the last look.
+#[cfg(test)]
+pub(crate) fn take_sent_call_actions() -> Vec<(String, String)> {
+    let mut sent = Vec::new();
+    SENT.with_borrow_mut(|commands| {
+        while let Some(Ok(command)) = commands.as_mut().map(|commands| commands.try_recv()) {
+            if let Command::Calls(worker::CallCommand::Act(call, action, _)) = command {
+                sent.push((call.as_str().to_owned(), format!("{action:?}")));
+            }
+        }
+    });
+    sent
 }
 
 // AppShell is constructed at startup, and again on org switches and tray reopens.

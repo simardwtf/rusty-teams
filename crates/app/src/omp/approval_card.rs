@@ -147,7 +147,9 @@ impl OmpPanel {
                 .max_h(relative(0.55))
                 .overflow_y_scroll()
                 .w_full()
-                .flex_none()
+                // Shrinks, and scrolls, before it pushes the composer out of a short window.
+                .flex_shrink_1()
+                .min_h_0()
                 .px(px(16.))
                 .pt(px(8.))
                 .gap(px(8.))

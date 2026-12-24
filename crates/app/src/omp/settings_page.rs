@@ -36,6 +36,8 @@ use app_ui_kit::settings_controls::{boxed, text_field};
 
 const HEADER_HEIGHT: f32 = 52.;
 const NAV_WIDTH: f32 = 240.;
+/// Below this window height the nav list and its search box use less padding.
+const COMPACT_BELOW: f32 = 600.;
 /// Most rows drawn at once: a node or a search can match hundreds.
 const MAX_ROWS: usize = 120;
 const JSON_ROWS: (usize, usize) = (3, 10);
@@ -667,7 +669,11 @@ impl OmpSettingsPage {
         rows
     }
 
-    fn nav_column(&mut self, cx: &mut Context<Self>) -> Div {
+    fn nav_column(&mut self, window: &Window, cx: &mut Context<Self>) -> Div {
+        // A short window (a ringing call's strip takes its share) packs the list closer, so the
+        // pages stay in view.
+        let compact = f32::from(window.viewport_size().height) < COMPACT_BELOW;
+        let item_padding = px(if compact { 2. } else { 5. });
         let mut list = v_flex().w_full().pb(px(12.)).gap(px(1.));
         for page in Page::ALL {
             let active = self.nav == Nav::Page(page);
@@ -685,6 +691,7 @@ impl OmpSettingsPage {
                 select,
                 None,
             );
+            let item = item.py(item_padding);
             list = list.child(if page == Page::Mcp {
                 item.debug_selector(|| SETTINGS_MCP_TAG.into())
             } else {
@@ -711,24 +718,26 @@ impl OmpSettingsPage {
                 }
                 cx.notify();
             });
-            list = list.child(widgets::nav_item(
-                SharedString::from(format!("omp-settings-node-{path}")),
-                format!("{} ({})", node.name, node.count()),
-                depth,
-                chevron,
-                active,
-                select,
-                Some(toggle),
-            ));
+            list = list.child(
+                widgets::nav_item(
+                    SharedString::from(format!("omp-settings-node-{path}")),
+                    format!("{} ({})", node.name, node.count()),
+                    depth,
+                    chevron,
+                    active,
+                    select,
+                    Some(toggle),
+                )
+                .py(item_padding),
+            );
         }
         let terminal = self.act(cx, |this, _, cx| {
             this.nav = Nav::Terminal;
             this.content_scroll.set_offset(point(px(0.), px(0.)));
             cx.notify();
         });
-        list = list
-            .child(section_label(String::new()))
-            .child(widgets::nav_item(
+        list = list.child(section_label(String::new())).child(
+            widgets::nav_item(
                 SharedString::from("omp-settings-terminal"),
                 tr("omp.settings.nav.terminal"),
                 0,
@@ -736,7 +745,9 @@ impl OmpSettingsPage {
                 self.nav == Nav::Terminal,
                 terminal,
                 None,
-            ));
+            )
+            .py(item_padding),
+        );
         v_flex()
             .debug_selector(|| SETTINGS_NAV_TAG.into())
             .w(px(NAV_WIDTH))
@@ -748,7 +759,7 @@ impl OmpSettingsPage {
                 div()
                     .flex_none()
                     .mx(px(12.))
-                    .my(px(8.))
+                    .my(px(if compact { 3. } else { 8. }))
                     .px(px(10.))
                     .py(px(4.))
                     .rounded(px(8.))
@@ -1047,7 +1058,7 @@ impl Render for OmpSettingsPage {
             }
             Load::Ready => {
                 let banners = self.banners(cx);
-                let nav = self.nav_column(cx);
+                let nav = self.nav_column(window, cx);
                 let content = self.content_column(window, cx);
                 v_flex()
                     .flex_1()
