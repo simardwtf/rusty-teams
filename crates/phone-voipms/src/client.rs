@@ -31,7 +31,7 @@ const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
 const MAX_REASON_CHARS: usize = 80;
 
 /// How a request is carried. The two sources disagree on whether the endpoint accepts POST
-/// (spike notes, "Transport and authentication"); the owner probe decides. Both are
+/// (spike notes, "Transport and authentication"); a probe with a real account decides. Both are
 /// implemented and redacted identically.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HttpMethod {

@@ -15,7 +15,7 @@ Status: **documentation pass only (Step 1 and a provisional Step 5)**. Steps 2â€
 | S2: `https://pypi.org/project/voipms/` 0.2.6 (`https://github.com/4doom4/python-voipms`), `voipms/helpers.py` `ERROR_CODES` and entity docstrings. Older copy of the same documentation. | Yes | **secondary, official-derived** |
 | S3: recollection of community usage for response field names | n/a | **unverified**, always marked |
 
-The owner can replace S1/S2 with the official text by saving `https://voip.ms/m/apidocs.php` from a browser (Save Page As, HTML only); S1's `cmd/gen-catalog` parses that file format.
+Someone with a portal login can replace S1/S2 with the official text by saving `https://voip.ms/m/apidocs.php` from a browser (Save Page As, HTML only); S1's `cmd/gen-catalog` parses that file format.
 
 ### Transport and authentication
 
@@ -70,14 +70,14 @@ All parameters pass as GET query values. "(req)" = required. Source for the whol
 | `getCDR` | `date_from` (req), `date_to` (req), `timezone` (req), `answered`, `noanswer`, `busy`, `failed` (1/0), `calltype`, `callbilling`, `account` | `no_cdr` when empty; the `timezone` here is a required numeric hour offset. Not needed for SMS. |
 | `getMMS` | like `getSMS` plus `mms`; `all_messages=1` returns SMS and MMS together | `getMediaMMS(id, media_as_array)` returns the attachments |
 | `sendMMS` | `did` (req), `dst` (req), `message` (req, max 2048), `media1` (URL), `media2` (base64 data URI), `media3` (empty) | base64 over GET is limited to roughly 160 kB, 1.2 MB per file over POST; URL submission has no such limit. (S1 sendMMS note, secondary.) Note the S2 library says 1600 chars: **older doc, doc only**. |
-| `setSMS` | `did` (req), `enable` (req), `email_*`, `sms_forward*`, `url_callback*`, `webhook*`, `smpp_*`, `sms_sipaccount*`, `dialmode` | not called by the rail; the owner enables SMS per DID in the portal. Useful for facts below. |
+| `setSMS` | `did` (req), `enable` (req), `email_*`, `sms_forward*`, `url_callback*`, `webhook*`, `smpp_*`, `sms_sipaccount*`, `dialmode` | not called by the rail; SMS is enabled per DID in the portal. Useful for facts below. |
 
 ### Constants (provisional, Step 5)
 
 | Constant | Value | Basis | Confirm |
 |---|---|---|---|
-| `SMS_MAX_CHARS` | **160** | `sendSMS` doc text "max chars: 160"; `sms_toolong` status "exceeds 160 characters" (S1, S2: official-derived) | probe not possible without sending; the first real send by the owner may check. **doc only** |
-| length unit | **characters as VoIP.ms counts them**; the docs do not say whether that is Unicode scalars, UTF-16 units or GSM-7 septets. Provisional rule: count Unicode scalar values (Rust `chars().count()`), refuse above 160, and treat any non-GSM-7 character as a risk of the provider's own rejection (the `Rejected` path handles `sms_toolong`). No segmenting by the client. | not documented | **doc only**; owner-sent test with an accented/emoji text if the owner agrees |
+| `SMS_MAX_CHARS` | **160** | `sendSMS` doc text "max chars: 160"; `sms_toolong` status "exceeds 160 characters" (S1, S2: official-derived) | probe not possible without sending; the first real send may check. **doc only** |
+| length unit | **characters as VoIP.ms counts them**; the docs do not say whether that is Unicode scalars, UTF-16 units or GSM-7 septets. Provisional rule: count Unicode scalar values (Rust `chars().count()`), refuse above 160, and treat any non-GSM-7 character as a risk of the provider's own rejection (the `Rejected` path handles `sms_toolong`). No segmenting by the client. | not documented | **doc only**; real test with an accented/emoji text if the account holder agrees |
 | over-length behaviour | **rejected** with `sms_toolong`, not split, not truncated | S2 `ERROR_CODES` | **doc only** |
 | `SMS_DAILY_LIMIT` | **100** | spec section 5 (web); VoIP.ms's own error string confirms a per-day API SMS limit exists (`limit_reached`) but not the number | **doc only**; the account may differ. Only the first `limit_reached` response shows it for sure. |
 | rate limit (per second/minute) | not documented in any source I reached | n/a | **doc only**; client sleeps â‰¥ 1 s between sends and treats any unknown status as `Unknown` |
@@ -126,7 +126,7 @@ Parser rules until the probe settles it: numeric values may arrive as JSON strin
 
 Ask first: "May I run `getIP` and `getDIDsInfo` (read-only) against your VoIP.ms account now? You type the API password; it is not stored." Record the answer here: **not asked yet**.
 
-The owner runs each command himself (password via `read -rs`, never in argv or history; `<email>` stays his real address and must not be pasted back into the notes):
+The account holder runs each command (password via `read -rs`, never in argv or history; `<email>` stands for the real address and must not be pasted back into the notes):
 
 ```sh
 # P1: getIP, POST then GET. Confirms transport and the address to allowlist.
@@ -148,8 +148,8 @@ read -rs P; printf %s "$P" | curl -sS --fail-with-body --get https://voip.ms/api
 | P1 `ip` | the address allowlisted entry must match; shape of `getIP` |
 | P2 | that DIDs list **with SMS status** (exact flag names, `dialmode`, which DID is SMS-enabled), and that the response is JSON with HTTP 200 |
 | P3 | the exact `ip_not_enabled` body |
-| Step 4 | allowlist entry type in use, whether the owner's DDNS hostname is accepted, re-resolve delay if the address changes ("not observed" otherwise) |
-| optional, only with a second explicit yes | `getSMS` (read-only, `from`/`to` today, `timezone=0` vs `-5`) to settle the date and time-zone rule; **no `sendSMS`** unless the owner decides to send himself to his own number |
+| Step 4 | whether the allowlist accepts a DDNS hostname, re-resolve delay if the address changes ("not observed" otherwise) |
+| optional, only with a second explicit yes | `getSMS` (read-only, `from`/`to` today, `timezone=0` vs `-5`) to settle the date and time-zone rule; **no `sendSMS`** unless the account holder decides to send one to their own number |
 
 ```sh
 # P4: getMMS for one day (read-only; GET). Replace the date with a day that had an MMS.
@@ -177,7 +177,7 @@ read -rs P; printf %s "$P" | curl -sS --fail-with-body --get https://voip.ms/api
 | P5 | media encoding (base64 vs URL), size, MIME, lifetime on a second call (Task 19 Step 2) |
 | P6 | CDR fields, direction, `date` format in UTC, `duration`/`seconds`, `no_cdr` body (Task 19 Step 3) |
 
-**Stop condition (brief):** if the account cannot list DIDs with an SMS status, cannot use `sendSMS`/`getSMS` through REST, or the allowlist rejects the DDNS hostname, stop and report before Task 4. Nothing in the documentation contradicts these three; none is confirmed either. The one documentation finding that bears on them: if the probe shows POST is unusable, the HTTP client must use GET, which puts the API password in the URL, so log redaction in `phone-voipms` is mandatory (not a stop).
+**Stop condition (brief):** if the account cannot list DIDs with an SMS status, cannot use `sendSMS`/`getSMS` through REST, or the allowlist rejects a DDNS hostname, stop and report before Task 4. Nothing in the documentation contradicts these three; none is confirmed either. The one documentation finding that bears on them: if the probe shows POST is unusable, the HTTP client must use GET, which puts the API password in the URL, so log redaction in `phone-voipms` is mandatory (not a stop).
 
 ### MMS and call-detail records (Task 19)
 
@@ -196,7 +196,7 @@ Findings, per question in the brief:
 | Media as URLs or base64? | **Not documented.** Two-step shape: `getMMS` lists messages, `getMediaMMS` is a separate call per MMS id returning "media files" (object or array via `media_as_array`). `sendMMS` takes base64 media in the query (S1 README line 131), which hints the media field is base64 too, but that is inference. S3 recollection (unverified): `getMediaMMS` returns base64 content, not a URL. | **doc only** |
 | Media lifetime | **Not stated anywhere reachable.** Design assumption: media are fetched once, on click, and stored locally; never rely on being able to refetch. | **doc only** |
 | `getMMS` row fields | Not documented. By analogy with `getSMS` (S3 recollection): `id`, `date`, `type`, `did`, `contact`, `message`, plus a media indicator. | **doc only** |
-| CDR row direction | **Not documented.** Parameters offer no direction filter (`calltype`, `callbilling`, `account` are lookup ids from `getCallTypes`, `getCallBilling`, `getCallAccounts`, not inbound/outbound). S3 recollection: rows carry `callerid`, `destination`, `description`, `account`, `disposition`, `duration`, `seconds`, `rate`, `total`, `uniqueid`; direction is then inferred from `callerid`/`destination` against the owner's DID, or from `calltype`. | **doc only; infer, confirm by probe** |
+| CDR row direction | **Not documented.** Parameters offer no direction filter (`calltype`, `callbilling`, `account` are lookup ids from `getCallTypes`, `getCallBilling`, `getCallAccounts`, not inbound/outbound). S3 recollection: rows carry `callerid`, `destination`, `description`, `account`, `disposition`, `duration`, `seconds`, `rate`, `total`, `uniqueid`; direction is then inferred from `callerid`/`destination` against the account's own DID, or from `calltype`. | **doc only; infer, confirm by probe** |
 | CDR start time and zone | **Not documented.** `timezone` is a required numeric offset and "adjusts time of calls". S3: `date` as `yyyy-mm-dd hh:mm:ss`, no zone marker, in the requested zone. The rail must pass `timezone=0` and treat the value as UTC. Only `date_from`/`date_to` dates filter, so one day is the smallest window. | **doc only** |
 | CDR duration | Not documented; S3: `duration` as `hh:mm:ss` and `seconds` as integer. | **doc only** |
 | Match to baresip history | Plan rule (peer + start within 60 s) is **plausible but unproven**. Risks: (a) CDR time has second precision and is the provider's leg start (ring start), baresip's is its own clock; (b) VoIP.ms CDR only holds calls that reached the platform, so purely local or failed-to-register attempts never appear; (c) peer must be normalised to E.164 on both sides (`callerid` may be a 10-digit national number with name text); (d) unanswered inbound calls may or may not be present (`noanswer=1` needed). | inference |
@@ -209,7 +209,7 @@ Decision for the plan steps, pending the probe:
 What the owner probe must confirm before any code (added to the pending list above as P4 to P6):
 
 1. P4 `getMMS`, one day: that `status` is `success`, the row field names, whether a media list or only a count/flag is present, whether rows appear with `all_messages=0`; or the status for no MMS (probably `no_mms`; **unknown**).
-2. P5 `getMediaMMS` for one id found in P4: whether the payload is base64 or a URL (and if a URL, whether it needs credentials and an expiry), size, MIME field, behaviour of `media_as_array`, and whether a second call later returns the same content (lifetime). Needs an MMS the owner already has; do not ask anyone to send one.
+2. P5 `getMediaMMS` for one id found in P4: whether the payload is base64 or a URL (and if a URL, whether it needs credentials and an expiry), size, MIME field, behaviour of `media_as_array`, and whether a second call later returns the same content (lifetime). Needs an MMS that is already in the account; do not ask anyone to send one.
 3. P6 `getCDR`, one day, `timezone=0`, `answered=1&noanswer=1&busy=1&failed=1`: the row field names, whether direction exists or can be inferred, the `date` format and whether it matches the known local time of a real call (compare with the baresip history line for the same call), `duration` vs `seconds`, and the `no_cdr` body for an empty day.
 4. A byte-level fixture for each (redacted by the owner: numbers replaced by `+1438555xxxx`, no media content) so the client tests use real shapes.
 
@@ -229,15 +229,15 @@ Spike for plan Task 3 (spec section 7.3). Raw netstring transcripts for Task 12 
 
 ### Version and how it was run (deviation from plan Step 1)
 
-The distro package was not installed (no sudo). The `.deb`s were downloaded with `apt-get download` and unpacked with `dpkg -x` into a scratch directory:
+The distro package was not installed. The `.deb`s were downloaded with `apt-get download` and unpacked with `dpkg -x` into a scratch directory:
 
 | package | version |
 |---|---|
-| `baresip-core` | `1.1.0-3build3` (Ubuntu resolute; `baresip -h` banner: `baresip v1.1.0`) |
-| `libre1` | `2.0.1-3build1` |
-| `librem1` | `1.0.0-3build1` |
+| `baresip-core` | `1.1.0` (`baresip -h` banner: `baresip v1.1.0`) |
+| `libre1` | `2.0.1` |
+| `librem1` | `1.0.0` |
 
-Every other runtime library (libopus, libasound, ...) was already on the host; only `libre.so.1` and `librem.so.1` were missing. Differences caused by extraction rather than installation:
+Besides common runtime libraries (libopus, libasound, ...) only `libre.so.1` and `librem.so.1` were needed. Differences caused by extraction rather than installation:
 
 - Run with `LD_LIBRARY_PATH=<root>/usr/lib/x86_64-linux-gnu` (libre, librem). An installed package needs no such variable.
 - Modules live in `<root>/usr/lib/baresip/modules` (not an arch-triplet directory); the private config sets `module_path` to it. An installed package's default `module_path` is `/usr/lib/baresip/modules`, so the app must still write `module_path` explicitly only if it probes elsewhere.
@@ -345,7 +345,7 @@ B: `sip_certificate <cert+key PEM>` (self-signed P-256, `CN=localhost`, SAN `loc
 
 Conclusions for the app:
 1. `srtp-mand` over TLS works; certificate chain verification works and is controlled by `sip_verify_server` + `sip_cafile`. Keep `sip_verify_server yes` and never emit `no`.
-2. **`srtp-mand` does not require TLS** (t6). The SDES keys travel in the SDP, so SRTP is only confidential if the signalling is TLS. Measured on the installed 1.1.0: `;transport=tls` inside the account URI selects the REGISTER transport (TLS to 5061, no UDP/TCP SIP). The same account without that parameter emits a UDP REGISTER, including when `sip_trans_def tls` is set. `sip_trans_def` only sets the default `uri_match_transport` uses for an outbound peer URI with no transport parameter. The generated profile writes both, and loads `srtp.so` before `account.so` because account.so resolves `mediaenc` at load time.
+2. **`srtp-mand` does not require TLS** (t6). The SDES keys travel in the SDP, so SRTP is only confidential if the signalling is TLS. Measured on 1.1.0: `;transport=tls` inside the account URI selects the REGISTER transport (TLS to 5061, no UDP/TCP SIP). The same account without that parameter emits a UDP REGISTER, including when `sip_trans_def tls` is set. `sip_trans_def` only sets the default `uri_match_transport` uses for an outbound peer URI with no transport parameter. The generated profile writes both, and loads `srtp.so` before `account.so` because account.so resolves `mediaenc` at load time.
 3. **No hostname verification** (t7): any certificate that chains to the trusted CA is accepted for any server name. With the system CA bundle that means any publicly trusted cert. To pin VoIP.ms, set `sip_cafile` to a bundle containing only the CA that signs the VoIP.ms SIP/TLS endpoint (to be fetched/pinned by the app) rather than the full system store, or accept the residual risk and document it.
 4. `callstat` output includes the SRTP master keys (`crypto='...inline:<key>'`): never call or log `callstat`.
 
@@ -363,6 +363,6 @@ Conclusions for the app:
 
 ### Environment hygiene
 
-Every run used `HOME=<scratch>/home` (stayed empty) and `-f <private profile>`. `/home/<user>/.baresip` does not exist before or after. All baresip processes were killed (checked with `pgrep`).
+Every run used `HOME=<scratch>/home` (stayed empty) and `-f <private profile>`. No `~/.baresip` was created in the real home folder. All baresip processes were killed (checked with `pgrep`).
 
 <!-- end of baresip section -->

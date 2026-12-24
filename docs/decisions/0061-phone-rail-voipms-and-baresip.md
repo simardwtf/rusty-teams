@@ -8,12 +8,12 @@ superseded-by:
 
 ## Context
 
-The owner wants a business number in the client: SMS and calls. Teams Phone needs a licence and is out of scope upstream, so the number comes from an external provider, VoIP.ms first. Design: `docs/specs/2026-12-17-phone-voipms-design.md`. Facts measured before coding: [spike notes](../specs/2026-12-17-phone-voipms-spike-notes.md).
+The client should also handle a phone number: SMS and calls. Teams Phone needs a licence and is out of scope upstream, so the number comes from an external provider, VoIP.ms first. Design: `docs/specs/2026-12-17-phone-voipms-design.md`. Facts measured before coding: [spike notes](../specs/2026-12-17-phone-voipms-spike-notes.md).
 
 The options on the table:
 
 - Calls: an in-process SIP/RTP stack (PJSIP or a Rust one), the Teams libwebrtc engine, or an installed baresip driven by the app. libwebrtc dropped SDES-SRTP, which VoIP.ms encrypted SIP requires. A linked stack means owning SIP, RTP and codecs.
-- Inbound SMS: a VoIP.ms URL callback or polling `getSMS`. The owner has no public address.
+- Inbound SMS: a VoIP.ms URL callback or polling `getSMS`. A callback needs a public address, which a desktop app usually does not have.
 - Storage: the shared Teams cache or a database of its own.
 - Password to baresip: write it into the accounts file and strip it afterwards, or pass it over the control channel.
 
