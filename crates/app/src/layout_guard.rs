@@ -1465,8 +1465,6 @@ pub(crate) mod frames {
         check(&mut visual, &in_call);
     }
 
-    /// A ringing call is answerable on every page, at every size; once answered, the keypad
-    /// floats below the strip and fits too.
     /// Rows, buttons and the keypad of the strip are inside the window and the islands start below
     /// it, at every size.
     fn strip_fits(visual: &mut VisualTestContext, page: &str, paths: &[&'static str]) {
@@ -1580,7 +1578,7 @@ pub(crate) mod frames {
         let mut mixed = STRIP_RINGING.to_vec();
         mixed.extend(STRIP_IN_CALL);
         strip_fits(&mut visual, "answered and ringing", &mixed);
-        // Answered, keypad open: on the Phone page and on Chat.
+        // Answered, keypad open: on Chat, then on the Phone page.
         visual.update(|_, cx| crate::phone::set_demo_calls(cx, 1, 0));
         visual.simulate_resize(size(px(1280.), px(800.)));
         collect(&mut visual, Some("shell/phone-calls/bar/keypad-toggle"));
@@ -1591,6 +1589,12 @@ pub(crate) mod frames {
         let mut keypad = STRIP_IN_CALL.to_vec();
         keypad.extend(STRIP_KEYPAD);
         strip_fits(&mut visual, "answered, keypad", &keypad);
+        visual.simulate_resize(size(px(1280.), px(800.)));
+        collect(&mut visual, Some("rail/phone"));
+        let phone = visual.debug_bounds("rail/phone").unwrap();
+        visual.simulate_click(phone.center(), Default::default());
+        visual.run_until_parked();
+        strip_fits(&mut visual, "phone, answered, keypad", &keypad);
     }
 
     /// Answer works while something else covers the page: the click reaches the phone worker and
@@ -1623,6 +1627,8 @@ pub(crate) mod frames {
             .unwrap();
         for _ in 0..2 {
             visual.simulate_click(answer.center(), Default::default());
+            // The first click's command is in flight: the second hits the disabled button.
+            visual.update(|window, cx| window.render_frame(cx));
         }
         visual.run_until_parked();
         assert_eq!(
@@ -5836,14 +5842,24 @@ pub(crate) mod frames {
     fn text_viewer_drag_selects_from_mid_line(cx: &mut TestAppContext) {
         let (handle, _state) = mount(cx);
         let mut visual = VisualTestContext::from_window(handle, cx);
-        // The strip covers the viewer's first row, where the drag starts, even as an answered
-        // call: this viewer is not a layer over the column. The call is not what is asked about.
-        visual.update(|_, cx| crate::phone::end_demo_calls(cx));
+        // An answered call is a row of the column, under the viewer.
+        visual.update(|_, cx| crate::phone::answer_demo_call(cx));
         let text = format!("{}\n{}", "a".repeat(60), "b".repeat(60));
         let list =
             visual.update(|window, cx| open_with_text_for_test(text.into_bytes(), window, cx));
         visual.run_until_parked();
-        let viewport = list.viewport_bounds();
+        // The dialog slides in: read the viewport once it has stopped moving.
+        let mut viewport = list.viewport_bounds();
+        for _ in 0..SETTLE_LIMIT {
+            visual.executor().advance_clock(SETTLE_STEP);
+            visual.run_until_parked();
+            visual.update(|window, cx| window.render_frame(cx));
+            let now = list.viewport_bounds();
+            if now == viewport {
+                break;
+            }
+            viewport = now;
+        }
         let row = |index: f32| {
             gpui_kit::point(
                 viewport.left() + px(300.),

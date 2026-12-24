@@ -44,7 +44,8 @@ pub(super) struct Toasts {
     rings: Vec<DesktopPayload>,
     /// Ring toasts published last time, closed once their call stops ringing.
     ringing: HashSet<String>,
-    /// Ring toasts answered or declined from the desktop; kept off until the call stops ringing.
+    /// Ring toasts answered, declined or clicked on the desktop; kept off until the call stops
+    /// ringing.
     acted: HashSet<String>,
     close: Vec<String>,
 }
@@ -125,7 +126,7 @@ impl Toasts {
         self.publish();
     }
 
-    /// Answer or Decline clicked on ring toasts since the last look.
+    /// Answer, Decline or a click on the toast itself, since the last look.
     pub(super) fn poll(&mut self) -> Vec<RingReply> {
         let Some(desktop) = &self.desktop else {
             return Vec::new();
