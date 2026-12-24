@@ -39,6 +39,67 @@ const EVENT_HARD_CAP: usize = 16 * 1024;
 const COMMAND_QUEUE: usize = 32;
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(10);
 
+/// Starts `cmd` so that baresip ends with the app, however the app ends.
+///
+/// On Linux the kernel is asked to send `SIGKILL` when the parent dies. "Parent" is the *thread*
+/// that forked, and tokio threads end while the app runs (`block_in_place`, idle blocking-pool
+/// threads), so the fork is done by one thread that lives as long as the process.
+#[cfg(target_os = "linux")]
+fn spawn_tied_to_the_app(mut cmd: ProcessCommand) -> std::io::Result<Child> {
+    use std::sync::OnceLock;
+    use std::sync::mpsc::{Sender, channel, sync_channel};
+
+    type Job = Box<dyn FnOnce() + Send>;
+    static SPAWNER: OnceLock<Sender<Job>> = OnceLock::new();
+
+    let app = std::process::id() as libc::pid_t;
+    // SAFETY: the closure runs in the child between fork and exec and calls only `prctl` and
+    // `getppid`, which are async-signal-safe; it allocates nothing and touches no lock. The app's
+    // pid is read before the fork, so a parent that died in between (the child then has a new
+    // parent, and no signal is coming) fails the start instead of leaving baresip behind.
+    unsafe {
+        cmd.pre_exec(move || {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if libc::getppid() != app {
+                return Err(std::io::Error::from_raw_os_error(libc::ESRCH));
+            }
+            Ok(())
+        });
+    }
+    let jobs = SPAWNER.get_or_init(|| {
+        let (tx, rx) = channel::<Job>();
+        let started = std::thread::Builder::new()
+            .name("phone-spawner".into())
+            .spawn(move || {
+                for job in rx {
+                    job();
+                }
+            });
+        if let Err(e) = started {
+            log::error!("phone: cannot start the spawner thread: {e}");
+        }
+        tx
+    });
+    let runtime = tokio::runtime::Handle::current();
+    let (reply, answer) = sync_channel(1);
+    let job: Job = Box::new(move || {
+        let _enter = runtime.enter();
+        let _ = reply.send(cmd.spawn());
+    });
+    jobs.send(job)
+        .map_err(|_| std::io::Error::other("the spawner thread is gone"))?;
+    answer
+        .recv()
+        .map_err(|_| std::io::Error::other("the spawner thread is gone"))?
+}
+
+#[cfg(not(target_os = "linux"))]
+fn spawn_tied_to_the_app(mut cmd: ProcessCommand) -> std::io::Result<Child> {
+    cmd.spawn()
+}
+
 /// Timing knobs. The defaults are the product values; tests shrink them.
 #[derive(Debug, Clone, Copy)]
 pub struct Timing {
@@ -475,7 +536,7 @@ impl Actor {
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             cmd.creation_flags(CREATE_NO_WINDOW);
         }
-        cmd.spawn()
+        spawn_tied_to_the_app(cmd)
     }
 
     /// Connects to the ctrl port within the ready timeout, answering commands `NotRunning`.

@@ -3159,6 +3159,7 @@ phone:
     emergency: Notrufnummern können mit dieser App nicht angerufen werden. Verwenden Sie ein normales Telefon.
     anonymous: Anonym
     incoming_call: Eingehender Anruf
+    incoming_call_open: Eingehender Anruf. Klicken, um Rusty Teams zu öffnen und anzunehmen.
     answer: Annehmen
     decline: Ablehnen
     hang_up: Auflegen

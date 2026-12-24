@@ -25,7 +25,8 @@ pub const RELAUNCH_ENV: &str = "RUSTY_TEAMS_RELAUNCH";
 const CLEANUP_ATTEMPTS: u32 = 30;
 const CLEANUP_INTERVAL: Duration = Duration::from_secs(1);
 /// Long enough for the Linux stop after `run` to SIGTERM a hung Firefox (about 5.5 s) and
-/// finish within `STOP_TIMEOUT` (6 s). The kill is only the backstop if stop hangs.
+/// finish within `STOP_TIMEOUT` (6 s); the phone goodbye (3 s) and the presence unregister
+/// (0.8 s) run next to it, not after it. The kill is only the backstop if stop hangs.
 const QUIT_GRACE: Duration = Duration::from_secs(8);
 const PREVIOUS_EXIT_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -271,7 +272,22 @@ mod platform {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(unix)]
+mod platform {
+    use std::time::Duration;
+
+    pub fn wait_for_exit(_process_id: u32, _timeout: Duration) {}
+
+    /// `_exit` instead of `exit`: when the display server dies, the NVIDIA driver's exit handler
+    /// runs while the graphics are torn down and never returns. `std::process::exit` runs the
+    /// same handlers, so the safety timer that calls this must skip them or it hangs too.
+    pub fn terminate_current() {
+        // SAFETY: `_exit` ends the process at once and has no preconditions.
+        unsafe { libc::_exit(0) }
+    }
+}
+
+#[cfg(not(any(windows, unix)))]
 mod platform {
     use std::time::Duration;
 
@@ -333,6 +349,60 @@ pub fn clean_up_old_binary() {
 mod tests {
     use super::*;
     use std::fs;
+
+    /// The body of the child of `exit_now_does_not_run_exit_handlers`; a no-op otherwise.
+    #[cfg(unix)]
+    #[test]
+    fn exit_now_helper() {
+        extern "C" fn never_returns() {
+            loop {
+                std::thread::sleep(Duration::from_secs(60));
+            }
+        }
+        if std::env::var_os("APP_BASE_EXIT_NOW_HELPER").is_none() {
+            return;
+        }
+        // SAFETY: registers a plain `extern "C"` function.
+        unsafe { libc::atexit(never_returns) };
+        {
+            use std::io::Write;
+            println!("exit_now_helper ran");
+            let _ = std::io::stdout().flush();
+        }
+        exit_now();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exit_now_does_not_run_exit_handlers() {
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "updater::tests::exit_now_helper", "--nocapture"])
+            .env("APP_BASE_EXIT_NOW_HELPER", "1")
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break Some(status);
+            }
+            if std::time::Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        };
+        // A filter that matches nothing also exits 0: the marker proves the helper really ran.
+        let mut out = String::new();
+        std::io::Read::read_to_string(&mut child.stdout.take().unwrap(), &mut out).unwrap();
+        assert!(
+            out.contains("exit_now_helper ran"),
+            "the helper did not run: {out}"
+        );
+        assert_eq!(status.map(|s| s.code()), Some(Some(0)), "exit_now hung");
+    }
 
     fn idle() -> IdleInputs {
         IdleInputs {

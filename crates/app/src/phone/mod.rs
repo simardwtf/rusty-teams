@@ -1,6 +1,7 @@
 mod account_picker;
 mod call_bar;
 mod call_history;
+mod call_strip;
 mod composer;
 mod conversation_list;
 mod dial_pad;
@@ -28,9 +29,11 @@ mod worker;
 use app_widgets::views::app_hooks::{self, PhoneStatus};
 use gpui_kit::*;
 use state::phone::settings::PhoneSettings;
+use std::sync::{Mutex, PoisonError};
 use tokio::sync::{mpsc, oneshot, watch};
 use worker::{ChoiceEdit, Choices, Command, Snapshot};
 
+pub use call_strip::CallStrip;
 pub use panel::{PhonePanel, PhonePanelEvent};
 
 struct PhoneGlobal(Entity<PhoneHub>);
@@ -184,14 +187,59 @@ fn start(
     commands: mpsc::UnboundedReceiver<Command>,
     updates: watch::Sender<Snapshot>,
 ) -> Snapshot {
-    app_base::runtime::handle().spawn(worker::run(demo, commands, updates));
+    let worker = app_base::runtime::handle().spawn(worker::run(demo, commands, updates));
+    *WORKER.lock().unwrap_or_else(PoisonError::into_inner) = Some(worker);
     Snapshot::initial()
+}
+
+/// How long the app waits for the worker's goodbye when it ends.
+pub(crate) const STOP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// The running worker, so the app can wait for its goodbye to the server before it ends.
+static WORKER: Mutex<Option<tokio::task::JoinHandle<()>>> = Mutex::new(None);
+
+/// Waits at most `timeout` for the worker to stop its calls after `Command::Quit`. baresip dies
+/// with the app, so ending first would cut the goodbye and the other side would hear a dead line.
+pub(crate) fn finish(timeout: std::time::Duration) {
+    let worker = WORKER.lock().unwrap_or_else(PoisonError::into_inner).take();
+    if let Some(worker) = worker {
+        // The timeout future needs the runtime's timer, so it is built inside `block_on`.
+        let _ = app_base::runtime::handle()
+            .block_on(async move { tokio::time::timeout(timeout, worker).await });
+    }
 }
 
 // Layout tests run on GPUI's deterministic scheduler, which the runtime's threads must never wake.
 #[cfg(test)]
-fn start(_: bool, _: mpsc::UnboundedReceiver<Command>, _: watch::Sender<Snapshot>) -> Snapshot {
+fn start(
+    _: bool,
+    commands: mpsc::UnboundedReceiver<Command>,
+    _: watch::Sender<Snapshot>,
+) -> Snapshot {
+    SENT.set(Some(commands));
     worker::demo_snapshot()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// What the demo hub of this test thread sent to the worker that never ran.
+    static SENT: std::cell::RefCell<Option<mpsc::UnboundedReceiver<Command>>> = const {
+        std::cell::RefCell::new(None)
+    };
+}
+
+/// Layout tests: the call commands (call id, action) the demo hub sent since the last look.
+#[cfg(test)]
+pub(crate) fn take_sent_call_actions() -> Vec<(String, String)> {
+    let mut sent = Vec::new();
+    SENT.with_borrow_mut(|commands| {
+        while let Some(Ok(command)) = commands.as_mut().map(|commands| commands.try_recv()) {
+            if let Command::Calls(worker::CallCommand::Act(call, action, _)) = command {
+                sent.push((call.as_str().to_owned(), format!("{action:?}")));
+            }
+        }
+    });
+    sent
 }
 
 // AppShell is constructed at startup, and again on org switches and tray reopens.
@@ -201,7 +249,17 @@ pub(crate) fn install(demo: bool, cx: &mut App) -> Entity<PhoneHub> {
     }
     let (commands, rx) = mpsc::unbounded_channel();
     let (updates, mut views) = watch::channel(Snapshot::initial());
+    // Sent from the quit hook, so the goodbye goes out before the graphics are torn down.
+    let quit = commands.clone();
     let initial = start(demo, rx, updates);
+    cx.on_app_quit(move |_| {
+        let _ = quit.send(Command::Quit);
+        // macOS: the event loop never returns there, so `main` never reaches `finish`.
+        #[cfg(target_os = "macos")]
+        finish(STOP_TIMEOUT);
+        async {}
+    })
+    .detach();
     let entity = cx.new(|cx: &mut Context<PhoneHub>| {
         cx.spawn(async move |this, cx| {
             while views.changed().await.is_ok() {
@@ -291,6 +349,34 @@ pub(crate) fn answer_demo_call(cx: &mut App) {
     });
 }
 
+/// Layout tests: the hub shows `answered` calls that are up (the first is the current one) and
+/// `ringing` calls that ring, all of the demo's caller.
+#[cfg(test)]
+pub(crate) fn set_demo_calls(cx: &mut App, answered: usize, ringing: usize) {
+    use state::phone::call_model::CallState;
+    hub(cx).update(cx, |hub, cx| {
+        let template = worker::demo_snapshot().live[0].clone();
+        let live: Vec<_> = (0..answered + ringing)
+            .map(|index| {
+                let mut call = template.clone();
+                call.row.id =
+                    phone_sip::CallId::new(&format!("demo-call-{index}")).expect("a call id");
+                call.row.state = if index < answered {
+                    CallState::Established {
+                        since: chrono::Utc::now(),
+                    }
+                } else {
+                    CallState::Incoming
+                };
+                call
+            })
+            .collect();
+        hub.view.current = (answered > 0).then(|| live[0].row.id.clone());
+        hub.view.live = live.into();
+        cx.notify();
+    });
+}
+
 /// Layout tests: edits the settings the demo hub shows, as a worker snapshot would.
 #[cfg(test)]
 pub(crate) fn edit_demo_settings(cx: &mut App, edit: impl FnOnce(&mut PhoneSettings)) {
@@ -346,5 +432,38 @@ mod tests {
         assert_eq!(super::clock(-3), "0:00");
         assert_eq!(super::clock(65), "1:05");
         assert_eq!(super::clock(3_725), "1:02:05");
+    }
+}
+
+#[cfg(test)]
+mod finish_tests {
+    use std::time::{Duration, Instant};
+
+    use super::{WORKER, finish};
+
+    /// `finish` runs on the main thread, outside any runtime.
+    #[test]
+    fn finish_waits_for_the_worker_at_most_the_timeout() {
+        let handle = app_base::runtime::handle();
+        let timeout = Duration::from_millis(300);
+        std::thread::spawn(move || {
+            *WORKER.lock().unwrap() = Some(handle.spawn(async {}));
+            std::thread::sleep(Duration::from_millis(100));
+            let started = Instant::now();
+            finish(timeout);
+            assert!(
+                started.elapsed() < timeout,
+                "a finished worker returns at once"
+            );
+
+            *WORKER.lock().unwrap() = Some(handle.spawn(std::future::pending()));
+            let started = Instant::now();
+            finish(timeout);
+            assert!(started.elapsed() >= timeout, "a hung worker is waited for");
+            assert!(started.elapsed() < timeout * 5);
+            finish(timeout);
+        })
+        .join()
+        .unwrap();
     }
 }

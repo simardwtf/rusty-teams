@@ -15,7 +15,7 @@ const FAKE: &str = env!("CARGO_BIN_EXE_fake_baresip");
 const WAIT: Duration = Duration::from_secs(10);
 
 struct Rig {
-    _dir: tempfile::TempDir,
+    _dir: Option<tempfile::TempDir>,
     root: PathBuf,
 }
 
@@ -24,7 +24,10 @@ fn rig(script: &str) -> Rig {
     let root = dir.path().join("profile");
     PrivateProfile::create(&root, &ProfileConfig::new(1)).unwrap();
     std::fs::write(root.join("fake_script.jsonl"), script).unwrap();
-    Rig { _dir: dir, root }
+    Rig {
+        _dir: Some(dir),
+        root,
+    }
 }
 
 fn fast() -> Timing {
@@ -640,4 +643,105 @@ async fn silent_listener_gets_no_password() {
             .contains("pw-squat-1")
     );
     s.handle.shutdown().await;
+}
+
+/// Not a test of its own: the body of "the app" for the tests that kill it. It does nothing
+/// unless the parent test names a profile folder.
+#[tokio::test]
+async fn app_helper() {
+    let Some(root) = std::env::var_os("PHONE_SIP_APP_HELPER_ROOT") else {
+        return;
+    };
+    let r = Rig {
+        _dir: None,
+        root: PathBuf::from(root),
+    };
+    let mut s = start(&r, Vec::new(), Scrubber::default(), fast());
+    running(&mut s).await;
+    tokio::time::sleep(Duration::from_secs(120)).await;
+}
+
+/// True while the process exists and is not a zombie waiting for a reaper.
+#[cfg(target_os = "linux")]
+fn running_process(pid: u64) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| {
+        s.rsplit(')')
+            .next()
+            .is_some_and(|t| !t.trim_start().starts_with('Z'))
+    })
+}
+
+#[cfg(target_os = "linux")]
+async fn recorded_pid(r: &Rig) -> u64 {
+    let deadline = std::time::Instant::now() + WAIT;
+    loop {
+        if let Ok(text) = std::fs::read_to_string(r.root.join("fake_record.json"))
+            && let Ok(v) = serde_json::from_str::<Value>(&text)
+            && let Some(pid) = v["pid"].as_u64()
+        {
+            return pid;
+        }
+        assert!(std::time::Instant::now() < deadline, "fake baresip started");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn baresip_ends_when_the_app_is_killed() {
+    let r = rig("");
+    let mut app = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "app_helper", "--nocapture"])
+        .env("PHONE_SIP_APP_HELPER_ROOT", &r.root)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let pid = recorded_pid(&r).await;
+    assert!(running_process(pid));
+    app.kill().unwrap();
+    app.wait().unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while running_process(pid) && std::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let gone = !running_process(pid);
+    if !gone {
+        // SAFETY: `pid` is the fake baresip this test started.
+        unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+    }
+    assert!(gone, "baresip outlived the app");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_runtime_thread_that_ends_leaves_baresip_running() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .thread_keep_alive(Duration::from_millis(50))
+        .enable_all()
+        .build()
+        .unwrap();
+    let r = rig("");
+    let pid = rt.block_on(async {
+        let mut s = start(&r, Vec::new(), Scrubber::default(), fast());
+        running(&mut s).await;
+        let pid = recorded_pid(&r).await;
+        // The only worker hands its role to a new thread while it blocks, and a thread idle
+        // for longer than the keep-alive ends.
+        tokio::spawn(async {
+            tokio::task::block_in_place(|| std::thread::sleep(Duration::from_millis(200)));
+        })
+        .await
+        .unwrap();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(
+            running_process(pid),
+            "baresip was killed with a runtime thread"
+        );
+        s.handle.shutdown().await;
+        pid
+    });
+    assert!(!running_process(pid));
+    drop(rt);
 }

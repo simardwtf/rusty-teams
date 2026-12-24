@@ -155,7 +155,10 @@ fn call_id_and_dtmf_validation() {
     assert!(CallId::new("").is_err());
     assert!(CallId::new("a b").is_err());
     assert!(CallId::new("x\n").is_err());
-    assert!(CallId::new(&"a".repeat(65)).is_err());
+    assert!(CallId::new("é").is_err());
+    assert!(CallId::new(&"a".repeat(513)).is_err());
+    assert!(CallId::new("0123456789abcdef0123456789abcdef@192.0.2.10:5061").is_ok());
+    assert!(CallId::new(&"a".repeat(512)).is_ok());
     assert!(DtmfDigits::new("").is_err());
     assert!(DtmfDigits::new("12;").is_err());
     assert!(DtmfDigits::new("1\n").is_err());
@@ -373,5 +376,66 @@ fn dtmf_event_with_invalid_digit_is_ignored() {
     }
     for bad in ["x", "E", "\n", " ", "é"] {
         assert_eq!(decode_event(&ev(bad)), None, "{bad:?}");
+    }
+}
+
+const PROVIDER_ID: &str = "0123456789abcdef0123456789abcdef@192.0.2.10:5061";
+
+#[test]
+fn an_incoming_call_with_a_providers_call_id_is_decoded() {
+    let call = CallId::new(PROVIDER_ID).unwrap();
+    let incoming = json!({"event":true,"type":"CALL_INCOMING","class":"call",
+        "accountaor":"sip:100000_demo@example.com","direction":"incoming",
+        "peeruri":"sip:14385550101@example.com","id":PROVIDER_ID,"param":"sip:14385550101@example.com"});
+    assert_eq!(
+        decode_event(&incoming),
+        Some(SipEvent::Incoming {
+            call: call.clone(),
+            peer: "sip:14385550101@example.com".into()
+        })
+    );
+    let closed = json!({"event":true,"type":"CALL_CLOSED","class":"call","id":PROVIDER_ID,
+        "param":"Connection reset by peer"});
+    assert_eq!(
+        decode_event(&closed),
+        Some(SipEvent::Closed {
+            call,
+            reason: "Connection reset by peer".into()
+        })
+    );
+}
+
+#[test]
+fn commands_carry_a_providers_call_id_whole() {
+    for (cmd, name) in [
+        (
+            Command::Accept {
+                call: CallId::new(PROVIDER_ID).unwrap(),
+            },
+            "accept",
+        ),
+        (
+            Command::Hangup {
+                call: CallId::new(PROVIDER_ID).unwrap(),
+            },
+            "hangup",
+        ),
+        (
+            Command::Hold {
+                call: CallId::new(PROVIDER_ID).unwrap(),
+            },
+            "hold",
+        ),
+        (
+            Command::Resume {
+                call: CallId::new(PROVIDER_ID).unwrap(),
+            },
+            "resume",
+        ),
+    ] {
+        assert_eq!(
+            sent(&cmd, 2),
+            json!({"command":name,"params":PROVIDER_ID,"token":"2"})
+        );
     }
 }

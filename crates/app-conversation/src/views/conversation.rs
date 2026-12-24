@@ -1094,6 +1094,10 @@ impl ConversationView {
         self.composer.read(cx).is_empty(cx)
     }
 
+    pub fn cloud_picker_open(&self, cx: &App) -> bool {
+        self.composer.read(cx).cloud_picker_open()
+    }
+
     #[cfg_attr(not(windows), allow(dead_code))]
     pub fn opening_title(&self) -> Option<String> {
         let loading = self

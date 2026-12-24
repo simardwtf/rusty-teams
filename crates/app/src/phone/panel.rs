@@ -1,5 +1,4 @@
-use std::collections::{HashMap, HashSet};
-use std::time::Duration;
+use std::collections::HashMap;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::InputState;
@@ -7,21 +6,16 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use phone_core::PhoneNumber;
-use phone_sip::CallId;
 use phone_store::{ConversationId, MessageId};
 use state::phone::account_choice;
-use state::phone::call_model::CallState;
 use state::phone::model::{Banner, RowStatus};
 use state::phone::sync::SyncState;
-use tokio::sync::oneshot;
 
 use super::account_picker::AccountPicker;
 use super::dial_pad::{DialPad, PadMode};
-use super::worker::{CallAction, CallCommand, EMERGENCY};
+use super::worker::{CallCommand, EMERGENCY};
 use super::{Command, PhoneHub, Snapshot, composer::Composer, install, number_label};
 use crate::{app_state::AppState, i18n::tr, theme};
-
-const CALL_CLOCK_TICK: Duration = Duration::from_secs(1);
 
 /// Whether the setup card asks for the sub account, the number and the server: the account is
 /// connected, one of the three (or the SIP password) is missing and "Texts only for now" was not pressed.
@@ -106,14 +100,6 @@ pub struct PhonePanel {
     pub(super) retrying: Option<MessageId>,
     pub(super) follow: u8,
     pub(super) dial_pad: Entity<DialPad>,
-    pub(super) keypad: Entity<DialPad>,
-    pub(super) keypad_open: bool,
-    /// Calls with a command in flight: their buttons wait for the answer, so a double click
-    /// sends one command.
-    pub(super) busy: HashSet<CallId>,
-    call_error: Option<&'static str>,
-    /// A repaint is scheduled for the call clock.
-    ticking: bool,
     shown: bool,
     viewing: bool,
     /// "Texts only for now" was pressed: the card stops asking until the app restarts.
@@ -135,7 +121,6 @@ impl PhonePanel {
         let sip_password = cx.new(|cx| InputState::new(window, cx).masked(true));
         let sub_seen = hub.read(cx).view.settings.sub_account.clone();
         let dial_pad = cx.new(|cx| DialPad::new(hub.clone(), PadMode::Dial, window, cx));
-        let keypad = cx.new(|cx| DialPad::new(hub.clone(), PadMode::Dtmf, window, cx));
         let subscriptions = vec![
             cx.observe_in(&hub, window, |this, hub, window, cx| {
                 let view = hub.read(cx).view.clone();
@@ -168,10 +153,6 @@ impl PhonePanel {
                         this.retrying = None;
                     }
                 }
-                if view.live.is_empty() {
-                    this.keypad_open = false;
-                    this.call_error = None;
-                }
                 this.sync_viewing(cx);
                 cx.notify();
             }),
@@ -203,11 +184,6 @@ impl PhonePanel {
             retrying: None,
             follow: 0,
             dial_pad,
-            keypad,
-            keypad_open: false,
-            busy: HashSet::new(),
-            call_error: None,
-            ticking: false,
             shown: false,
             viewing: false,
             texts_only: false,
@@ -238,50 +214,6 @@ impl PhonePanel {
     pub(super) fn dial(&mut self, number: String, window: &mut Window, cx: &mut Context<Self>) {
         self.dial_pad
             .update(cx, |pad, cx| pad.dial(number, window, cx));
-    }
-
-    /// Sends one command for a call; the call's buttons stay disabled until it is answered.
-    pub(super) fn act(&mut self, call: CallId, action: CallAction, cx: &mut Context<Self>) {
-        if !self.busy.insert(call.clone()) {
-            return;
-        }
-        let (reply, answer) = oneshot::channel();
-        self.hub.read(cx).request(Command::Calls(CallCommand::Act(
-            call.clone(),
-            action,
-            reply,
-        )));
-        self.call_error = None;
-        cx.spawn(async move |this, cx| {
-            let result = answer.await.unwrap_or(Err("phone.calls.error.action"));
-            let _ = this.update(cx, |this, cx| {
-                this.busy.remove(&call);
-                this.call_error = result.err();
-                cx.notify();
-            });
-        })
-        .detach();
-        cx.notify();
-    }
-
-    // Repaints once a second while a call is up, for its duration.
-    fn tick(&mut self, view: &Snapshot, cx: &mut Context<Self>) {
-        let up = view
-            .live
-            .iter()
-            .any(|call| matches!(call.row.state, CallState::Established { .. }));
-        if !up || self.ticking {
-            return;
-        }
-        self.ticking = true;
-        cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(CALL_CLOCK_TICK).await;
-            let _ = this.update(cx, |this, cx| {
-                this.ticking = false;
-                cx.notify();
-            });
-        })
-        .detach();
     }
 
     fn header(&self, view: &Snapshot, cx: &mut Context<Self>) -> Div {
@@ -344,7 +276,6 @@ impl PhonePanel {
 impl Render for PhonePanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view = self.hub.read(cx).view.clone();
-        self.tick(&view, cx);
         let narrow = f32::from(window.viewport_size().width) < 850.;
         self.was_asking = asking(&view, self.texts_only, self.was_asking);
         let card = self.section == Section::Status || !view.ready() || self.was_asking;
@@ -383,7 +314,7 @@ impl Render for PhonePanel {
             self.dial_pad.read(cx).error().filter(|error| {
                 *error == EMERGENCY || self.section != Section::Calls || !view.ready()
             });
-        let error = view.error.or(dial_error).or(self.call_error).or(banner);
+        let error = view.error.or(dial_error).or(banner);
         let notice = view.notice.map(|notice| {
             h_flex()
                 .debug_selector(|| "shell/islands/main/phone-notice".into())
@@ -409,8 +340,6 @@ impl Render for PhonePanel {
                         })),
                 )
         });
-        let incoming = self.incoming(&view, cx);
-        let bars = self.call_bars(&view, cx);
         v_flex()
             .debug_selector(|| "shell/islands/main".into())
             .flex_1()
@@ -429,8 +358,6 @@ impl Render for PhonePanel {
                     .child(tr(key))
             }))
             .children(notice)
-            .children(incoming)
-            .children(bars)
             .child(body)
     }
 }

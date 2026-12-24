@@ -502,10 +502,22 @@ fn main() {
             })
             .detach();
         });
+    // baresip ends with this process, so the worker must hang up and deregister first. That
+    // wait runs next to the other two (they would add up past `updater`'s quit grace), and is
+    // done inline if no thread can be started.
+    let phone_goodbye = std::thread::Builder::new()
+        .name("phone-goodbye".into())
+        .spawn(|| phone::finish(phone::STOP_TIMEOUT));
+    if phone_goodbye.is_err() {
+        phone::finish(phone::STOP_TIMEOUT);
+    }
     presence.on_exit(ENDPOINT_UNREGISTER_TIMEOUT);
     #[cfg(target_os = "linux")]
     if let Some(browser) = browser_on_exit {
         browser.stop();
+    }
+    if let Ok(goodbye) = phone_goodbye {
+        let _ = goodbye.join();
     }
     #[cfg(windows)]
     updater::exit_now();

@@ -61,6 +61,8 @@ pub(super) const BACKDROP: u32 = 0x080809fc;
 const DISABLED_OPACITY: f32 = 0.35;
 const NOTICE_DURATION: Duration = Duration::from_secs(2);
 
+/// The viewer's backdrop, for layout tests of what covers the page.
+pub const IMAGE_VIEWER_TAG: &str = "image-viewer";
 const IMAGE_VIEWER_BROWSER_TAG: &str = "image-viewer/refusal/open";
 const IMAGE_VIEWER_DOWNLOAD_TAG: &str = "image-viewer/refusal/download";
 
@@ -1335,6 +1337,7 @@ impl Render for ImageViewer {
         let footer = self.footer(window, cx);
         div()
             .id("image-viewer")
+            .debug_selector(|| IMAGE_VIEWER_TAG.into())
             .key_context("ImageViewer")
             .track_focus(&self.focus_handle)
             .absolute()

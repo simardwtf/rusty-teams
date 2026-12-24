@@ -7490,6 +7490,8 @@ dependencies = [
 name = "phone-sip"
 version = "0.11.0"
 dependencies = [
+ "libc",
+ "log",
  "phone-core",
  "serde_json",
  "tempfile",

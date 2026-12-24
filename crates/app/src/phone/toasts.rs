@@ -3,7 +3,7 @@
 //! notifications; `--demo` publishes nothing.
 //!
 //! Which toasts show follows the Teams rules (`state::phone::notify`); the ringing row in the
-//! rail is drawn from the call list and never depends on them.
+//! call strip is drawn from the call list and never depends on them.
 
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
@@ -44,7 +44,8 @@ pub(super) struct Toasts {
     rings: Vec<DesktopPayload>,
     /// Ring toasts published last time, closed once their call stops ringing.
     ringing: HashSet<String>,
-    /// Ring toasts answered or declined from the desktop; kept off until the call stops ringing.
+    /// Ring toasts answered, declined or clicked on the desktop; kept off until the call stops
+    /// ringing.
     acted: HashSet<String>,
     close: Vec<String>,
 }
@@ -110,7 +111,7 @@ impl Toasts {
             audio: tr("phone.calls.answer"),
             video: String::new(),
         };
-        let subtitle = tr("phone.calls.incoming_call");
+        let subtitle = tr("phone.calls.incoming_call_open");
         self.rings = view
             .live
             .iter()
@@ -125,7 +126,7 @@ impl Toasts {
         self.publish();
     }
 
-    /// Answer or Decline clicked on ring toasts since the last look.
+    /// Answer, Decline or a click on the toast itself, since the last look.
     pub(super) fn poll(&mut self) -> Vec<RingReply> {
         let Some(desktop) = &self.desktop else {
             return Vec::new();
@@ -191,9 +192,9 @@ pub(super) fn listen(hub: &Entity<PhoneHub>, cx: &mut App) {
         loop {
             let timer = cx.background_executor().timer(IDLE);
             wakes.sleep_or_wake(timer).await;
-            let routed = hub.update(cx, |hub, _| {
+            let routed = hub.update(cx, |hub, cx| {
                 for reply in hub.toasts.poll() {
-                    incoming_call::reply_from_toast(hub, reply);
+                    incoming_call::reply_from_toast(hub, reply, cx);
                 }
             });
             if routed.is_err() {

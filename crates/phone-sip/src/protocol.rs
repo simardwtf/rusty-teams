@@ -23,16 +23,15 @@ pub enum EncodeError {
     Account(#[from] AccountError),
 }
 
-/// baresip call id (16 hex digits in practice).
+/// baresip call id: 16 hex digits for a call the app dials, the provider's SIP Call-ID for an
+/// incoming one (for example `<32 hex>@192.0.2.10:5061`). It travels as the `params` of a
+/// command, so only printable ASCII without spaces is accepted.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CallId(String);
 
 impl CallId {
     pub fn new(s: &str) -> Result<Self, ProtocolError> {
-        if s.is_empty()
-            || s.len() > 64
-            || !s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-        {
+        if s.is_empty() || s.len() > 512 || !s.bytes().all(|b| b.is_ascii_graphic()) {
             return Err(ProtocolError::CallId);
         }
         Ok(Self(s.to_owned()))
@@ -247,8 +246,18 @@ fn text(v: &Value, key: &str) -> Option<String> {
     v.get(key)?.as_str().map(str::to_owned)
 }
 
+/// A refused id is logged by event type only: the id itself identifies a call and stays out of logs.
 fn call_id(v: &Value) -> Option<CallId> {
-    CallId::new(v.get("id")?.as_str()?).ok()
+    match CallId::new(v.get("id")?.as_str()?) {
+        Ok(id) => Some(id),
+        Err(_) => {
+            log::warn!(
+                "baresip event {} has an unusable call id",
+                v.get("type").and_then(Value::as_str).unwrap_or("?")
+            );
+            None
+        }
+    }
 }
 
 /// Maps one decoded frame to an event; anything not listed (`CALL_RTCP`, `CALL_LOCAL_SDP`,

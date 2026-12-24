@@ -137,6 +137,9 @@ impl Candidate {
     }
 }
 
+/// The card, for layout tests.
+pub const SWITCHER_TAG: &str = "switcher/card";
+
 pub struct Switcher {
     app: Entity<AppState>,
     input: Entity<InputState>,
@@ -886,6 +889,7 @@ impl Render for Switcher {
             .child(
                 v_flex()
                     .id("switcher-card")
+                    .debug_selector(|| SWITCHER_TAG.into())
                     .w(px(CARD_WIDTH))
                     .max_h(px(640.))
                     .rounded(px(10.))

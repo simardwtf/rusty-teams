@@ -3161,6 +3161,7 @@ phone:
     emergency: Emergency numbers cannot be called from this app. Use a regular phone.
     anonymous: Anonymous
     incoming_call: Incoming call
+    incoming_call_open: Incoming call. Click to open Rusty Teams and answer.
     answer: Answer
     decline: Decline
     hang_up: Hang up
