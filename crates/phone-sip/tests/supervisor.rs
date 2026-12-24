@@ -15,7 +15,7 @@ const FAKE: &str = env!("CARGO_BIN_EXE_fake_baresip");
 const WAIT: Duration = Duration::from_secs(10);
 
 struct Rig {
-    _dir: tempfile::TempDir,
+    _dir: Option<tempfile::TempDir>,
     root: PathBuf,
 }
 
@@ -24,7 +24,10 @@ fn rig(script: &str) -> Rig {
     let root = dir.path().join("profile");
     PrivateProfile::create(&root, &ProfileConfig::new(1)).unwrap();
     std::fs::write(root.join("fake_script.jsonl"), script).unwrap();
-    Rig { _dir: dir, root }
+    Rig {
+        _dir: Some(dir),
+        root,
+    }
 }
 
 fn fast() -> Timing {
@@ -650,7 +653,7 @@ async fn app_helper() {
         return;
     };
     let r = Rig {
-        _dir: tempfile::tempdir().unwrap(),
+        _dir: None,
         root: PathBuf::from(root),
     };
     let mut s = start(&r, Vec::new(), Scrubber::default(), fast());
