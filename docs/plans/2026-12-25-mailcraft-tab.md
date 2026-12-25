@@ -102,6 +102,8 @@ impl Session {
   Events: `Frame`, `Cursor`, `Attention`, and one last `Gone(Ended::Closed | Crashed | Stopped)`.
 - `typist.rs`, pure: `enum Stroke { Keymap(String), Down(u32), Up(u32) }` (evdev codes), `Typist::new()`, `Typist::keymap(&self) -> String`, `Typist::input(&mut self, input: &Input) -> Vec<Stroke>`.
 
+Checked on 2026-12-25 with a throwaway program: this feature set builds in 23 s and links no new system library (`wayland-sys` comes in as an empty stub); `EGLDevice` gives a renderer without a screen or GBM; `linux-drm-syncobj` works on the render node; an offscreen `Abgr8888` target reads back directly as `Argb8888` (blue first), top row first; a whole 1600x1000 picture takes 3.6 ms, a line of text under 0.1 ms.
+
 - [ ] **Step 0:** The crate with the public types above and Task 3's `Program::on_hidden_desktop`, bodies `todo!()`. Commit `feat(desktop): the shape of the hidden desktop`; Task 4 builds on it.
 - [ ] **Step 1: Failing tests** `typist`: `letters_come_from_their_text_only_once` (`Key "a"` + `Text "a"` is one press), `shortcuts_are_keys_with_modifiers` (Ctrl+N), `named_keys_repeat_as_press_and_release`, `accented_letters_need_no_new_keymap` (all of `àâäçéèêëîïôöùûüÿœæ` and capitals, `«»€°’“”–—…ß¿¡ñ` are in the first keymap on spare codes up to 708), `an_unknown_character_adds_itself_to_the_keymap`, `a_character_typed_while_shift_is_held_is_that_character` (French `1`), `losing_the_focus_releases_everything`, and `the_keymap_types_what_was_asked` (read back through `xkbcommon`).
 - [ ] **Step 2:** Implement `typist`. Commit.
