@@ -200,6 +200,10 @@ pub(crate) fn quit_now(cx: &mut App) {
     if crate::omp::ask_before_quit(cx) {
         return;
     }
+    // MailCraft in the tab saves and closes first; it comes back here when it has gone.
+    if crate::mailcraft::ask_before_quit(cx) {
+        return;
+    }
     #[cfg(target_os = "macos")]
     if crate::mac_terminate::reply(true, cx) {
         return;
@@ -225,7 +229,9 @@ fn current_step(cx: &App) -> Step {
 /// True when a quit now would not quit right away (question, or hang-up running).
 /// Callers that would otherwise quit themselves call [`request`] instead.
 pub fn would_ask(cx: &App) -> bool {
-    current_step(cx) != Step::QuitNow || crate::omp::quit_would_ask(cx)
+    current_step(cx) != Step::QuitNow
+        || crate::omp::quit_would_ask(cx)
+        || crate::mailcraft::quit_would_ask(cx)
 }
 
 /// Quits, or during a call shows the question first, in the window `from` names.

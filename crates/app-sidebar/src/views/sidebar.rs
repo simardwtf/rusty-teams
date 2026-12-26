@@ -121,6 +121,7 @@ pub enum SidebarTab {
     Omp,
     Phone,
     Warden,
+    MailCraft,
 }
 
 impl SidebarTab {
@@ -135,6 +136,7 @@ impl SidebarTab {
             SidebarTab::Omp => tr("omp.rail"),
             SidebarTab::Phone => tr("rail.phone"),
             SidebarTab::Warden => tr("warden.rail"),
+            SidebarTab::MailCraft => tr("mailcraft.rail_label"),
         }
     }
 
@@ -150,6 +152,7 @@ impl SidebarTab {
             SidebarTab::Omp => "omp",
             SidebarTab::Phone => "phone",
             SidebarTab::Warden => "warden",
+            SidebarTab::MailCraft => "mailcraft",
         }
     }
 
@@ -164,6 +167,7 @@ impl SidebarTab {
             SidebarTab::Omp,
             SidebarTab::Phone,
             SidebarTab::Warden,
+            SidebarTab::MailCraft,
         ]
         .into_iter()
         .find(|tab| tab.key() == key)
@@ -631,6 +635,7 @@ impl SidebarView {
             SidebarTab::Omp => state.mode.capabilities().mcp_agents,
             SidebarTab::Phone => true,
             SidebarTab::Warden => app_hooks::warden_configured(cx),
+            SidebarTab::MailCraft => app_hooks::mailcraft_tab_offered(cx),
             SidebarTab::Calendar => state.calendar_available(),
             SidebarTab::Channels => state.mode.capabilities().teams_and_channels,
             SidebarTab::Calls => state.mode.capabilities().calls(),
@@ -730,7 +735,8 @@ impl SidebarView {
             | SidebarTab::Agents
             | SidebarTab::Omp
             | SidebarTab::Phone
-            | SidebarTab::Warden => None,
+            | SidebarTab::Warden
+            | SidebarTab::MailCraft => None,
         };
         if let Some(selection) = selection {
             self.state
@@ -2684,7 +2690,9 @@ impl Render for SidebarView {
             SidebarTab::Activity => self.activity_panel.clone().into_any_element(),
             SidebarTab::Chats => self.chats_body(window_height, cx),
             SidebarTab::Channels => self.channels_body(window_height, cx),
-            SidebarTab::Phone | SidebarTab::Warden => div().into_any_element(),
+            SidebarTab::Phone | SidebarTab::Warden | SidebarTab::MailCraft => {
+                div().into_any_element()
+            }
             SidebarTab::Agents => match &self.agents_panel {
                 Some(panel) => panel.clone().into_any_element(),
                 None => div().into_any_element(),
@@ -2720,7 +2728,8 @@ impl Render for SidebarView {
             | SidebarTab::Calendar
             | SidebarTab::Omp
             | SidebarTab::Phone
-            | SidebarTab::Warden => None,
+            | SidebarTab::Warden
+            | SidebarTab::MailCraft => None,
         };
         v_flex()
             .debug_selector(|| "shell/islands/sidebar".into())

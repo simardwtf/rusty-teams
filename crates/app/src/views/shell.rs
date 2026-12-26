@@ -339,6 +339,8 @@ pub struct AppShell {
     _phone_subscription: Subscription,
     warden_panel: Entity<crate::warden::WardenPanel>,
     _warden_subscription: Subscription,
+    mailcraft_panel: Entity<crate::mailcraft::MailCraftPanel>,
+    _mailcraft_observation: Option<Subscription>,
     _agent_subscription: Option<Subscription>,
     _escape_observation: Subscription,
     _activation_observation: Subscription,
@@ -353,6 +355,7 @@ fn covers_conversation(tab: SidebarTab) -> bool {
             | SidebarTab::Omp
             | SidebarTab::Phone
             | SidebarTab::Warden
+            | SidebarTab::MailCraft
     )
 }
 
@@ -382,9 +385,34 @@ fn shell_event(event: &AppEvent) -> bool {
 
 impl AppShell {
     /// The window is no longer the one on screen: its tabs that share one thing with the other
-    /// windows (the Warden page) let go.
+    /// windows (the Warden page, MailCraft) let go.
     pub fn release_tabs(&mut self, cx: &mut Context<Self>) {
         self.warden_panel.update(cx, |panel, cx| panel.release(cx));
+        self.mailcraft_panel
+            .update(cx, |panel, cx| panel.release(cx));
+    }
+
+    /// Opens the MailCraft tab when something asked for it (its icon, a file to email, MailCraft
+    /// itself), and leaves it once it is not offered any more.
+    fn follow_mailcraft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.state.read(cx).shown {
+            return;
+        }
+        let Some(mailcraft) = crate::mailcraft::service::MailCraftService::get(cx) else {
+            return;
+        };
+        let front = mailcraft.update(cx, |mailcraft, _| mailcraft.take_front());
+        if front {
+            self.close_lightbox(window, cx);
+            self.sidebar.update(cx, |sidebar, cx| {
+                sidebar.open_tab(SidebarTab::MailCraft, cx)
+            });
+        } else if self.sidebar.read(cx).tab() == SidebarTab::MailCraft
+            && !mailcraft.read(cx).tab_offered()
+        {
+            self.sidebar
+                .update(cx, |sidebar, cx| sidebar.show_chats(cx));
+        }
     }
 }
 
@@ -501,6 +529,13 @@ impl AppShell {
                 }
             },
         );
+        let mailcraft_panel = cx.new(crate::mailcraft::MailCraftPanel::new);
+        let mailcraft_observation =
+            crate::mailcraft::service::MailCraftService::get(cx).map(|mailcraft| {
+                cx.observe_in(&mailcraft, window, |this, _, window, cx| {
+                    this.follow_mailcraft(window, cx)
+                })
+            });
         let agents_panel = crate::agents::runs_handle(cx)
             .map(|runs| cx.new(|cx| crate::agents::AgentsPanel::new(runs, cx)));
         let agents_subscription = agents_panel.as_ref().map(|panel| {
@@ -752,6 +787,8 @@ impl AppShell {
             call_strip,
             warden_panel,
             _warden_subscription: warden_subscription,
+            mailcraft_panel,
+            _mailcraft_observation: mailcraft_observation,
             _phone_subscription: phone_subscription,
             _agent_subscription: agent_subscription,
             _escape_observation: escape_observation,
@@ -772,6 +809,8 @@ impl AppShell {
             shell.restore_last_view(window, cx);
         }
         shell.apply_open_target(cx);
+        // Asked for while there was no window.
+        shell.follow_mailcraft(window, cx);
         // A shutdown or log-off may end the app without a quit, so a change is saved soon after it.
         // The conversation tells when a thread opens, the sidebar when the tab changes.
         let (conversation, sidebar) = (shell.conversation.clone(), shell.sidebar.clone());
@@ -1602,6 +1641,11 @@ impl AppShell {
                     .clone()
                     .cached(StyleRefinement::default().flex_1().min_w_0().h_full())
                     .into_any_element(),
+                _ if self.sidebar.read(cx).tab() == SidebarTab::MailCraft => self
+                    .mailcraft_panel
+                    .clone()
+                    .cached(StyleRefinement::default().flex_1().min_w_0().h_full())
+                    .into_any_element(),
                 _ if calls_open => self
                     .calls_page
                     .clone()
@@ -1725,8 +1769,13 @@ impl Render for AppShell {
         let omp_open = self.sidebar.read(cx).tab() == SidebarTab::Omp;
         let phone_open = self.sidebar.read(cx).tab() == SidebarTab::Phone;
         let warden_open = self.sidebar.read(cx).tab() == SidebarTab::Warden;
-        let show_sidebar =
-            !calendar_open && !calls_open && !omp_open && !phone_open && !warden_open;
+        let mailcraft_open = self.sidebar.read(cx).tab() == SidebarTab::MailCraft;
+        let show_sidebar = !calendar_open
+            && !calls_open
+            && !omp_open
+            && !phone_open
+            && !warden_open
+            && !mailcraft_open;
         let quick_view_open = chats_tab && self.state.read(cx).quick_view.is_some();
         let manage_team_open =
             !calendar_tab && !calls_tab && self.state.read(cx).manage_team.is_some();
@@ -1738,6 +1787,7 @@ impl Render for AppShell {
                 || omp_open
                 || phone_open
                 || warden_open
+                || mailcraft_open
                 || quick_view_open
                 || manage_team_open,
             cx,
@@ -1746,6 +1796,8 @@ impl Render for AppShell {
             .update(cx, |panel, cx| panel.set_shown(phone_open, cx));
         self.warden_panel
             .update(cx, |panel, cx| panel.set_shown(warden_open, cx));
+        self.mailcraft_panel
+            .update(cx, |panel, cx| panel.set_shown(mailcraft_open, cx));
         let show_apps = rail_folded.then(|| self.show_apps_button(cx));
         let downloads = downloads_button(&self.state, window, cx);
         let settings_more = settings_more_button(&self.state, window, cx);
@@ -2104,6 +2156,7 @@ mod covering_tab_tests {
             SidebarTab::Omp,
             SidebarTab::Phone,
             SidebarTab::Warden,
+            SidebarTab::MailCraft,
         ] {
             assert!(covers_conversation(tab), "{tab:?}");
         }

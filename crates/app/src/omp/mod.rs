@@ -24,6 +24,8 @@ mod workspace;
 
 pub use panel::OmpPanel;
 pub use quit_guard::{ask_before_quit, would_ask as quit_would_ask};
+#[cfg(test)]
+pub(crate) use workspace::QuitPhase;
 pub use workspace::{OmpWorkspace, workspace};
 
 /// Layout-guard tags. The panel takes the place of the conversation island,
