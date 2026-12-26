@@ -217,6 +217,8 @@ pub struct Core {
     generation: u64,
     size: Option<Size>,
     shown: bool,
+    /// The page's window is on screen, not minimised. Always so for a web page.
+    window_visible: bool,
     cover: Option<Cover>,
     anyway: bool,
     /// What the running surface was last told of [`Core::in_sight`]; it starts in sight.
@@ -248,6 +250,7 @@ impl Core {
             generation: 0,
             size: None,
             shown: true,
+            window_visible: true,
             cover: None,
             anyway: false,
             told_in_sight: true,
@@ -366,6 +369,22 @@ impl Core {
         self.shown
     }
 
+    /// A minimised window takes a program out of sight as another tab does. Not a web page: out
+    /// of sight it loses its picture, and the user coming back would find it empty.
+    /// True when that changed something.
+    pub fn set_window_visible(&mut self, visible: bool) -> bool {
+        if self.window_visible == visible || self.kind == Kind::Web {
+            return false;
+        }
+        if !visible {
+            self.let_go();
+            self.pointer_gone();
+        }
+        self.window_visible = visible;
+        self.sync_in_sight();
+        true
+    }
+
     pub fn set_covered(&mut self, cover: Option<Cover>) {
         if self.cover == cover {
             return;
@@ -395,7 +414,7 @@ impl Core {
 
     /// The page is on screen and its picture is drawn: only then does the surface draw pictures.
     pub fn in_sight(&self) -> bool {
-        self.shown && !self.picture_hidden()
+        self.shown && self.window_visible && !self.picture_hidden()
     }
 
     /// Tells the surface when it goes out of sight or comes back, so a tab nobody sees costs
@@ -503,7 +522,7 @@ impl Core {
     }
 
     /// Takes the keyboard from the surface.
-    fn let_go(&mut self) {
+    pub fn let_go(&mut self) {
         if !std::mem::take(&mut self.focused) {
             return;
         }

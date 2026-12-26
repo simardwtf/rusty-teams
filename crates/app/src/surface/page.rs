@@ -64,6 +64,8 @@ pub struct SurfacePage {
     /// Ends with the page, and so does the surface behind it.
     pump: Option<Task<()>>,
     _keys: Subscription,
+    /// The window the page is drawn in, and what tells of its focus and its visibility.
+    window: Option<(AnyWindowHandle, [Subscription; 2])>,
 }
 
 impl SurfacePage {
@@ -96,6 +98,7 @@ impl SurfacePage {
             ime_moved: false,
             pump: None,
             _keys: keys,
+            window: None,
         }
     }
 
@@ -286,8 +289,36 @@ impl SurfacePage {
         .detach();
     }
 
+    /// Follows the window the page is drawn in. A minimised window draws nothing, so what happens
+    /// to it does not wait for the next layout.
+    fn follow_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let handle = window.window_handle();
+        if self.window.as_ref().is_some_and(|(at, _)| *at == handle) {
+            return;
+        }
+        let focus = cx.observe_window_activation(window, |page, window, _| {
+            // The keyboard comes back with the next layout.
+            if !window.is_window_active() {
+                page.core.let_go();
+            }
+        });
+        let visibility = cx.observe_window_visibility(window, |page, visibility, _, cx| {
+            page.window_visible(visibility.is_visible(), cx);
+        });
+        self.window = Some((handle, [focus, visibility]));
+        self.window_visible(window.visibility().is_visible(), cx);
+    }
+
+    fn window_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        if self.core.set_window_visible(visible) {
+            self.sync_image(cx);
+            cx.notify();
+        }
+    }
+
     /// The page was laid out: starts the surface the first time and tells it size and focus.
-    fn laid_out(&mut self, bounds: Bounds<Pixels>, window: &Window, cx: &mut Context<Self>) {
+    fn laid_out(&mut self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        self.follow_window(window, cx);
         let scale = window.scale_factor();
         let edge = |at: Pixels| (f32::from(at) * scale).round();
         let (left, top) = (edge(bounds.left()), edge(bounds.top()));
@@ -980,6 +1011,7 @@ mod tests {
         starts: usize,
         sizes: Vec<::surface::Size>,
         inputs: Vec<::surface::Input>,
+        visible: Vec<bool>,
         sender: Option<tokio::sync::mpsc::Sender<Event>>,
     }
 
@@ -994,7 +1026,9 @@ mod tests {
         }
         fn files_picked(&mut self, _: u64, _: Vec<PathBuf>) {}
         fn selected(&mut self, _: u64, _: Option<usize>) {}
-        fn set_visible(&mut self, _: bool) {}
+        fn set_visible(&mut self, visible: bool) {
+            self.0.borrow_mut().visible.push(visible);
+        }
     }
 
     #[gpui_kit::test]
@@ -1262,6 +1296,79 @@ mod tests {
         let middle = gpui_kit::point(view.width / 2., view.height / 2.);
         cx.simulate_click(middle, gpui_kit::Modifiers::none());
         cx.run_until_parked();
+    }
+
+    /// A minimised window is drawn no more, so the page cannot find out there.
+    #[gpui_kit::test]
+    fn a_minimised_window_takes_a_program_out_of_sight_like_another_tab(cx: &mut TestAppContext) {
+        use ::surface::Input;
+        use gpui_kit::WindowVisibility::{Hidden, Visible};
+        let (seen, page, cx) = recorded_page_of(Kind::Program, cx);
+        click_into(cx);
+        let sent = || std::mem::take(&mut seen.borrow_mut().inputs);
+        let told = || std::mem::take(&mut seen.borrow_mut().visible);
+        assert!(sent().contains(&Input::Focused));
+        cx.simulate_visibility_change(Hidden);
+        assert_eq!(told(), [false]);
+        assert!(sent().contains(&Input::FocusLost));
+        cx.simulate_visibility_change(Visible);
+        cx.run_until_parked();
+        assert_eq!(told(), [true]);
+        assert!(sent().contains(&Input::Focused), "the window has it still");
+        // In another tab it stays out of sight, whatever the window does.
+        page.update(cx, |page, cx| page.set_shown(false, cx));
+        cx.simulate_visibility_change(Hidden);
+        cx.simulate_visibility_change(Visible);
+        cx.run_until_parked();
+        assert_eq!(told(), [false]);
+        // The window comes back in another tab, and only then the page.
+        cx.simulate_visibility_change(Hidden);
+        page.update(cx, |page, cx| page.set_shown(true, cx));
+        assert!(told().is_empty());
+        cx.simulate_visibility_change(Visible);
+        assert_eq!(told(), [true]);
+    }
+
+    #[gpui_kit::test]
+    fn a_window_that_is_not_in_front_takes_the_keyboard_at_once(cx: &mut TestAppContext) {
+        use ::surface::Input;
+        use gpui_kit::AppContext as _;
+        let (seen, _page, cx) = recorded_page_of(Kind::Program, cx);
+        click_into(cx);
+        seen.borrow_mut().inputs.clear();
+        let shared = seen.clone();
+        let before_drawing = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let found = before_drawing.clone();
+        let watch = cx.update(|window, cx| {
+            cx.new(|cx| {
+                cx.observe_window_activation(window, move |_, _, _| {
+                    found.replace(shared.borrow().inputs.clone());
+                })
+            })
+        });
+        cx.deactivate_window();
+        assert_eq!(*before_drawing.borrow(), [Input::FocusLost]);
+        drop(watch);
+    }
+
+    /// Out of sight a web page loses its picture, which a user coming back would see.
+    #[gpui_kit::test]
+    fn a_minimised_window_changes_nothing_for_a_web_page(cx: &mut TestAppContext) {
+        use gpui_kit::WindowVisibility::{Hidden, Visible};
+        let (seen, page, cx) = recorded_page(cx);
+        let frame = Event::Frame(::surface::Frame {
+            width: 2,
+            height: 2,
+            scale: 1.,
+            bgra: vec![0; 16],
+        });
+        let sender = seen.borrow().sender.clone().unwrap();
+        sender.try_send(frame).unwrap();
+        cx.run_until_parked();
+        cx.simulate_visibility_change(Hidden);
+        cx.simulate_visibility_change(Visible);
+        assert!(seen.borrow().visible.is_empty());
+        page.read_with(cx, |page, _| assert!(page.image.is_some()));
     }
 
     #[gpui_kit::test]
