@@ -3,9 +3,10 @@
 //!
 //! Detection runs at start-up and on demand. The unread count is read every 60 s, and only while
 //! the main window has the focus and MailCraft's control key file exists: no key file, no
-//! connection. Nothing here starts MailCraft except a user's click, and the demo neither starts
-//! nor reaches one. Where MailCraft can be shown inside Teams (see `tab`), every start goes there;
-//! elsewhere, and with that switched off, it opens in a window of its own.
+//! connection. Where MailCraft can be shown inside Teams, every start goes to `tab`, which also
+//! starts it without a click: when the tab is on screen for the first time, and when a tab that
+//! waits for the mailbox finds it free. Elsewhere, and with that switched off, only a user's click
+//! starts it, in a window of its own. The demo neither starts nor reaches one.
 //!
 //! It also holds the staging folder "Email this file" copies downloads into,
 //! and sweeps copies a crash left behind once at start-up. In the Flatpak build of Teams,

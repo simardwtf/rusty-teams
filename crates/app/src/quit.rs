@@ -195,8 +195,7 @@ pub(crate) fn settle(cx: &mut App) {
 /// Ends a quit. A quit macOS started (Dock menu, Apple Event, log out) waits for an
 /// answer: give it, and AppKit quits. Else quit.
 pub(crate) fn quit_now(cx: &mut App) {
-    // omp asks about a running turn and closes its children first; it
-    // comes back here when done.
+    // omp asks about a running turn first; the answer comes back here.
     if crate::omp::ask_before_quit(cx) {
         return;
     }
@@ -209,6 +208,13 @@ pub(crate) fn quit_now(cx: &mut App) {
         }
         return;
     }
+    // Nothing keeps the app open any more: only now omp closes its children.
+    if !crate::omp::close_before_leaving(leave, cx) {
+        leave(cx);
+    }
+}
+
+fn leave(cx: &mut App) {
     #[cfg(target_os = "macos")]
     if crate::mac_terminate::reply(true, cx) {
         return;
@@ -246,6 +252,7 @@ pub(crate) fn go_on(cx: &mut App) {
 /// The user kept the app open, or the question could not show.
 pub(crate) fn cancel(cx: &mut App) {
     set_phase(Phase::Idle, cx);
+    crate::omp::quit_cancelled(cx);
     crate::mailcraft::quit_cancelled(cx);
     #[cfg(target_os = "macos")]
     crate::mac_terminate::reply(false, cx);

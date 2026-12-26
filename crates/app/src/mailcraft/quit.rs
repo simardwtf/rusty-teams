@@ -369,27 +369,94 @@ mod tests {
         cx.run_until_parked();
     }
 
+    /// Waits for OMP's part, which runs on threads of its own.
+    #[cfg(unix)]
+    fn quits_soon(cx: &mut TestAppContext) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while crate::quit::quits() == 0 {
+            assert!(std::time::Instant::now() < deadline, "Teams never quit");
+            std::thread::sleep(Duration::from_millis(20));
+            cx.run_until_parked();
+        }
+    }
+
+    #[cfg(unix)]
+    fn omp(cx: &TestAppContext) -> Entity<crate::omp::OmpWorkspace> {
+        cx.read(crate::omp::workspace)
+            .expect("the window made OMP's workspace")
+    }
+
+    /// The call is asked about, then OMP's running turn, once; then MailCraft closes, and only
+    /// then does OMP, before Teams goes.
+    #[cfg(unix)]
     #[gpui_kit::test]
     fn it_comes_after_omp_and_after_a_call(cx: &mut TestAppContext) {
-        let (_window, state, bed) = app(cx);
+        cx.executor().allow_parking();
+        let (window, state, bed) = app(cx);
+        cx.update(|cx| crate::main_window::install(move |_| Some(window), cx));
         let program = bed.engine.program();
-        // During a call the question comes first, and MailCraft is left alone.
-        state.update(cx, |state, _| state.call = Some(gallery_call()));
+        let dir = tempfile::tempdir().unwrap();
+        let omp = omp(cx);
+        let host = omp.update(cx, |omp, _| crate::omp::give_host(omp, dir.path(), true));
+        let answer = |stop: bool, cx: &mut TestAppContext| {
+            cx.update(|cx| crate::omp::answer_for_test(stop, cx));
+            cx.run_until_parked();
+        };
+        // During a call its question comes first, and nobody else is asked.
+        call_begins(&state, cx);
         request(cx);
-        assert_eq!(program.close_requests(), 0);
-        // The call has ended. OMP still closes its own part.
+        assert!(omp.read_with(cx, |omp, _| omp.quit == QuitPhase::Idle));
+        window
+            .update(cx, |_, window, cx| window.close_dialog(cx))
+            .unwrap();
         state.update(cx, |state, _| state.call = None);
-        let omp = cx
-            .update(|cx| crate::omp::workspace(cx))
-            .expect("the window made OMP's workspace");
-        omp.update(cx, |omp, _| omp.quit = QuitPhase::Closing);
-        cx.update(crate::quit::quit_now);
-        cx.run_until_parked();
+        cx.update(crate::quit::cancel);
+        // Cancel on OMP's question: MailCraft hears nothing of it.
+        request(cx);
+        assert!(omp.read_with(cx, |omp, _| omp.quit == QuitPhase::Asking));
+        answer(false, cx);
         assert_eq!(program.close_requests(), 0);
-        omp.update(cx, |omp, _| omp.quit = QuitPhase::Done);
-        cx.update(crate::quit::quit_now);
-        cx.run_until_parked();
+        // "Stop and quit" closes nothing yet: MailCraft may keep Teams open.
+        request(cx);
+        assert!(dialog_open(window, cx));
+        answer(true, cx);
         assert_eq!(program.close_requests(), 1);
+        assert_eq!(omp.read_with(cx, |omp, _| omp.running_turns()), 1);
+        assert!(crate::omp::takes_session(&host, dir.path()).is_ok());
+        // Another quit meanwhile, and MailCraft's end: the answer still holds.
+        request(cx);
+        assert!(!dialog_open(window, cx));
+        bed.program_says(Event::Gone(Ended::Closed), cx);
+        assert!(!dialog_open(window, cx));
+        quits_soon(cx);
+        assert!(omp.read_with(cx, |omp, _| omp.quit == QuitPhase::Done));
+        assert!(crate::omp::takes_session(&host, dir.path()).is_err());
+        assert_eq!(program.close_requests(), 1);
+    }
+
+    #[cfg(unix)]
+    #[gpui_kit::test]
+    fn dont_quit_leaves_omp_as_it_was(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let (window, _state, bed) = app(cx);
+        cx.update(|cx| crate::main_window::install(move |_| Some(window), cx));
+        let dir = tempfile::tempdir().unwrap();
+        let omp = omp(cx);
+        let host = omp.update(cx, |omp, _| crate::omp::give_host(omp, dir.path(), true));
+        request(cx);
+        cx.update(|cx| crate::omp::answer_for_test(true, cx));
+        cx.run_until_parked();
+        pass(Duration::from_secs(2), cx);
+        assert!(bar(&bed, cx));
+        bed.act(cx, MailCraft::stay);
+        assert_eq!(omp.read_with(cx, |omp, _| omp.running_turns()), 1);
+        assert!(crate::omp::takes_session(&host, dir.path()).is_ok());
+        assert_eq!(crate::quit::quits(), 0);
+        // The answer was for that quit: the next one asks about the turn again.
+        request(cx);
+        assert!(dialog_open(window, cx));
+        cx.update(|cx| crate::omp::answer_for_test(false, cx));
+        crate::runtime::handle().block_on(host.shutdown(true));
     }
 
     fn dialog_open(window: AnyWindowHandle, cx: &mut TestAppContext) -> bool {

@@ -42,6 +42,18 @@ pub fn read(cx: &mut App) -> Option<Clip> {
     Some(clip)
 }
 
+/// Whether the clipboard is marked as a secret, as password managers do. It can be told only
+/// where the platform says what is offered without reading it; elsewhere this is false.
+#[cfg(target_os = "linux")]
+pub fn is_marked_secret(cx: &App) -> bool {
+    !cx.is_test() && cx.compositor_name() == "Wayland" && crate::secret_clipboard::offer_is_marked()
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn is_marked_secret(_: &App) -> bool {
+    false
+}
+
 /// The clipboard's HTML. It waits for the owner without a limit, so not on the UI thread; there it
 /// would also keep GPUI from answering when GPUI is the owner.
 pub fn html() -> Option<String> {

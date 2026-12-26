@@ -432,15 +432,18 @@ pub fn picker_rows(answer: &Value) -> Vec<ModelRow> {
     ::omp::models::parse_picker(answer)
 }
 
-/// Where a quit stands, as far as omp goes: a running turn asks first, then
-/// the children, model-list probes and the daemon are closed off the UI
-/// thread, then the quit goes on.
+/// Where a quit stands, as far as omp goes: a running turn asks first. Once
+/// nothing else can keep the app open, the children, model-list probes and
+/// the daemon are closed off the UI thread, then the app goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum QuitPhase {
     #[default]
     Idle,
     /// The question is on screen.
     Asking,
+    /// "Stop and quit" was the answer. It holds until the quit ends; nothing
+    /// is closed yet.
+    Agreed,
     /// Children and probes are being closed (bounded by [`QUIT_WAIT`]).
     Closing,
     /// omp is closed; the quit may go on.
@@ -461,18 +464,28 @@ pub enum QuitStep {
 }
 
 impl QuitPhase {
-    /// `turns`: turns running in live children; `work`: something to close
-    /// (a host, which may have children and a daemon, or a probe);
-    /// `question_open`: the question is still on screen.
-    pub fn on_request(self, turns: usize, work: bool, question_open: bool) -> QuitStep {
+    /// The start of a quit, which closes nothing. `turns`: turns running in
+    /// live children; `question_open`: the question is still on screen.
+    pub fn on_request(self, turns: usize, question_open: bool) -> QuitStep {
         match self {
-            QuitPhase::Done => QuitStep::Proceed,
+            QuitPhase::Done | QuitPhase::Agreed => QuitStep::Proceed,
             QuitPhase::Closing => QuitStep::Wait,
             QuitPhase::Asking if question_open => QuitStep::Wait,
             // Idle, or a question that went away with its window: ask again.
             QuitPhase::Asking | QuitPhase::Idle if turns > 0 => QuitStep::Ask,
-            QuitPhase::Asking | QuitPhase::Idle if work => QuitStep::Close,
             QuitPhase::Asking | QuitPhase::Idle => QuitStep::Proceed,
+        }
+    }
+
+    /// The end of a quit, when nothing else keeps the app open. `work`:
+    /// something to close (a host, which may have children and a daemon, or
+    /// a probe).
+    pub fn on_leaving(self, work: bool) -> QuitStep {
+        match self {
+            QuitPhase::Done => QuitStep::Proceed,
+            QuitPhase::Closing => QuitStep::Wait,
+            QuitPhase::Idle | QuitPhase::Asking | QuitPhase::Agreed if work => QuitStep::Close,
+            QuitPhase::Idle | QuitPhase::Asking | QuitPhase::Agreed => QuitStep::Proceed,
         }
     }
 
@@ -487,9 +500,17 @@ impl QuitPhase {
     /// The question's answer: "Stop and quit" (`stop`), or Cancel and Escape.
     pub fn answered(self, stop: bool) -> QuitPhase {
         match (self, stop) {
-            (QuitPhase::Asking, true) => QuitPhase::Closing,
+            (QuitPhase::Asking, true) => QuitPhase::Agreed,
             (QuitPhase::Asking, false) => QuitPhase::Idle,
             (phase, _) => phase,
+        }
+    }
+
+    /// The app stays open: the next quit asks again.
+    pub fn cancelled(self) -> QuitPhase {
+        match self {
+            QuitPhase::Agreed => QuitPhase::Idle,
+            phase => phase,
         }
     }
 
@@ -1905,7 +1926,7 @@ pub fn unasked_banner(setting: &str, pinned: bool) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use app_widgets::views::app_hooks;
     use std::path::{Path, PathBuf};
     use std::time::Duration;
@@ -1917,9 +1938,10 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        AskError, Effect, OmpSession, Phase, ProbeSet, QuitPhase, QuitStep, SESSION_NAME_CHARS,
-        close_probes, describe, name_from_prompt, no_model, picker_rows, probe_models,
-        probes_in_flight, probes_lock, running_pinned, shows, unasked_banner, unsafe_banner,
+        AskError, Effect, OmpSession, OmpWorkspace, Phase, ProbeSet, QuitPhase, QuitStep,
+        SESSION_NAME_CHARS, close_probes, describe, name_from_prompt, no_model, picker_rows,
+        probe_models, probes_in_flight, probes_lock, running_pinned, shows, unasked_banner,
+        unsafe_banner,
     };
 
     fn session() -> OmpSession {
@@ -2444,28 +2466,39 @@ mod tests {
 
     #[test]
     fn a_quit_asks_closes_then_goes_on() {
-        use QuitPhase::{Asking, Closing, Done, Idle};
+        use QuitPhase::{Agreed, Asking, Closing, Done, Idle};
         use QuitStep::{Ask, Close, Proceed, Wait};
-        // A running turn asks; "Stop and quit" closes; then the quit goes on.
-        assert_eq!(Idle.on_request(1, true, false), Ask);
+        // A running turn asks; "Stop and quit" holds while the quit waits for
+        // something else; at its end omp closes, and then the app goes.
+        assert_eq!(Idle.on_request(1, false), Ask);
         let asking = Idle.after(Ask);
         assert_eq!(asking, Asking);
-        assert_eq!(asking.on_request(1, true, true), Wait, "the question shows");
-        let closing = asking.answered(true);
+        assert_eq!(asking.on_request(1, true), Wait, "the question shows");
+        let agreed = asking.answered(true);
+        assert_eq!(agreed, Agreed);
+        assert_eq!(agreed.on_request(1, false), Proceed, "asked once");
+        assert_eq!(agreed.on_leaving(true), Close);
+        let closing = agreed.after(Close);
         assert_eq!(closing, Closing);
-        assert_eq!(closing.on_request(1, true, false), Wait);
+        assert_eq!(closing.on_request(1, false), Wait);
+        assert_eq!(closing.on_leaving(true), Wait);
         let done = closing.closed();
         assert_eq!(done, Done);
-        assert_eq!(done.on_request(1, true, false), Proceed);
+        assert_eq!(done.on_request(1, false), Proceed);
+        assert_eq!(done.on_leaving(true), Proceed);
         // Cancel and Escape keep the app open.
         assert_eq!(Asking.answered(false), Idle);
+        // So does whatever else ends the quit after the answer.
+        assert_eq!(Agreed.cancelled(), Idle);
+        assert_eq!(Closing.cancelled(), Closing);
+        assert_eq!(Asking.cancelled(), Asking, "its question is still open");
         // A question that went away with its window asks again.
-        assert_eq!(Asking.on_request(1, true, false), Ask);
+        assert_eq!(Asking.on_request(1, false), Ask);
         // No turn but children or a daemon: close without asking.
-        assert_eq!(Idle.on_request(0, true, false), Close);
-        assert_eq!(Idle.after(Close), Closing);
+        assert_eq!(Idle.on_request(0, false), Proceed);
+        assert_eq!(Idle.on_leaving(true), Close);
         // Nothing of omp's: quit at once.
-        assert_eq!(Idle.on_request(0, false, false), Proceed);
+        assert_eq!(Idle.on_leaving(false), Proceed);
         // A new message after a quit that did not happen asks again.
         assert_eq!(Done.sent(), Idle);
         assert_eq!(Asking.sent(), Asking);
@@ -2511,6 +2544,41 @@ mod tests {
             },
         };
         (binary, path.with_extension("pid"))
+    }
+
+    /// Gives the workspace a host of its own, as after omp was found, and with `turn` a session
+    /// whose turn runs.
+    #[cfg(unix)]
+    pub(crate) fn give_host(
+        workspace: &mut OmpWorkspace,
+        dir: &Path,
+        turn: bool,
+    ) -> std::sync::Arc<::omp::OmpHost> {
+        let (binary, _) = silent_omp(dir);
+        let profile = ProfileDir::new(dir.join("profile"));
+        let host = std::sync::Arc::new(::omp::OmpHost::new(
+            binary,
+            profile,
+            ::omp::HostLimits::default(),
+        ));
+        workspace.demo = false;
+        workspace.host = Some(host.clone());
+        if turn {
+            let mut session = OmpSession::new("busy".into(), dir.to_owned(), Phase::Ready);
+            session.handle = Some(takes_session(&host, dir).expect("the stand-in starts"));
+            session.agent_running = true;
+            workspace.sessions = vec![session];
+        }
+        host
+    }
+
+    /// Starts a session, which a host that was told to shut down refuses.
+    #[cfg(unix)]
+    pub(crate) fn takes_session(
+        host: &::omp::OmpHost,
+        dir: &Path,
+    ) -> Result<::omp::SessionHandle, HostError> {
+        crate::runtime::handle().block_on(host.start_session(dir.to_owned(), None))
     }
 
     /// A profile allow rule takes effect in a running pinned child, so the

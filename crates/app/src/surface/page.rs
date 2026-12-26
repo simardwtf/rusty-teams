@@ -11,7 +11,8 @@ use ::surface::{
 };
 use app_base::clip;
 use app_base::secret_clipboard::{
-    ClearOutcome, ClearTimer, Protection, clear_secret_if_unchanged, copy_secret,
+    ClearOutcome, ClearTimer, Protection, clear_secret_if_unchanged, copy_secret, forget_copied,
+    is_copied_secret, remember_copied,
 };
 use app_ui_kit::render::hooks::open_link;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -21,7 +22,9 @@ use gpui_kit::*;
 use image::{Frame, RgbaImage};
 use tokio::sync::mpsc::Receiver;
 
-use super::core::{Core, Host, NewestTimer, Notice, PlainClear, Started, Step, Ui, finish_save};
+use super::core::{
+    Clipboard, Core, Host, NewestTimer, Notice, PlainClear, Started, Step, Ui, finish_save,
+};
 use super::keys::Press;
 use super::{Cover, Kind};
 use crate::i18n::tr;
@@ -64,6 +67,8 @@ pub struct SurfacePage {
     /// Ends with the page, and so does the surface behind it.
     pump: Option<Task<()>>,
     _keys: Subscription,
+    /// The window the page is drawn in, and what tells of its focus and its visibility.
+    window: Option<(AnyWindowHandle, [Subscription; 2])>,
 }
 
 impl SurfacePage {
@@ -96,6 +101,7 @@ impl SurfacePage {
             ime_moved: false,
             pump: None,
             _keys: keys,
+            window: None,
         }
     }
 
@@ -286,8 +292,36 @@ impl SurfacePage {
         .detach();
     }
 
+    /// Follows the window the page is drawn in. A minimised window draws nothing, so what happens
+    /// to it does not wait for the next layout.
+    fn follow_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let handle = window.window_handle();
+        if self.window.as_ref().is_some_and(|(at, _)| *at == handle) {
+            return;
+        }
+        let focus = cx.observe_window_activation(window, |page, window, _| {
+            // The keyboard comes back with the next layout.
+            if !window.is_window_active() {
+                page.core.let_go();
+            }
+        });
+        let visibility = cx.observe_window_visibility(window, |page, visibility, _, cx| {
+            page.window_visible(visibility.is_visible(), cx);
+        });
+        self.window = Some((handle, [focus, visibility]));
+        self.window_visible(window.visibility().is_visible(), cx);
+    }
+
+    fn window_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        if self.core.set_window_visible(visible) {
+            self.sync_image(cx);
+            cx.notify();
+        }
+    }
+
     /// The page was laid out: starts the surface the first time and tells it size and focus.
-    fn laid_out(&mut self, bounds: Bounds<Pixels>, window: &Window, cx: &mut Context<Self>) {
+    fn laid_out(&mut self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        self.follow_window(window, cx);
         let scale = window.scale_factor();
         let edge = |at: Pixels| (f32::from(at) * scale).round();
         let (left, top) = (edge(bounds.left()), edge(bounds.top()));
@@ -317,7 +351,7 @@ impl SurfacePage {
         }
         let focused = self.focus.is_focused(window) && window.is_window_active();
         let kind = self.core.kind();
-        self.core.set_focused(focused, || read_clipboard(kind, cx));
+        self.core.set_focused(focused, Desktop { kind, cx });
     }
 
     /// Takes a key press for the surface. False leaves it to Teams.
@@ -334,9 +368,7 @@ impl SurfacePage {
             main: keystroke.modifiers.secondary(),
         };
         let kind = self.core.kind();
-        let taken = self
-            .core
-            .key_down(&press, teams, || read_clipboard(kind, cx));
+        let taken = self.core.key_down(&press, teams, Desktop { kind, cx });
         if taken && let Some(input) = cx.try_global::<UserInputHandle>() {
             input.0.touch();
         }
@@ -418,6 +450,11 @@ impl SurfacePage {
                     this.update(cx, |page, cx| {
                         if let Some(button) = mouse_button(event.button) {
                             let (x, y) = page.position(event.position);
+                            if button == SurfaceButton::Right {
+                                let kind = page.core.kind();
+                                let active = window.is_window_active();
+                                page.core.before_right_press(active, Desktop { kind, cx });
+                            }
                             page.core
                                 .mouse_down(x, y, button, modifiers(&event.modifiers));
                             // A program's input method follows the click.
@@ -787,15 +824,30 @@ fn cursor_style(cursor: Cursor) -> CursorStyle {
     }
 }
 
-/// The desktop's clipboard for this kind of surface: a paste into a web page is text, and reading
-/// more would only cost time. `None` when the program that owns it did not answer.
-fn read_clipboard(kind: Kind, cx: &mut App) -> Option<Clip> {
-    match kind {
-        Kind::Web => Some(Clip {
-            text: cx.read_from_clipboard().and_then(|item| item.text()),
-            ..Clip::default()
-        }),
-        Kind::Program => clip::read(cx),
+/// The desktop's clipboard for this kind of surface.
+struct Desktop<'a> {
+    kind: Kind,
+    cx: &'a mut App,
+}
+
+impl Clipboard for Desktop<'_> {
+    fn is_marked_secret(&self) -> bool {
+        clip::is_marked_secret(self.cx)
+    }
+
+    /// A paste into a web page is text, and reading more would only cost time.
+    fn read(&mut self) -> Option<Clip> {
+        match self.kind {
+            Kind::Web => Some(Clip {
+                text: self.cx.read_from_clipboard().and_then(|item| item.text()),
+                ..Clip::default()
+            }),
+            Kind::Program => clip::read(self.cx),
+        }
+    }
+
+    fn is_own_secret(&self, clip: &Clip) -> bool {
+        clip.text.as_deref().is_some_and(is_copied_secret)
     }
 }
 
@@ -897,10 +949,15 @@ struct SystemHost<'a> {
 
 impl Host for SystemHost<'_> {
     fn copy_secret(&mut self, text: &str) -> Protection {
+        // No test may reach the desktop's clipboard; GPUI's is a stand-in there.
+        if self.cx.is_test() {
+            return Protection::Unavailable;
+        }
         copy_secret(text)
     }
 
     fn write_plain(&mut self, text: &str) {
+        remember_copied(text);
         self.cx
             .write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
     }
@@ -927,6 +984,7 @@ impl Host for SystemHost<'_> {
                         )
                     });
                     if step == Step::Done {
+                        forget_copied(clear.timer());
                         break;
                     }
                 }
@@ -980,6 +1038,7 @@ mod tests {
         starts: usize,
         sizes: Vec<::surface::Size>,
         inputs: Vec<::surface::Input>,
+        visible: Vec<bool>,
         sender: Option<tokio::sync::mpsc::Sender<Event>>,
     }
 
@@ -994,7 +1053,9 @@ mod tests {
         }
         fn files_picked(&mut self, _: u64, _: Vec<PathBuf>) {}
         fn selected(&mut self, _: u64, _: Option<usize>) {}
-        fn set_visible(&mut self, _: bool) {}
+        fn set_visible(&mut self, visible: bool) {
+            self.0.borrow_mut().visible.push(visible);
+        }
     }
 
     #[gpui_kit::test]
@@ -1264,6 +1325,79 @@ mod tests {
         cx.run_until_parked();
     }
 
+    /// A minimised window is drawn no more, so the page cannot find out there.
+    #[gpui_kit::test]
+    fn a_minimised_window_takes_a_program_out_of_sight_like_another_tab(cx: &mut TestAppContext) {
+        use ::surface::Input;
+        use gpui_kit::WindowVisibility::{Hidden, Visible};
+        let (seen, page, cx) = recorded_page_of(Kind::Program, cx);
+        click_into(cx);
+        let sent = || std::mem::take(&mut seen.borrow_mut().inputs);
+        let told = || std::mem::take(&mut seen.borrow_mut().visible);
+        assert!(sent().contains(&Input::Focused));
+        cx.simulate_visibility_change(Hidden);
+        assert_eq!(told(), [false]);
+        assert!(sent().contains(&Input::FocusLost));
+        cx.simulate_visibility_change(Visible);
+        cx.run_until_parked();
+        assert_eq!(told(), [true]);
+        assert!(sent().contains(&Input::Focused), "the window has it still");
+        // In another tab it stays out of sight, whatever the window does.
+        page.update(cx, |page, cx| page.set_shown(false, cx));
+        cx.simulate_visibility_change(Hidden);
+        cx.simulate_visibility_change(Visible);
+        cx.run_until_parked();
+        assert_eq!(told(), [false]);
+        // The window comes back in another tab, and only then the page.
+        cx.simulate_visibility_change(Hidden);
+        page.update(cx, |page, cx| page.set_shown(true, cx));
+        assert!(told().is_empty());
+        cx.simulate_visibility_change(Visible);
+        assert_eq!(told(), [true]);
+    }
+
+    #[gpui_kit::test]
+    fn a_window_that_is_not_in_front_takes_the_keyboard_at_once(cx: &mut TestAppContext) {
+        use ::surface::Input;
+        use gpui_kit::AppContext as _;
+        let (seen, _page, cx) = recorded_page_of(Kind::Program, cx);
+        click_into(cx);
+        seen.borrow_mut().inputs.clear();
+        let shared = seen.clone();
+        let before_drawing = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let found = before_drawing.clone();
+        let watch = cx.update(|window, cx| {
+            cx.new(|cx| {
+                cx.observe_window_activation(window, move |_, _, _| {
+                    found.replace(shared.borrow().inputs.clone());
+                })
+            })
+        });
+        cx.deactivate_window();
+        assert_eq!(*before_drawing.borrow(), [Input::FocusLost]);
+        drop(watch);
+    }
+
+    /// Out of sight a web page loses its picture, which a user coming back would see.
+    #[gpui_kit::test]
+    fn a_minimised_window_changes_nothing_for_a_web_page(cx: &mut TestAppContext) {
+        use gpui_kit::WindowVisibility::{Hidden, Visible};
+        let (seen, page, cx) = recorded_page(cx);
+        let frame = Event::Frame(::surface::Frame {
+            width: 2,
+            height: 2,
+            scale: 1.,
+            bgra: vec![0; 16],
+        });
+        let sender = seen.borrow().sender.clone().unwrap();
+        sender.try_send(frame).unwrap();
+        cx.run_until_parked();
+        cx.simulate_visibility_change(Hidden);
+        cx.simulate_visibility_change(Visible);
+        assert!(seen.borrow().visible.is_empty());
+        page.read_with(cx, |page, _| assert!(page.image.is_some()));
+    }
+
     #[gpui_kit::test]
     fn a_program_gets_keyboard_clipboard_modifiers_and_keys_from_the_window(
         cx: &mut TestAppContext,
@@ -1310,6 +1444,48 @@ mod tests {
             matches!(&inputs[at + 1], Input::Key { name, down: true, .. } if name == "v"),
             "{inputs:?}"
         );
+    }
+
+    /// The vault's page copies a password, and then the user goes to the program.
+    #[gpui_kit::test]
+    fn a_password_from_the_vault_goes_to_a_program_with_a_right_click_only(
+        cx: &mut TestAppContext,
+    ) {
+        use ::surface::{Clip, Input, Secret};
+        let password = "correct horse battery staple";
+        let (vault, _vault_page, vault_window) = recorded_page(cx);
+        let copy = Event::Copy(Secret::new(password.into()));
+        let sender = vault.borrow().sender.clone().unwrap();
+        sender.try_send(copy).unwrap();
+        vault_window.run_until_parked();
+        let held = vault_window.read_from_clipboard();
+        assert_eq!(held.and_then(|item| item.text()).as_deref(), Some(password));
+
+        let (seen, _page, cx) = recorded_page_of(Kind::Program, cx);
+        click_into(cx);
+        let handed_over = |inputs: &[Input]| {
+            inputs
+                .iter()
+                .position(|input| matches!(input, Input::Clipboard(_)))
+        };
+        let inputs = std::mem::take(&mut seen.borrow_mut().inputs);
+        assert!(inputs.contains(&Input::Focused));
+        assert_eq!(handed_over(&inputs), None);
+
+        let view = cx.update(|window, _| window.viewport_size());
+        cx.simulate_mouse_down(
+            gpui_kit::point(view.width / 2., view.height / 2.),
+            gpui_kit::MouseButton::Right,
+            gpui_kit::Modifiers::none(),
+        );
+        let inputs = std::mem::take(&mut seen.borrow_mut().inputs);
+        let at = handed_over(&inputs).expect("the password, for the menu's paste");
+        let clip = Clip {
+            text: Some(password.into()),
+            ..Clip::default()
+        };
+        assert!(inputs[at] == Input::Clipboard(clip));
+        assert!(matches!(inputs[at + 1], Input::Button { down: true, .. }));
     }
 
     #[gpui_kit::test]

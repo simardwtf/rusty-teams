@@ -35,6 +35,16 @@ pub trait Host {
     fn write_clip(&mut self, clip: Clip);
 }
 
+/// The desktop's clipboard, looked at only when it is needed.
+pub trait Clipboard {
+    /// It is marked as a secret. Found out without reading it: its owner may give it only once.
+    fn is_marked_secret(&self) -> bool;
+    /// `None` when nobody answered.
+    fn read(&mut self) -> Option<Clip>;
+    /// `clip` is a secret Teams itself copied and has not cleared yet.
+    fn is_own_secret(&self, clip: &Clip) -> bool;
+}
+
 /// Clears an unmarked copy: not before the time is up, and only while the window has focus,
 /// because reading the clipboard of another program needs it.
 pub struct PlainClear {
@@ -53,6 +63,10 @@ impl PlainClear {
         PlainClear {
             timer: ClearTimer::new(text_digest(text)),
         }
+    }
+
+    pub fn timer(&self) -> &ClearTimer {
+        &self.timer
     }
 
     /// `read` gives the clipboard's text; `clear` empties it. Only text that is still the copied
@@ -149,12 +163,18 @@ struct HandOver {
 }
 
 impl HandOver {
-    /// Looks at the desktop's clipboard and gives what the program does not have yet. `read`
-    /// gives `None` when nobody answered.
-    fn look(&mut self, read: impl FnOnce() -> Option<Clip>) -> Option<Clip> {
-        let clip = read();
+    /// Looks at the desktop's clipboard and gives what the program does not have yet. A secret is
+    /// given only when a paste `asked` for it.
+    fn look(&mut self, mut clipboard: impl Clipboard, asked: bool) -> Option<Clip> {
+        if !asked && clipboard.is_marked_secret() {
+            return None;
+        }
+        let clip = clipboard.read();
         self.silent = clip.is_none();
         let clip = clip?;
+        if !asked && clipboard.is_own_secret(&clip) {
+            return None;
+        }
         let held = ClipDigest::of(&clip);
         self.seen = Some(held.clone());
         if let Some(copied) = &self.copied {
@@ -217,6 +237,8 @@ pub struct Core {
     generation: u64,
     size: Option<Size>,
     shown: bool,
+    /// The page's window is on screen, not minimised. Always so for a web page.
+    window_visible: bool,
     cover: Option<Cover>,
     anyway: bool,
     /// What the running surface was last told of [`Core::in_sight`]; it starts in sight.
@@ -227,6 +249,9 @@ pub struct Core {
     /// The modifier keys a program was last told of.
     modifiers: Modifiers,
     hand_over: HandOver,
+    /// The right button went down before the program had the keyboard: a paste from its menu may
+    /// follow, and what it needs goes over with the keyboard.
+    menu_opens: bool,
     buttons: Vec<Button>,
     pointer_inside: bool,
     cursor: Cursor,
@@ -248,6 +273,7 @@ impl Core {
             generation: 0,
             size: None,
             shown: true,
+            window_visible: true,
             cover: None,
             anyway: false,
             told_in_sight: true,
@@ -255,6 +281,7 @@ impl Core {
             keyboard: Keyboard::default(),
             modifiers: Modifiers::default(),
             hand_over: HandOver::default(),
+            menu_opens: false,
             buttons: Vec::new(),
             pointer_inside: false,
             cursor: Cursor::Default,
@@ -318,6 +345,7 @@ impl Core {
         self.keyboard.reset();
         self.modifiers = Modifiers::default();
         self.hand_over = HandOver::default();
+        self.menu_opens = false;
         self.buttons.clear();
         self.pointer_inside = false;
         self.focused = false;
@@ -366,6 +394,22 @@ impl Core {
         self.shown
     }
 
+    /// A minimised window takes a program out of sight as another tab does. Not a web page: out
+    /// of sight it loses its picture, and the user coming back would find it empty.
+    /// True when that changed something.
+    pub fn set_window_visible(&mut self, visible: bool) -> bool {
+        if self.window_visible == visible || self.kind == Kind::Web {
+            return false;
+        }
+        if !visible {
+            self.let_go();
+            self.pointer_gone();
+        }
+        self.window_visible = visible;
+        self.sync_in_sight();
+        true
+    }
+
     pub fn set_covered(&mut self, cover: Option<Cover>) {
         if self.cover == cover {
             return;
@@ -395,7 +439,7 @@ impl Core {
 
     /// The page is on screen and its picture is drawn: only then does the surface draw pictures.
     pub fn in_sight(&self) -> bool {
-        self.shown && !self.picture_hidden()
+        self.shown && self.window_visible && !self.picture_hidden()
     }
 
     /// Tells the surface when it goes out of sight or comes back, so a tab nobody sees costs
@@ -406,6 +450,9 @@ impl Core {
         // locked meanwhile. The restarted screencast sends the current one.
         if !in_sight && self.kind == Kind::Web {
             self.frame = None;
+        }
+        if !in_sight {
+            self.menu_opens = false;
         }
         if let Some(source) = &mut self.source
             && in_sight != self.told_in_sight
@@ -482,8 +529,8 @@ impl Core {
 
     /// Whether the page has the window's keyboard. A surface that is not there or not in sight
     /// cannot have it; it gets it with the next layout once it can. `clipboard` is read only for
-    /// a program that gets the keyboard now.
-    pub fn set_focused(&mut self, focused: bool, clipboard: impl FnOnce() -> Option<Clip>) {
+    /// a program that gets the keyboard now, and not when it is a secret.
+    pub fn set_focused(&mut self, focused: bool, clipboard: impl Clipboard) {
         let focused = focused && self.active();
         if self.focused == focused {
             return;
@@ -495,15 +542,38 @@ impl Core {
         self.focused = true;
         if self.kind == Kind::Program {
             self.send(Input::Focused);
-            // An owner that did not answer is not waited for at every click into the page.
-            if !self.hand_over.silent {
-                self.hand_over_clipboard(clipboard);
-            }
+            let asked = std::mem::take(&mut self.menu_opens);
+            self.hand_over_unless_silent(clipboard, asked);
+        }
+    }
+
+    /// Before the press of the right button that opens a program's menu, from which the user may
+    /// paste: the program gets the clipboard as it is now, a secret too. `focused`: the page has
+    /// the window's keyboard, perhaps only since this press.
+    pub fn before_right_press(&mut self, focused: bool, clipboard: impl Clipboard) {
+        if self.kind != Kind::Program || !self.active() || self.list.is_some() {
+            return;
+        }
+        if focused && !self.focused {
+            self.focused = true;
+            self.send(Input::Focused);
+        }
+        if self.focused {
+            self.hand_over_unless_silent(clipboard, true);
+        } else {
+            self.menu_opens = true;
+        }
+    }
+
+    /// An owner that did not answer is not waited for at every click into the page.
+    fn hand_over_unless_silent(&mut self, clipboard: impl Clipboard, asked: bool) {
+        if !self.hand_over.silent {
+            self.hand_over_clipboard(clipboard, asked);
         }
     }
 
     /// Takes the keyboard from the surface.
-    fn let_go(&mut self) {
+    pub fn let_go(&mut self) {
         if !std::mem::take(&mut self.focused) {
             return;
         }
@@ -517,8 +587,8 @@ impl Core {
         }
     }
 
-    fn hand_over_clipboard(&mut self, clipboard: impl FnOnce() -> Option<Clip>) {
-        if let Some(clip) = self.hand_over.look(clipboard) {
+    fn hand_over_clipboard(&mut self, clipboard: impl Clipboard, asked: bool) {
+        if let Some(clip) = self.hand_over.look(clipboard, asked) {
             self.send(Input::Clipboard(clip));
         }
     }
@@ -530,7 +600,7 @@ impl Core {
         &mut self,
         press: &Press<'_>,
         teams_owns: bool,
-        clipboard: impl FnOnce() -> Option<Clip>,
+        mut clipboard: impl Clipboard,
     ) -> bool {
         if !self.active() || !self.focused || teams_owns || Keyboard::is_modifier(press.key) {
             return false;
@@ -542,11 +612,11 @@ impl Core {
         let inputs = match self.kind {
             Kind::Web => self
                 .keyboard
-                .key_down(press, || clipboard().and_then(|clip| clip.text)),
+                .key_down(press, || clipboard.read().and_then(|clip| clip.text)),
             Kind::Program => {
                 // Once for a press, not for each repeat of a held key.
                 if is_paste(press) && !self.keyboard.holds(press.key) {
-                    self.hand_over_clipboard(clipboard);
+                    self.hand_over_clipboard(clipboard, true);
                 }
                 self.keyboard.press(press)
             }
@@ -607,6 +677,7 @@ impl Core {
             self.buttons.push(button);
         }
         self.pointer_inside = true;
+        self.menu_opens &= button == Button::Right;
         if self.kind == Kind::Program {
             // It never says where its caret is; it is most likely where the user clicked.
             self.ime_area = Some([x, y - CLICKED_LINE / 2., 1., CLICKED_LINE]);
@@ -1001,6 +1072,49 @@ mod tests {
         }
     }
 
+    /// An ordinary clipboard.
+    impl<F: FnMut() -> Option<Clip>> Clipboard for F {
+        fn is_marked_secret(&self) -> bool {
+            false
+        }
+        fn read(&mut self) -> Option<Clip> {
+            self()
+        }
+        fn is_own_secret(&self, _: &Clip) -> bool {
+            false
+        }
+    }
+
+    /// One that holds a secret and counts how often it was read.
+    #[derive(Clone, Default)]
+    struct HoldsSecret {
+        text: &'static str,
+        marked: bool,
+        own: bool,
+        reads: Rc<std::cell::Cell<usize>>,
+    }
+
+    impl Clipboard for HoldsSecret {
+        fn is_marked_secret(&self) -> bool {
+            self.marked
+        }
+        fn read(&mut self) -> Option<Clip> {
+            self.reads.set(self.reads.get() + 1);
+            Some(text(self.text))
+        }
+        fn is_own_secret(&self, clip: &Clip) -> bool {
+            self.own && *clip == text(self.text)
+        }
+    }
+
+    fn marked_secret() -> HoldsSecret {
+        HoldsSecret {
+            text: "hunter2",
+            marked: true,
+            ..HoldsSecret::default()
+        }
+    }
+
     fn no_look() -> Option<Clip> {
         panic!("the clipboard must not be read")
     }
@@ -1019,14 +1133,21 @@ mod tests {
             self.sent().into_iter().filter_map(clip).collect()
         }
         /// The tab loses the keyboard and gets it again.
-        fn leave_and_return(&mut self, desktop: impl FnOnce() -> Option<Clip>) {
+        fn leave_and_return(&mut self, desktop: impl Clipboard) {
             self.core.set_focused(false, no_look);
             self.core.set_focused(true, desktop);
         }
         /// Presses and releases a paste key while the desktop's clipboard holds `desktop`.
-        fn paste(&mut self, desktop: impl FnOnce() -> Option<Clip>) {
+        fn paste(&mut self, desktop: impl Clipboard) {
             assert!(self.core.key_down(&ctrl("v"), false, desktop));
             self.core.key_up("v", Modifiers::default());
+        }
+        /// Presses and releases the right button in a page that has the window's keyboard, or not.
+        fn right_click(&mut self, focused: bool, desktop: impl Clipboard) {
+            let none = Modifiers::default();
+            self.core.before_right_press(focused, desktop);
+            self.core.mouse_down(1., 1., Button::Right, none);
+            self.core.mouse_up(1., 1., Button::Right, none);
         }
         fn copies(&mut self, clip: Clip) {
             self.event(Event::Copied(clip), &mut FakeHost::default());
@@ -1568,6 +1689,85 @@ mod tests {
     }
 
     #[test]
+    fn a_secret_waits_for_a_paste_and_is_not_read_before_it() {
+        let mut f = fixture_of(Kind::Program);
+        let secret = marked_secret();
+        f.leave_and_return(secret.clone());
+        assert_eq!(f.handed_over(), []);
+        assert_eq!(secret.reads.get(), 0, "an owner may give it only once");
+        f.paste(secret.clone());
+        assert_eq!(f.handed_over(), [text("hunter2")]);
+        // Away and back: from the menu this time.
+        f.leave_and_return(secret.clone());
+        assert_eq!(f.handed_over(), []);
+        f.right_click(true, secret.clone());
+        f.right_click(true, secret);
+        assert_eq!(f.handed_over(), [text("hunter2")]);
+        // Cleared meanwhile: the menu pastes nothing any more.
+        f.right_click(true, || Some(Clip::default()));
+        assert_eq!(f.handed_over(), [Clip::default()]);
+        // What Teams copied without a mark is known once it is read.
+        let own = HoldsSecret {
+            text: "hunter2",
+            own: true,
+            ..HoldsSecret::default()
+        };
+        f.leave_and_return(own.clone());
+        assert_eq!(f.handed_over(), []);
+        f.paste(own);
+        assert_eq!(f.handed_over(), [text("hunter2")]);
+    }
+
+    #[test]
+    fn a_right_press_that_brings_the_keyboard_brings_the_clipboard_first() {
+        let secret = marked_secret();
+        let press = |down| Input::Button {
+            x: 1.,
+            y: 1.,
+            button: Button::Right,
+            down,
+            modifiers: Modifiers::default(),
+        };
+        let given = [Input::Focused, Input::Clipboard(text("hunter2"))];
+        let mut f = fixture_of(Kind::Program);
+        f.core.set_focused(false, no_look);
+        f.sent();
+        f.right_click(true, secret.clone());
+        f.core.set_focused(true, no_look);
+        let sent = f.sent();
+        assert_eq!(sent[..2], given);
+        assert_eq!(sent[2..], [press(true), press(false)]);
+        // The window comes to the front only after the press.
+        f.core.set_focused(false, no_look);
+        f.sent();
+        f.right_click(false, no_look);
+        assert_eq!(f.sent(), [press(true), press(false)]);
+        f.core.set_focused(true, secret.clone());
+        assert_eq!(f.sent(), given);
+        // That was for this press only.
+        f.leave_and_return(secret.clone());
+        assert_eq!(f.handed_over(), []);
+        f.core.set_focused(false, no_look);
+        f.right_click(false, no_look);
+        f.core
+            .mouse_down(1., 1., Button::Left, Modifiers::default());
+        f.core.set_focused(true, secret);
+        assert_eq!(f.handed_over(), []);
+    }
+
+    #[test]
+    fn a_right_press_does_not_wait_for_an_owner_that_said_nothing() {
+        let mut f = fixture_of(Kind::Program);
+        f.leave_and_return(|| None);
+        f.right_click(true, no_look);
+        assert_eq!(f.handed_over(), []);
+        // A web page pastes with its keys only.
+        let mut f = fixture_of(Kind::Web);
+        f.right_click(true, no_look);
+        assert_eq!(f.handed_over(), []);
+    }
+
+    #[test]
     fn a_program_that_starts_under_the_keyboard_is_told_so() {
         let fail = Rc::new(RefCell::new(true));
         let seen = Rc::new(RefCell::new(Seen::default()));
@@ -1915,7 +2115,10 @@ mod tests {
             png: Some(vec![1]),
             ..Clip::default()
         };
-        assert!(f.core.key_down(&ctrl("v"), false, || Some(picture_only)));
+        assert!(
+            f.core
+                .key_down(&ctrl("v"), false, || Some(picture_only.clone()))
+        );
         assert_eq!(f.sent(), []);
         // Copies are marked and cleared.
         f.event(Event::Copy(Secret::new("hunter2".into())), &mut host);
