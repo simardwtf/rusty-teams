@@ -1,8 +1,8 @@
-//! omp's part of a quit (spec 7.6): `crate::quit` hands over here right
-//! before it quits. A running turn asks first (stop it and quit, the default,
-//! or keep the app open); then the children, model-list probes and the
-//! daemon are closed off the UI thread, bounded, and the quit goes on. The
-//! workspace's app-quit hook covers quits that skip this.
+//! omp's part of a quit (spec 7.6), in two steps. A running turn asks first
+//! (stop it and quit, the default, or keep the app open), which closes
+//! nothing: MailCraft may still keep the app open. Right before the app goes,
+//! the children, model-list probes and the daemon are closed off the UI
+//! thread, bounded. The workspace's app-quit hook covers quits that skip this.
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -22,18 +22,23 @@ fn step(workspace: &OmpWorkspace, question_open: bool) -> QuitStep {
     } else {
         workspace.running_turns()
     };
-    workspace
-        .quit
-        .on_request(turns, workspace.has_quit_work(), question_open)
+    workspace.quit.on_request(turns, question_open)
+}
+
+fn leaving_step(workspace: &OmpWorkspace) -> QuitStep {
+    workspace.quit.on_leaving(workspace.has_quit_work())
 }
 
 /// Whether a quit now would not quit right away: omp asks or closes first.
 pub fn would_ask(cx: &App) -> bool {
-    workspace(cx).is_some_and(|workspace| step(workspace.read(cx), true) != QuitStep::Proceed)
+    workspace(cx).is_some_and(|workspace| {
+        let workspace = workspace.read(cx);
+        step(workspace, true) != QuitStep::Proceed || leaving_step(workspace) != QuitStep::Proceed
+    })
 }
 
-/// Takes over a quit that is about to happen. True when the quit waits: the
-/// question or the closing finishes it when done.
+/// Asks about a running turn, once in a quit. True when the quit waits: the
+/// answer goes on with it or ends it.
 pub fn ask_before_quit(cx: &mut App) -> bool {
     let Some(workspace) = workspace(cx) else {
         return false;
@@ -43,7 +48,7 @@ pub fn ask_before_quit(cx: &mut App) -> bool {
     let open = asking && question_open(cx);
     let step = step(workspace.read(cx), open);
     match step {
-        QuitStep::Proceed => false,
+        QuitStep::Proceed | QuitStep::Close => false,
         QuitStep::Wait => {
             if asking {
                 crate::main_window::show(cx);
@@ -56,10 +61,30 @@ pub fn ask_before_quit(cx: &mut App) -> bool {
             cx.defer(move |cx| open_question(workspace, cx));
             true
         }
+    }
+}
+
+/// Closes omp when nothing can keep the app open any more. True when the quit
+/// waits for that: `then` runs when it is done.
+pub fn close_before_leaving(then: fn(&mut App), cx: &mut App) -> bool {
+    let Some(workspace) = workspace(cx) else {
+        return false;
+    };
+    match leaving_step(workspace.read(cx)) {
+        QuitStep::Proceed | QuitStep::Ask => false,
+        QuitStep::Wait => true,
         QuitStep::Close => {
-            close_then_quit(&workspace, cx);
+            workspace.update(cx, |workspace, cx| workspace.close_for_quit(cx, then));
             true
         }
+    }
+}
+
+/// The app stays open: "Stop and quit" was for that quit only.
+pub fn cancelled(cx: &mut App) {
+    if let Some(workspace) = workspace(cx) {
+        let phase = workspace.read(cx).quit.cancelled();
+        set_phase(&workspace, phase, cx);
     }
 }
 
@@ -67,12 +92,6 @@ fn set_phase(workspace: &Entity<OmpWorkspace>, phase: QuitPhase, cx: &mut App) {
     workspace.update(cx, |workspace, cx| {
         workspace.quit = phase;
         cx.notify();
-    });
-}
-
-fn close_then_quit(workspace: &Entity<OmpWorkspace>, cx: &mut App) {
-    workspace.update(cx, |workspace, cx| {
-        workspace.close_for_quit(cx, crate::quit::quit_now)
     });
 }
 
@@ -107,19 +126,32 @@ fn open_question(workspace: Entity<OmpWorkspace>, cx: &mut App) {
     }
 }
 
-/// "Stop and quit" closes omp and quits; Cancel and Escape keep the app, and
-/// end the quit for `crate::quit` too (a call already hung up, or a quit
+/// "Stop and quit" goes on with the quit; Cancel and Escape keep the app, and
+/// end it for `crate::quit` too (a call already hung up, or a quit
 /// macOS waits for an answer to).
 fn answer(workspace: &Entity<OmpWorkspace>, stop: bool, cx: &mut App) {
     let before = workspace.read(cx).quit;
     if before != QuitPhase::Asking {
         return;
     }
+    set_phase(workspace, before.answered(stop), cx);
     if stop {
-        close_then_quit(workspace, cx);
+        // Outside the update of the window the question is in.
+        cx.defer(crate::quit::quit_now);
     } else {
-        set_phase(workspace, before.answered(false), cx);
         crate::quit::cancel(cx);
+    }
+}
+
+/// Answers the open question as its buttons do.
+#[cfg(test)]
+pub(crate) fn answer_for_test(stop: bool, cx: &mut App) {
+    let workspace = workspace(cx).expect("omp's workspace");
+    answer(&workspace, stop, cx);
+    if let Some(window) = crate::main_window::current(cx) {
+        window
+            .update(cx, |_, window, cx| window.close_dialog(cx))
+            .ok();
     }
 }
 
