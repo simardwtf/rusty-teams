@@ -5,6 +5,9 @@
 //! Coordinates and rectangles are in logical pixels of the surface: the page's own CSS pixels,
 //! with the origin at the top left. A [`Size`] counts physical pixels, so the logical area is
 //! `width / scale` by `height / scale`, and a [`Frame`] is `width` by `height` physical pixels.
+//!
+//! Two kinds of program use it: a web page (the vault) and an ordinary desktop program. What only
+//! one of them needs says so.
 
 use std::fmt;
 use std::path::PathBuf;
@@ -18,10 +21,12 @@ pub struct Size {
 }
 
 /// One picture of the surface, 8 bits per channel, blue first, rows top to bottom.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq)]
 pub struct Frame {
     pub width: u32,
     pub height: u32,
+    /// The scale it was drawn at: it covers `width / scale` by `height / scale` logical pixels.
+    pub scale: f32,
     pub bgra: Vec<u8>,
 }
 
@@ -30,7 +35,29 @@ impl fmt::Debug for Frame {
         f.debug_struct("Frame")
             .field("width", &self.width)
             .field("height", &self.height)
+            .field("scale", &self.scale)
             .finish_non_exhaustive()
+    }
+}
+
+/// What a clipboard holds, in the forms a desktop program understands. A part that is `None` is
+/// not offered.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Clip {
+    pub text: Option<String>,
+    pub html: Option<String>,
+    /// A picture as a PNG file.
+    pub png: Option<Vec<u8>>,
+}
+
+// Only which parts there are: the content must not reach a log.
+impl fmt::Debug for Clip {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Clip")
+            .field("text", &self.text.is_some())
+            .field("html", &self.html.is_some())
+            .field("png", &self.png.is_some())
+            .finish()
     }
 }
 
@@ -90,10 +117,21 @@ pub enum Input {
     Text(String),
     /// The input method's uncommitted text; empty ends the composition.
     Preedit(String),
-    /// Text from the system clipboard, sent only when the user asked to paste.
+    /// Text from the system clipboard, sent only when the user asked to paste. For a web page; a
+    /// desktop program gets [`Input::Clipboard`] and the paste key itself.
     Paste(String),
+    /// The surface has the keyboard.
+    Focused,
     /// The surface lost focus: held keys and buttons are released.
     FocusLost,
+    /// The modifier keys held now, sent when that changes without another key (Alt alone opens a
+    /// menu). For a desktop program.
+    Modifiers(Modifiers),
+    /// The system clipboard's new content, before anything can be pasted from it. For a desktop
+    /// program.
+    Clipboard(Clip),
+    /// Files were dropped on the surface at this position. For a desktop program.
+    Drop { x: f32, y: f32, paths: Vec<PathBuf> },
 }
 
 // Typed text, pasted text and composed text must not reach a log through a `{:?}`.
@@ -108,7 +146,11 @@ impl fmt::Debug for Input {
             Input::Text(_) => f.write_str("Input::Text(..)"),
             Input::Preedit(_) => f.write_str("Input::Preedit(..)"),
             Input::Paste(_) => f.write_str("Input::Paste(..)"),
+            Input::Focused => f.write_str("Input::Focused"),
             Input::FocusLost => f.write_str("Input::FocusLost"),
+            Input::Modifiers(_) => f.write_str("Input::Modifiers"),
+            Input::Clipboard(_) => f.write_str("Input::Clipboard(..)"),
+            Input::Drop { .. } => f.write_str("Input::Drop"),
         }
     }
 }
@@ -149,6 +191,14 @@ pub enum Cursor {
     Grabbing,
     ResizeColumn,
     ResizeRow,
+    /// The left or right edge of a window.
+    ResizeHorizontal,
+    /// The top or bottom edge of a window.
+    ResizeVertical,
+    /// The top left or bottom right corner of a window.
+    ResizeNwse,
+    /// The top right or bottom left corner of a window.
+    ResizeNesw,
     NotAllowed,
     None,
 }
@@ -156,9 +206,9 @@ pub enum Cursor {
 /// Why a surface ended. The page says it in the user's language.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Ended {
-    /// The program behind the surface did not start; the text says why, already in the user's
-    /// language.
-    NotStarted(String),
+    /// A reason already in the user's language, for what the other reasons do not say: the program
+    /// behind the surface did not start, or what its owner knows better than the page.
+    Said(String),
     /// The server could not be reached.
     Unreachable,
     /// The server's certificate is not trusted.
@@ -179,6 +229,10 @@ pub enum Event {
     Cursor(Cursor),
     /// The surface copied text: the system clipboard should get it, marked secret.
     Copy(Secret),
+    /// The surface copied something ordinary: the system clipboard should get it as it is.
+    Copied(Clip),
+    /// The surface asks to be looked at: another start of its program, a reminder.
+    Attention,
     /// The surface wants this address opened outside it.
     OpenUrl(String),
     /// The surface wants files; answer with `files_picked(id, ..)`.
@@ -212,6 +266,8 @@ impl fmt::Debug for Event {
             Event::Frame(frame) => f.debug_tuple("Frame").field(frame).finish(),
             Event::Cursor(cursor) => f.debug_tuple("Cursor").field(cursor).finish(),
             Event::Copy(_) => f.write_str("Copy(..)"),
+            Event::Copied(_) => f.write_str("Copied(..)"),
+            Event::Attention => f.write_str("Attention"),
             Event::OpenUrl(_) => f.write_str("OpenUrl(..)"),
             Event::PickFiles { id, multiple } => f
                 .debug_struct("PickFiles")
@@ -243,5 +299,22 @@ mod tests {
         assert!(!format!("{:?}", Input::Paste("hunter2".into())).contains("hunter2"));
         let url = Event::OpenUrl("https://x.test/secret-path".into());
         assert!(!format!("{url:?}").contains("secret-path"));
+        let clip = Clip {
+            text: Some("hunter2".into()),
+            html: Some("<b>hunter2</b>".into()),
+            png: None,
+        };
+        assert_eq!(
+            format!("{clip:?}"),
+            "Clip { text: true, html: true, png: false }"
+        );
+        assert!(!format!("{:?}", Input::Clipboard(clip.clone())).contains("hunter2"));
+        assert!(!format!("{:?}", Event::Copied(clip)).contains("hunter2"));
+        let dropped = Input::Drop {
+            x: 0.,
+            y: 0.,
+            paths: vec!["/home/x/hunter2.pdf".into()],
+        };
+        assert!(!format!("{dropped:?}").contains("hunter2"));
     }
 }

@@ -9,7 +9,7 @@ use app_base::secret_clipboard::{ClearTimer, Protection, SECRET_CLIPBOARD_TTL, t
 use tokio::sync::mpsc::Receiver;
 
 use super::keys::{Keyboard, Press};
-use super::{Cover, Source};
+use super::{Cover, Kind, Source};
 
 /// What starting the surface gives: the part that takes input and the events it sends back.
 pub type Started = (Box<dyn Source>, Receiver<Event>);
@@ -110,8 +110,16 @@ impl NewestTimer {
 /// What a surface event needs from a window.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Ui {
-    PickFiles { id: u64, multiple: bool },
-    SaveFile { name: String, temp: PathBuf },
+    PickFiles {
+        id: u64,
+        multiple: bool,
+    },
+    SaveFile {
+        name: String,
+        temp: PathBuf,
+    },
+    /// The surface asks to be looked at.
+    Attention,
 }
 
 /// A native list the surface wants drawn.
@@ -124,14 +132,12 @@ pub struct List {
 }
 
 pub struct Core {
+    kind: Kind,
     start: Box<dyn Fn() -> Result<Started, String>>,
     source: Option<Box<dyn Source>>,
     error: Option<String>,
     generation: u64,
     size: Option<Size>,
-    /// The scale the running surface draws at: that of the size it started with. A surface
-    /// keeps it while it runs, whatever the window's scale does.
-    frame_scale: Option<f32>,
     shown: bool,
     cover: Option<Cover>,
     anyway: bool,
@@ -151,14 +157,14 @@ pub struct Core {
 }
 
 impl Core {
-    pub fn new(start: impl Fn() -> Result<Started, String> + 'static) -> Core {
+    pub fn new(kind: Kind, start: impl Fn() -> Result<Started, String> + 'static) -> Core {
         Core {
+            kind,
             start: Box::new(start),
             source: None,
             error: None,
             generation: 0,
             size: None,
-            frame_scale: None,
             shown: true,
             cover: None,
             anyway: false,
@@ -189,7 +195,6 @@ impl Core {
                     source.resize(size);
                 }
                 self.source = Some(source);
-                self.frame_scale = self.size.map(|size| size.scale);
                 self.told_in_sight = true;
                 self.sync_in_sight();
                 self.generation += 1;
@@ -223,7 +228,6 @@ impl Core {
     pub fn stop(&mut self) {
         self.reset_state();
         self.source = None;
-        self.frame_scale = None;
     }
 
     fn reset_state(&mut self) {
@@ -254,10 +258,6 @@ impl Core {
             return;
         }
         self.size = Some(size);
-        // A surface that started before it had a size takes its scale from the first one.
-        if self.source.is_some() && self.frame_scale.is_none() {
-            self.frame_scale = Some(size.scale);
-        }
         if let Some(source) = &mut self.source {
             source.resize(size);
         }
@@ -356,12 +356,6 @@ impl Core {
     /// The newest picture, once; older ones that nobody took are gone.
     pub fn take_frame(&mut self) -> Option<Frame> {
         self.frame.take()
-    }
-
-    /// The scale the surface's pictures are drawn at: a picture covers its pixel size over this
-    /// in the page's own pixels, its CSS area.
-    pub fn frame_scale(&self) -> f32 {
-        self.frame_scale.filter(|scale| *scale > 0.0).unwrap_or(1.0)
     }
 
     pub fn cursor(&self) -> Cursor {
@@ -597,8 +591,11 @@ impl Core {
             }
             Event::Cursor(cursor) => self.cursor = cursor,
             Event::Copy(secret) => self.copy(secret.into_inner(), host),
+            // The clipboard of a desktop program comes with the page for one.
+            Event::Copied(_) => {}
+            Event::Attention => return Some(Ui::Attention),
             Event::OpenUrl(url) => {
-                if is_https(&url) {
+                if is_web_page(&url, self.kind) {
                     host.open_url(&url);
                 }
             }
@@ -653,7 +650,7 @@ impl Core {
 /// What the page says when its surface ended, in the user's language.
 fn ended_text(ended: Ended) -> String {
     let key = match ended {
-        Ended::NotStarted(text) => return text,
+        Ended::Said(text) => return text,
         Ended::Unreachable => "surface.gone_unreachable",
         Ended::Certificate => "surface.gone_certificate",
         Ended::LoadFailed => "surface.gone_load_failed",
@@ -664,8 +661,11 @@ fn ended_text(ended: Ended) -> String {
     crate::i18n::tr(key)
 }
 
-fn is_https(url: &str) -> bool {
-    app_base::open_link::openable_url(url).is_some_and(|url| url.starts_with("https:"))
+/// The vault's server may open `https` pages only; the link in a mail may also be `http`.
+fn is_web_page(url: &str, kind: Kind) -> bool {
+    app_base::open_link::openable_url(url).is_some_and(|url| {
+        url.starts_with("https:") || (kind == Kind::Program && url.starts_with("http:"))
+    })
 }
 
 /// Moves a finished download to the path the user chose; with no path it is deleted: it was made
@@ -772,10 +772,14 @@ mod tests {
     }
 
     fn fixture() -> Fixture {
+        fixture_of(Kind::Web)
+    }
+
+    fn fixture_of(kind: Kind) -> Fixture {
         let seen = Rc::new(RefCell::new(Seen::default()));
         let keep: Rc<RefCell<Option<Sender<Event>>>> = Rc::default();
         let start_seen = seen.clone();
-        let mut core = Core::new(move || {
+        let mut core = Core::new(kind, move || {
             start_seen.borrow_mut().starts += 1;
             let (sender, receiver) = tokio::sync::mpsc::channel(4);
             *keep.borrow_mut() = Some(sender);
@@ -884,7 +888,7 @@ mod tests {
         let mut f = fixture();
         let mut host = FakeHost::default();
         f.event(
-            Event::Gone(Ended::NotStarted("The browser ended.".into())),
+            Event::Gone(Ended::Said("The browser ended.".into())),
             &mut host,
         );
         assert_eq!(f.core.error(), Some("The browser ended."));
@@ -1010,7 +1014,7 @@ mod tests {
     fn a_missing_browser_says_what_to_install() {
         let starts = Rc::new(RefCell::new(0));
         let counted = starts.clone();
-        let mut core = Core::new(move || {
+        let mut core = Core::new(Kind::Web, move || {
             *counted.borrow_mut() += 1;
             Err("Warden needs Chromium or Google Chrome. Install one and try again.".into())
         });
@@ -1046,6 +1050,25 @@ mod tests {
             &mut host,
         );
         assert_eq!(host.opened, ["https://help.example/x?y=1"]);
+    }
+
+    #[test]
+    fn a_link_in_a_program_may_also_be_http_and_nothing_else() {
+        let mut f = fixture_of(Kind::Program);
+        let mut host = FakeHost::default();
+        for url in [
+            "http://news.example/a",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "mailto:a@b.c",
+            "https://news.example/b",
+        ] {
+            f.event(Event::OpenUrl(url.into()), &mut host);
+        }
+        assert_eq!(
+            host.opened,
+            ["http://news.example/a", "https://news.example/b"]
+        );
     }
 
     #[test]
@@ -1113,6 +1136,7 @@ mod tests {
             Event::Frame(Frame {
                 width: 1,
                 height: 1,
+                scale: 1.0,
                 bgra: vec![0; 4],
             })
         };
@@ -1170,23 +1194,6 @@ mod tests {
         f.seen.borrow_mut().visible.clear();
         let _started = f.core.retry().expect("restarts");
         assert_eq!(visible(&f), Vec::<bool>::new());
-    }
-
-    #[test]
-    fn pictures_keep_the_scale_the_surface_started_with_until_it_restarts() {
-        let mut f = fixture();
-        assert_eq!(f.core.frame_scale(), 1.0);
-        // The window moves to a screen of scale 2; the browser keeps drawing at scale 1.
-        f.core.resize(Size {
-            width: 1600,
-            height: 1200,
-            scale: 2.0,
-        });
-        assert_eq!(f.core.frame_scale(), 1.0);
-        f.core.stop();
-        // A new start draws at the scale of its first size.
-        let _started = f.core.retry().expect("restarts");
-        assert_eq!(f.core.frame_scale(), 2.0);
     }
 
     #[test]

@@ -210,6 +210,10 @@ impl InputState {
                 vec![call("Input.insertText", json!({ "text": text }))]
             }
             Input::FocusLost => self.release_all(),
+            // For desktop programs; a web page has no use for them.
+            Input::Focused | Input::Modifiers(_) | Input::Clipboard(_) | Input::Drop { .. } => {
+                Vec::new()
+            }
         }
     }
 

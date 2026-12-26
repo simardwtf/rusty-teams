@@ -18,9 +18,9 @@ use gpui_kit::*;
 use image::{Frame, RgbaImage};
 use tokio::sync::mpsc::Receiver;
 
-use super::Cover;
 use super::core::{Core, Host, NewestTimer, Notice, PlainClear, Started, Step, Ui, finish_save};
 use super::keys::Press;
+use super::{Cover, Kind};
 use crate::i18n::tr;
 use crate::theme;
 use crate::views::app_hooks::UserInputHandle;
@@ -42,6 +42,15 @@ struct Shown {
     scale: f32,
 }
 
+/// What the page tells whoever shows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SurfacePageEvent {
+    /// The program behind the page asks to be looked at.
+    Attention,
+}
+
+impl EventEmitter<SurfacePageEvent> for SurfacePage {}
+
 pub struct SurfacePage {
     core: Core,
     focus: FocusHandle,
@@ -57,6 +66,7 @@ pub struct SurfacePage {
 impl SurfacePage {
     /// `start` runs when the page is first laid out and again when the user asks to try again.
     pub fn new(
+        kind: Kind,
         start: impl Fn() -> Result<Started, String> + 'static,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -76,7 +86,7 @@ impl SurfacePage {
         })
         .detach();
         SurfacePage {
-            core: Core::new(start),
+            core: Core::new(kind, start),
             focus: cx.focus_handle(),
             image: None,
             origin: Point::default(),
@@ -166,6 +176,7 @@ impl SurfacePage {
                     self.pick_files(generation, id, multiple, cx)
                 }
                 Some(Ui::SaveFile { name, temp }) => self.save_file(&name, temp, cx),
+                Some(Ui::Attention) => cx.emit(SurfacePageEvent::Attention),
                 None => {}
             }
         }
@@ -185,13 +196,14 @@ impl SurfacePage {
             && let Some(frame) = self.core.take_frame()
         {
             let (width, height) = (frame.width, frame.height);
+            let scale = if frame.scale > 0. { frame.scale } else { 1. };
             match RgbaImage::from_raw(width, height, frame.bgra) {
                 Some(pixels) => {
                     let shown = Shown {
                         image: Arc::new(RenderImage::new(vec![Frame::new(pixels)])),
                         width,
                         height,
-                        scale: self.core.frame_scale(),
+                        scale,
                     };
                     if let Some(previous) = self.image.replace(shown) {
                         drop_later(previous.image, cx);
@@ -742,8 +754,10 @@ fn cursor_style(cursor: Cursor) -> CursorStyle {
         Cursor::Crosshair => CursorStyle::Crosshair,
         Cursor::Grab => CursorStyle::OpenHand,
         Cursor::Grabbing => CursorStyle::ClosedHand,
-        Cursor::ResizeColumn => CursorStyle::ResizeLeftRight,
-        Cursor::ResizeRow => CursorStyle::ResizeUpDown,
+        Cursor::ResizeColumn | Cursor::ResizeHorizontal => CursorStyle::ResizeLeftRight,
+        Cursor::ResizeRow | Cursor::ResizeVertical => CursorStyle::ResizeUpDown,
+        Cursor::ResizeNwse => CursorStyle::ResizeUpLeftDownRight,
+        Cursor::ResizeNesw => CursorStyle::ResizeUpRightDownLeft,
         Cursor::NotAllowed => CursorStyle::OperationNotAllowed,
     }
 }
@@ -896,6 +910,7 @@ mod tests {
     use gpui_kit::{Action as _, TestAppContext};
 
     use super::{SurfacePage, teams_owns_action};
+    use crate::surface::Kind;
 
     #[test]
     fn rail_shortcuts_quit_and_omp_stay_with_teams_but_chat_ones_do_not() {
@@ -950,6 +965,7 @@ mod tests {
         let shared = seen.clone();
         let (page, cx) = cx.add_window_view(|_, cx| {
             SurfacePage::new(
+                Kind::Web,
                 move || {
                     let (sender, receiver) = tokio::sync::mpsc::channel(8);
                     let mut seen = shared.borrow_mut();
@@ -975,6 +991,7 @@ mod tests {
             Event::Frame(::surface::Frame {
                 width: 2,
                 height: 2,
+                scale: 1.,
                 bgra: vec![value; 16],
             })
         };
@@ -1010,6 +1027,7 @@ mod tests {
         let shared = seen.clone();
         let (page, cx) = cx.add_window_view(|_, cx| {
             SurfacePage::new(
+                Kind::Web,
                 move || {
                     let (sender, receiver) = tokio::sync::mpsc::channel(8);
                     shared.borrow_mut().sender = Some(sender);
@@ -1070,6 +1088,7 @@ mod tests {
         let shared = seen.clone();
         let (page, cx) = cx.add_window_view(|_, cx| {
             SurfacePage::new(
+                Kind::Web,
                 move || {
                     let (sender, receiver) = tokio::sync::mpsc::channel(8);
                     shared.borrow_mut().sender = Some(sender);
@@ -1118,6 +1137,7 @@ mod tests {
             Event::Frame(::surface::Frame {
                 width: size.width,
                 height: size.height,
+                scale: size.scale,
                 bgra: vec![0; size.width as usize * size.height as usize * 4],
             })
         };
@@ -1153,6 +1173,7 @@ mod tests {
             Event::Frame(::surface::Frame {
                 width: 2,
                 height: 2,
+                scale: 1.,
                 bgra: vec![0; 16],
             })
         };
