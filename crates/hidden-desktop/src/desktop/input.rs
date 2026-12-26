@@ -50,6 +50,8 @@ impl Desktop {
                 self.refocus();
             }
             Input::FocusLost => self.lose_focus(),
+            Input::Clipboard(clip) => self.take_clipboard(clip),
+            Input::Drop { x, y, paths } => self.drop_files(x, y, &paths),
             // The strokes were all of it, or it means nothing here.
             _ => {}
         }
@@ -76,6 +78,8 @@ impl Desktop {
 
     /// Nothing stays held down when the user goes elsewhere.
     pub(super) fn lose_focus(&mut self) {
+        // While the program still listens.
+        self.forget_clipboard();
         for stroke in self.typist.input(&Input::FocusLost) {
             self.stroke(stroke);
         }
@@ -119,11 +123,15 @@ impl Desktop {
         }
     }
 
-    fn move_to(
+    /// While files are dragged over the program, the pointer stays with them.
+    pub(super) fn move_to(
         &mut self,
         focus: Option<(WlSurface, Point<f64, Logical>)>,
         location: Point<f64, Logical>,
     ) {
+        if self.is_playing_drag() {
+            return;
+        }
         let pointer = self.pointer.clone();
         let event = MotionEvent {
             location,
@@ -135,6 +143,10 @@ impl Desktop {
     }
 
     fn press(&mut self, code: u32, down: bool) {
+        // A click does not wait for files that are dragged over the program. More may follow.
+        while self.is_playing_drag() {
+            self.let_files_go();
+        }
         let pointer = self.pointer.clone();
         self.pressed.retain(|pressed| *pressed != code);
         if down {
@@ -209,7 +221,7 @@ impl Desktop {
 }
 
 /// The codes of the kernel for the buttons of a mouse.
-fn code(button: Button) -> u32 {
+pub(super) fn code(button: Button) -> u32 {
     match button {
         Button::Left => 0x110,
         Button::Right => 0x111,

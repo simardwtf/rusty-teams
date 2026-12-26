@@ -2,6 +2,7 @@
 //! line the puppet says. Every wait has a limit that only a stuck desktop reaches, so no test
 //! depends on how fast the machine is.
 
+pub mod clipboard;
 mod fences;
 pub mod puppet;
 
@@ -54,7 +55,7 @@ pub struct Strings {
 }
 
 impl Strings {
-    pub fn new() -> Strings {
+    pub(crate) fn new() -> Strings {
         let folder = tempfile::tempdir().expect("a folder");
         let listener = UnixListener::bind(folder.path().join("strings")).expect("a socket");
         Strings { listener, folder }

@@ -1,7 +1,8 @@
 //! Settings → MailCraft: where MailCraft is, how Teams starts and reaches it, and what the rail
 //! shows. The setup card sits on top while MailCraft is missing or too old; otherwise a status
 //! line says which MailCraft was found and whether files can be attached, or that the Flatpak
-//! build of Teams cannot use MailCraft.
+//! build of Teams cannot use MailCraft. Where MailCraft can be shown inside Teams there is a switch
+//! for that.
 
 use std::path::PathBuf;
 
@@ -15,10 +16,12 @@ use super::{Availability, EmailLevel, MailCraftModel, MailCraftSettings, RailMod
 use crate::i18n::{tr, tr_with};
 use crate::theme;
 use crate::views::settings_rows::{
-    Choice, ROW_INSET, control_row, select, stacked_field, text_button, toggle_row,
+    Choice, ROW_INSET, control_row, locked_toggle_row, select, stacked_field, text_button,
+    toggle_row,
 };
 
 const PORT_WIDTH: f32 = 96.;
+pub const INSIDE_TAG: &str = "settings/mailcraft/inside";
 
 #[derive(IntoElement)]
 pub struct SettingsPage;
@@ -147,6 +150,7 @@ impl RenderOnce for SettingsPage {
                     .child(hint)
             }))
         };
+        let inside = inside_row(state, &mailcraft);
         let rail_choices = RailMode::ALL
             .into_iter()
             .map(|mode| {
@@ -157,53 +161,92 @@ impl RenderOnce for SettingsPage {
             })
             .collect();
         let (control, badge) = (mailcraft.clone(), mailcraft);
-        page.child(stacked_field(
-            tr("mailcraft.path_label"),
-            "",
-            Input::new(&path),
-        ))
-        .child(control_row(
-            tr("mailcraft.port_label"),
-            "",
-            div().w(px(PORT_WIDTH)).flex_none().child(Input::new(&port)),
-        ))
-        .child(
-            toggle_row(
-                "mailcraft-launch-with-control",
-                tr("mailcraft.launch_with_control"),
+        page.children(inside)
+            .child(stacked_field(
+                tr("mailcraft.path_label"),
                 "",
-                theme::text_muted(),
-                settings.launch_with_control,
-            )
-            .on_click(move |_, _, cx| {
-                change_settings(&control, cx, |settings| {
-                    settings.launch_with_control = !settings.launch_with_control
-                })
-            }),
-        )
-        .child(
-            toggle_row(
-                "mailcraft-show-badge",
-                tr("mailcraft.show_badge"),
+                Input::new(&path),
+            ))
+            .child(control_row(
+                tr("mailcraft.port_label"),
                 "",
-                theme::text_muted(),
-                settings.badge,
+                div().w(px(PORT_WIDTH)).flex_none().child(Input::new(&port)),
+            ))
+            .child(
+                toggle_row(
+                    "mailcraft-launch-with-control",
+                    tr("mailcraft.launch_with_control"),
+                    "",
+                    theme::text_muted(),
+                    settings.launch_with_control,
+                )
+                .on_click(move |_, _, cx| {
+                    change_settings(&control, cx, |settings| {
+                        settings.launch_with_control = !settings.launch_with_control
+                    })
+                }),
             )
-            .on_click(move |_, _, cx| {
-                change_settings(&badge, cx, |settings| settings.badge = !settings.badge)
-            }),
-        )
-        .child(control_row(
-            tr("mailcraft.show_in_rail"),
-            "",
-            select(
-                "mailcraft-rail",
-                rail_label(settings.rail),
-                false,
-                rail_choices,
-            ),
-        ))
+            .child(
+                toggle_row(
+                    "mailcraft-show-badge",
+                    tr("mailcraft.show_badge"),
+                    "",
+                    theme::text_muted(),
+                    settings.badge,
+                )
+                .on_click(move |_, _, cx| {
+                    change_settings(&badge, cx, |settings| settings.badge = !settings.badge)
+                }),
+            )
+            .child(control_row(
+                tr("mailcraft.show_in_rail"),
+                "",
+                select(
+                    "mailcraft-rail",
+                    rail_label(settings.rail),
+                    false,
+                    rail_choices,
+                ),
+            ))
     }
+}
+
+/// "Show MailCraft inside Rusty Teams", where this computer can do that at all.
+fn inside_row(state: &MailCraft, mailcraft: &Entity<MailCraft>) -> Option<Div> {
+    let tab = state.tab()?;
+    let (id, title) = ("mailcraft-inside", tr("mailcraft.inside"));
+    let flatpak = matches!(
+        state.model().availability,
+        Availability::Installed { flatpak: true, .. }
+    );
+    let row = if flatpak {
+        let why = tr("mailcraft.inside_flatpak");
+        locked_toggle_row(id, title, why, theme::text_muted(), false)
+    } else {
+        let detail = match tab.several_cards {
+            true => tr("mailcraft.inside_several_cards"),
+            false => String::new(),
+        };
+        let mailcraft = mailcraft.clone();
+        toggle_row(
+            id,
+            title,
+            detail,
+            theme::text_muted(),
+            state.settings().inside,
+        )
+        .on_click(move |_, _, cx| {
+            change_settings(&mailcraft, cx, |settings| {
+                settings.inside = !settings.inside
+            })
+        })
+    };
+    Some(
+        div()
+            .debug_selector(|| INSIDE_TAG.into())
+            .w_full()
+            .child(row),
+    )
 }
 
 /// The status row: which MailCraft was found, what answers on the port, and a hint on how

@@ -57,6 +57,8 @@ mod mailcraft {
         assert!(defaults.launch_with_control);
         assert!(defaults.badge);
         assert_eq!(defaults.rail, RailMode::Auto);
+        assert!(defaults.inside);
+        assert!(!MailCraftSettings::inside_chosen(&store));
 
         let chosen = MailCraftSettings {
             path: Some(PathBuf::from("/opt/mailcraft/mailcraft")),
@@ -64,6 +66,7 @@ mod mailcraft {
             launch_with_control: false,
             badge: false,
             rail: RailMode::Never,
+            inside: false,
         };
         chosen.save(&store);
         assert_eq!(MailCraftSettings::load(&store), chosen);
@@ -76,6 +79,8 @@ mod mailcraft {
         assert_eq!(meta("mailcraft.launch_with_control").as_deref(), Some("0"));
         assert_eq!(meta("mailcraft.badge").as_deref(), Some("0"));
         assert_eq!(meta("mailcraft.rail").as_deref(), Some("never"));
+        assert_eq!(meta("mailcraft.inside").as_deref(), Some("0"));
+        assert!(MailCraftSettings::inside_chosen(&store));
 
         // Back to "find automatically".
         MailCraftSettings::default().save(&store);

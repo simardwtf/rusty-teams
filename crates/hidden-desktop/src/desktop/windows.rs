@@ -533,6 +533,7 @@ impl Desktop {
         };
         let keyboard = self.keyboard.clone();
         if keyboard.current_focus() != focus {
+            self.show_clipboard_to(focus.as_ref());
             keyboard.set_focus(self, focus, SERIAL_COUNTER.next_serial());
         }
         self.tell_all();

@@ -175,6 +175,7 @@ fn search_terms(section: SettingsSection) -> Vec<String> {
         ],
         SettingsSection::Phone => PHONE_TERMS.iter().map(|key| tr(key)).collect(),
         SettingsSection::MailCraft => vec![
+            tr("mailcraft.inside"),
             tr("mailcraft.path_label"),
             tr("mailcraft.port_label"),
             tr("mailcraft.launch_with_control"),

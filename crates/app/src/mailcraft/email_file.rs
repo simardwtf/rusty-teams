@@ -16,7 +16,8 @@ use mailcraft_link::{
     MAX_ATTACHMENT_BYTES, Staging, mailto_link,
 };
 
-use super::service::{MailCraft, MailCraftService, OPEN_WAIT, Started};
+use super::service::{MailCraft, MailCraftService, Started};
+use super::world::OPEN_WAIT;
 use super::{
     EmailFile, EmailLevel, EmailStep, FileFetch, FileSource, Reach, email_step, setup_card,
 };
@@ -69,6 +70,11 @@ pub fn email_file(req: EmailFile, window: &mut Window, cx: &mut App) {
             let Some(install) = install else {
                 return;
             };
+            // The draft opens in the tab, so the tab comes first, also from another window.
+            if mailcraft.read(cx).opens_inside() {
+                mailcraft.update(cx, |mailcraft, cx| mailcraft.bring_tab_to_front(cx));
+                crate::main_window::show(cx);
+            }
             match (step, client, staging) {
                 (EmailStep::Attach { launch_first }, Some(client), Some(staging)) => {
                     let path = AttachPath {
@@ -433,8 +439,7 @@ fn mailto(
             }
         };
         let handed = cx
-            .background_executor()
-            .spawn(async move { mailcraft_link::open_mailto(&install, &link, control_port) })
+            .update(|cx| open_link(install, link, control_port, cx))
             .await;
         cx.update(|cx| match handed {
             Ok(()) => notice(fallback_message(&path), Some(show_in_folder(path)), cx),
@@ -458,6 +463,23 @@ fn mailto(
         });
     })
     .detach();
+}
+
+/// Opens a new message for the link: in the tab where MailCraft opens inside Teams, else in
+/// MailCraft's own window.
+fn open_link(
+    install: Install,
+    link: String,
+    control_port: Option<u16>,
+    cx: &mut App,
+) -> Task<io::Result<()>> {
+    if let Some(mailcraft) = MailCraftService::get(cx)
+        && mailcraft.read(cx).opens_inside()
+    {
+        mailcraft.update(cx, |mailcraft, cx| mailcraft.open_link_inside(link, cx));
+        return Task::ready(Ok(()));
+    }
+    cx.background_spawn(async move { mailcraft_link::open_mailto(&install, &link, control_port) })
 }
 
 /// The most numbered names tried (`name (1)`, `name (2)`, ...) before the folder counts as full.

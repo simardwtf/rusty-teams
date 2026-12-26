@@ -1,8 +1,8 @@
 //! What Teams and the hidden desktop say to each other.
 //!
 //! They hold the two ends of a pair of sockets that keeps messages whole. A message is a few
-//! numbers and short texts. What can be long, a picture or an environment, goes beside it as a file
-//! in memory that nobody can shorten any more.
+//! numbers and short texts. What can be long, a picture, a clipboard or an environment, goes beside it
+//! as a file in memory that nobody can shorten any more.
 //!
 //! Neither side believes the other: a message that makes no sense is dropped, and every length is
 //! checked before anything is read. Neither side waits either: a full socket is told to the caller.
@@ -13,6 +13,7 @@ use std::io::{self, IoSlice, IoSliceMut, Write as _};
 use std::mem::MaybeUninit;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
+use std::path::PathBuf;
 use std::time::Duration;
 
 use rustix::buffer::spare_capacity;
@@ -24,7 +25,7 @@ use rustix::net::{
     SendAncillaryBuffer, SendAncillaryMessage, SendFlags, SocketFlags, SocketType, recvmsg,
     sendmsg, socketpair,
 };
-use surface::{Button, Cursor, Ended, Frame, Input, Modifiers, Size};
+use surface::{Button, Clip, Cursor, Ended, Frame, Input, Modifiers, Secret, Size};
 
 use crate::{Program, StartError};
 
@@ -34,6 +35,9 @@ const SHORT: usize = 1024;
 const MOST_FILES: usize = 4;
 /// As long as anything but a picture may be.
 const LONGEST: usize = 64 * 1024 * 1024;
+/// As long as text or HTML of a clipboard may be, and as large as its picture.
+pub(crate) const LONGEST_TEXT: usize = 8 * 1024 * 1024;
+pub(crate) const LONGEST_PNG: usize = 32 * 1024 * 1024;
 /// The largest side of a picture, in pixels. Graphics cards draw no larger ones.
 pub(crate) const LARGEST_SIDE: u32 = 16 * 1024;
 
@@ -88,6 +92,10 @@ pub(crate) enum Report {
     Cursor(Cursor),
     Attention,
     OpenUrl(String),
+    /// The program copied this.
+    Copied(Clip),
+    /// The program copied this and says that it is a password or the like.
+    Secret(Secret),
     /// The last one.
     Gone(Ended),
 }
@@ -222,6 +230,22 @@ impl Packet {
         Ok(self)
     }
 
+    /// What a clipboard holds. A part that is too long is left out.
+    fn clip(self, clip: &Clip) -> io::Result<Packet> {
+        let text = clip.text.as_deref().map(str::as_bytes);
+        let html = clip.html.as_deref().map(str::as_bytes);
+        self.part(text, LONGEST_TEXT)?
+            .part(html, LONGEST_TEXT)?
+            .part(clip.png.as_deref(), LONGEST_PNG)
+    }
+
+    fn part(self, bytes: Option<&[u8]>, longest: usize) -> io::Result<Packet> {
+        match bytes.filter(|bytes| bytes.len() <= longest) {
+            Some(bytes) => self.byte(1).content(bytes),
+            None => Ok(self.byte(0)),
+        }
+    }
+
     fn file(mut self, file: OwnedFd) -> Packet {
         self.files.push(file);
         self
@@ -334,8 +358,12 @@ impl Reader<'_> {
     }
 
     fn content(&mut self) -> Option<Vec<u8>> {
+        self.content_up_to(LONGEST)
+    }
+
+    fn content_up_to(&mut self, longest: usize) -> Option<Vec<u8>> {
         if self.flag()? {
-            return read(self.file()?.as_fd(), LONGEST).ok();
+            return read(self.file()?.as_fd(), longest).ok();
         }
         let length = self.number()? as usize;
         let (bytes, rest) = self.bytes.split_at_checked(length)?;
@@ -345,6 +373,23 @@ impl Reader<'_> {
 
     fn text(&mut self) -> Option<String> {
         String::from_utf8(self.content()?).ok()
+    }
+
+    fn clip(&mut self) -> Option<Clip> {
+        let text = |bytes: Option<Vec<u8>>| bytes.map(String::from_utf8).transpose().ok();
+        Some(Clip {
+            text: text(self.part(LONGEST_TEXT)?)?,
+            html: text(self.part(LONGEST_TEXT)?)?,
+            png: self.part(LONGEST_PNG)?,
+        })
+    }
+
+    /// `Some(None)` for a part that is not there.
+    fn part(&mut self, longest: usize) -> Option<Option<Vec<u8>>> {
+        if self.flag()? {
+            return self.content_up_to(longest).map(Some);
+        }
+        Some(None)
     }
 
     fn file(&mut self) -> Option<OwnedFd> {
@@ -447,9 +492,10 @@ fn pack_input(input: &Input) -> io::Result<Option<Packet>> {
         Input::Focused => Packet::new(16),
         Input::FocusLost => Packet::new(17),
         Input::Modifiers(modifiers) => Packet::new(18).modifiers(*modifiers),
+        Input::Clipboard(clip) => Packet::new(19).clip(clip)?,
+        Input::Drop { x, y, paths } => at(20, x, y).content(&pack_paths(paths))?,
         // Composed text arrives as `Text` when it is done, and pasting is a key.
         Input::Preedit(_) | Input::Paste(_) => return Ok(None),
-        Input::Clipboard(_) | Input::Drop { .. } => return Ok(None),
     }))
 }
 
@@ -489,8 +535,30 @@ fn unpack_input(kind: u8, from: &mut Reader<'_>) -> Option<Input> {
         16 => Input::Focused,
         17 => Input::FocusLost,
         18 => Input::Modifiers(from.modifiers()?),
+        19 => Input::Clipboard(from.clip()?),
+        20 => Input::Drop {
+            x: from.real()?,
+            y: from.real()?,
+            paths: unpack_paths(&from.content()?),
+        },
         _ => return None,
     })
+}
+
+/// Each with a zero after it: the one byte no path has.
+fn pack_paths(paths: &[PathBuf]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    for path in paths {
+        bytes.extend_from_slice(path.as_os_str().as_bytes());
+        bytes.push(0);
+    }
+    bytes
+}
+
+fn unpack_paths(bytes: &[u8]) -> Vec<PathBuf> {
+    let paths = bytes.split_inclusive(|byte| *byte == 0);
+    let whole = paths.filter_map(|path| path.strip_suffix(&[0]));
+    whole.map(|path| OsStr::from_bytes(path).into()).collect()
 }
 
 /// The path, the arguments, and the names and values of the environment, each with its length.
@@ -573,6 +641,8 @@ impl Report {
                 Ended::Crashed => 1,
                 _ => 2,
             }),
+            Report::Copied(clip) => Packet::new(7).clip(&clip)?,
+            Report::Secret(text) => Packet::new(8).content(text.expose().as_bytes())?,
         })
     }
 
@@ -604,6 +674,8 @@ impl Report {
                 1 => Ended::Crashed,
                 _ => Ended::Stopped,
             }),
+            7 => Report::Copied(from.clip()?),
+            8 => Report::Secret(Secret::new(from.text()?)),
             _ => return None,
         })
     }
@@ -671,6 +743,20 @@ mod tests {
             Input::Focused,
             Input::FocusLost,
             Input::Modifiers(modifiers),
+            Input::Clipboard(Clip::default()),
+            Input::Clipboard(Clip {
+                text: Some("é".into()),
+                html: None,
+                png: Some(vec![0xff; 100_000]),
+            }),
+            Input::Drop {
+                x,
+                y,
+                paths: vec![
+                    "/with space/and\nline".into(),
+                    OsString::from_vec(vec![b'/', 0xff]).into(),
+                ],
+            },
         ] {
             match order(&Order::Input(input.clone())) {
                 Some(Order::Input(arrived)) => assert!(arrived == input, "{input:?}"),
@@ -773,6 +859,37 @@ mod tests {
                 Some(Report::Gone(arrived)) if arrived == ended
             ));
         }
+    }
+
+    #[test]
+    fn a_copy_arrives_without_what_is_too_long() {
+        let clip = Clip {
+            text: Some("x".repeat(LONGEST_TEXT)),
+            html: Some("x".repeat(LONGEST_TEXT + 1)),
+            png: Some(vec![1; LONGEST_PNG]),
+        };
+        match report(Report::Copied(clip.clone())) {
+            Some(Report::Copied(arrived)) => {
+                assert!(arrived == Clip { html: None, ..clip });
+            }
+            _ => panic!("it did not arrive"),
+        }
+        let password = Secret::new("hunter2".into());
+        assert!(matches!(
+            report(Report::Secret(password.clone())),
+            Some(Report::Secret(arrived)) if arrived == password
+        ));
+
+        // From somebody who does not keep to that, or could still change it.
+        let part = |file: OwnedFd| {
+            let packet = Packet::new(7).byte(1).byte(1).file(file).byte(0).byte(0);
+            Report::unpack(sent(&packet))
+        };
+        assert!(part(sealed(b"text").unwrap()).is_some());
+        assert!(part(sealed(&vec![b'x'; LONGEST_TEXT + 1]).unwrap()).is_none());
+        let mut open = new_memory().unwrap();
+        open.write_all(b"text").unwrap();
+        assert!(part(open.into()).is_none());
     }
 
     #[test]

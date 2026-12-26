@@ -21,7 +21,8 @@ use tokio::net::TcpStream;
 use tokio::time::timeout;
 
 /// Every method this client may send. Anything else is refused before any
-/// byte is written, so no code path here can send, delete or click.
+/// byte is written, so no code path here can send, delete or click. `app.quit` is for moving
+/// MailCraft into the Teams window, when the user asks for that.
 pub(crate) const ALLOWED_METHODS: &[&str] = &[
     "auth.challenge",
     "auth",
@@ -32,6 +33,7 @@ pub(crate) const ALLOWED_METHODS: &[&str] = &[
     "compose.attach",
     "compose.popOut",
     "ui.focus",
+    "app.quit",
 ];
 
 /// MailCraft refuses a request line over this size.
@@ -387,6 +389,24 @@ impl ControlClient {
         compose_flow(&mut self.session().await?, subject, files, &paths).await
     }
 
+    /// Asks MailCraft to quit, as from its own menu: it saves first, and may ask the user about an
+    /// appointment. `Ok` once the request is out, also when MailCraft went without an answer: a
+    /// request it may have taken must not be sent again.
+    pub async fn quit(&self) -> Result<(), ControlError> {
+        match self.session().await?.call("app.quit", json!({})).await {
+            Ok(_) => Ok(()),
+            Err(
+                error @ (ControlError::Refused(_)
+                | ControlError::StillOpening
+                | ControlError::Unauthorized),
+            ) => Err(error),
+            Err(error) => {
+                log::debug!("MailCraft did not answer the request to quit: {error}");
+                Ok(())
+            }
+        }
+    }
+
     /// Unread messages in the Inbox folders of the user's own accounts.
     /// The account-level count also holds Junk, so it is not used.
     pub async fn inbox_unread(&self) -> Result<u32, ControlError> {
@@ -501,7 +521,7 @@ mod tests {
 
     #[tokio::test]
     async fn call_rejects_methods_outside_allowlist() {
-        for method in ["compose.send", "mail.delete", "ui.click", "app.quit"] {
+        for method in ["compose.send", "mail.delete", "ui.click", "ui.minimize"] {
             let (client, mut server) = tokio::io::duplex(1024);
             let mut conn = Conn::new(client);
             let err = conn.call(method, json!({})).await.unwrap_err();

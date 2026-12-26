@@ -121,9 +121,23 @@ pub struct MailCraftHooks {
     pub settings_page: fn() -> AnyElement,
     pub email_offered: fn(&App) -> bool,
     pub email_file: fn(EmailFile, &mut Window, &mut App),
+    /// The rail's item while MailCraft opens inside Teams; the launcher is empty then.
+    pub rail_tab: fn(&App) -> Option<MailCraftRailTab>,
+    /// The tab can be open.
+    pub tab_offered: fn(&App) -> bool,
+    /// A click on the icon.
+    pub open: fn(&mut Window, &mut App),
 }
 
 impl Global for MailCraftHooks {}
+
+/// What the rail shows on MailCraft's icon.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MailCraftRailTab {
+    pub unread: Option<u32>,
+    /// MailCraft asked to be looked at.
+    pub attention: bool,
+}
 
 pub fn mailcraft_launcher(cx: &App) -> Option<AnyElement> {
     cx.try_global::<MailCraftHooks>()
@@ -133,6 +147,22 @@ pub fn mailcraft_launcher(cx: &App) -> Option<AnyElement> {
 pub fn mailcraft_settings(cx: &App) -> Option<AnyElement> {
     cx.try_global::<MailCraftHooks>()
         .map(|hooks| (hooks.settings_page)())
+}
+
+pub fn mailcraft_rail_tab(cx: &App) -> Option<MailCraftRailTab> {
+    cx.try_global::<MailCraftHooks>()
+        .and_then(|hooks| (hooks.rail_tab)(cx))
+}
+
+pub fn mailcraft_tab_offered(cx: &App) -> bool {
+    cx.try_global::<MailCraftHooks>()
+        .is_some_and(|hooks| (hooks.tab_offered)(cx))
+}
+
+pub fn open_mailcraft(window: &mut Window, cx: &mut App) {
+    if let Some(hooks) = cx.try_global::<MailCraftHooks>().copied() {
+        (hooks.open)(window, cx);
+    }
 }
 
 /// Whether a chat file card offers "Email this file" now.

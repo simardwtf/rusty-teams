@@ -1333,6 +1333,8 @@ mod tests {
         for kind in [Kind::Program, Kind::Web] {
             let (seen, _page, cx) = recorded_page_of(kind, cx);
             let position = gpui_kit::point(gpui_kit::px(30.), gpui_kit::px(40.));
+            // The user typed before, and the mouse was over another window since.
+            cx.simulate_keystrokes("a");
             cx.simulate_event(FileDropEvent::Entered {
                 position,
                 paths: gpui_kit::ExternalPaths([path.clone()].into_iter().collect()),
