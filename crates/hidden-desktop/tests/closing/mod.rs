@@ -1,6 +1,8 @@
 //! How a program on a hidden desktop ends: it is asked, once, and waited for, whatever becomes of
 //! Teams. The user's mail hangs on this.
 
+mod mailcraft;
+
 use std::io::Write as _;
 use std::os::fd::AsRawFd as _;
 use std::path::{Path, PathBuf};
@@ -31,7 +33,10 @@ fn teams() {
         return;
     };
     let runtime = tokio::runtime::Runtime::new().unwrap();
-    let config = config(strings.as_ref(), size(640, 480, 1.));
+    let config = match mailcraft::config() {
+        Some(config) => config,
+        None => config(strings.as_ref(), size(640, 480, 1.)),
+    };
     let (session, mut events) = match runtime.block_on(Session::start(config)) {
         Ok(started) => started,
         Err(StartError::NoGraphics) => std::process::exit(NO_GRAPHICS),
