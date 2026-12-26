@@ -823,6 +823,26 @@ fn an_end_in_the_background_is_told_before_the_icon_starts_it_again(cx: &mut Tes
     assert_eq!(bed.engine.started(), 2);
 }
 
+/// Nothing can be drawn any more, and MailCraft is still saving on the hidden desktop that gave up:
+/// "Open again" waits for that one instead of starting a second.
+#[gpui_kit::test]
+fn open_again_after_it_stopped_waits_for_the_one_still_saving(cx: &mut TestAppContext) {
+    let bed = Bed::new(cx);
+    bed.window(true, cx);
+    bed.program_says(picture(), cx);
+    bed.world.hold(Some(held(10, Holder::Ours)));
+    bed.program_says(Event::Gone(Ended::Stopped), cx);
+    assert_eq!(bed.card(cx), Some(Card::Stopped));
+    bed.act(cx, MailCraft::open_again);
+    assert!(matches!(bed.card(cx), Some(Card::Busy { .. })));
+    bed.wait(TICK, cx);
+    assert_eq!(bed.engine.started(), 1);
+    bed.world.hold(None);
+    bed.wait(TICK, cx);
+    assert_eq!(bed.engine.started(), 2);
+    assert!(bed.shows_page(cx));
+}
+
 /// Somebody else took the mailbox between the look and the start: MailCraft ends at once without a
 /// picture, and the card says who has it instead of "closed".
 #[gpui_kit::test]

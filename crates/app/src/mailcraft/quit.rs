@@ -60,10 +60,10 @@ pub fn cancelled(cx: &mut App) {
 }
 
 impl Tab {
-    /// "Quit now" holds while the request to close is open. With one that the user has gone on
-    /// using, or another MailCraft, a quit is a new one.
+    /// "Quit now" holds until the user goes on using MailCraft after it: then a quit is a new one.
+    /// What was done before it, such as answering MailCraft's question, does not count.
     fn quits_without_waiting(&self) -> bool {
-        matches!(self.quitting, Quitting::Now) && self.close_is_open()
+        matches!(self.quitting, Quitting::Now) && !self.used()
     }
 }
 
@@ -119,6 +119,7 @@ impl MailCraft {
             && matches!(tab.quitting, Quitting::Waits { .. })
         {
             tab.quitting = Quitting::Now;
+            tab.watch_for_use();
             let go_on = tab.go_on;
             cx.notify();
             cx.defer(go_on);
@@ -133,12 +134,12 @@ impl MailCraft {
         }
     }
 
-    /// MailCraft has gone: a quit that waited for that goes on.
+    /// MailCraft has gone: a quit that waited for that goes on, and "Quit now" is not about the
+    /// next MailCraft.
     pub(super) fn quit_goes_on(&mut self, cx: &mut Context<Self>) {
         if let Some(tab) = &mut self.tab
-            && matches!(tab.quitting, Quitting::Waits { .. })
+            && let Quitting::Waits { .. } = std::mem::replace(&mut tab.quitting, Quitting::No)
         {
-            tab.quitting = Quitting::No;
             let go_on = tab.go_on;
             cx.defer(go_on);
         }
@@ -258,24 +259,38 @@ mod tests {
     fn quit_now_does_not_outlive_its_quit(cx: &mut TestAppContext) {
         let (bed, window) = running(cx);
         let program = bed.engine.program();
+        let click_in_mailcraft = |cx: &mut TestAppContext| {
+            let mut visual = VisualTestContext::from_window(window.into(), cx);
+            visual.simulate_mouse_down(
+                point(px(300.), px(300.)),
+                MouseButton::Left,
+                Default::default(),
+            );
+        };
         assert!(quit(cx));
+        // MailCraft asked something and the user answered it. That is no new quit, and one
+        // request more could make MailCraft leave without saving.
+        click_in_mailcraft(cx);
         bed.act(cx, MailCraft::quit_without_waiting);
+        assert_eq!(QUITS.get(), 1);
         assert!(!quit(cx));
+        assert_eq!(program.close_requests(), 1);
         // OMP's question or the one about a call was answered with Cancel.
         cx.update(crate::quit::cancel);
         assert!(quit(cx));
-        assert_eq!(program.close_requests(), 1);
+        assert_eq!(program.close_requests(), 2);
         bed.act(cx, MailCraft::quit_without_waiting);
         assert!(!quit(cx));
         // That question went away with its window, and the user went on with MailCraft.
-        let mut visual = VisualTestContext::from_window(window.into(), cx);
-        visual.simulate_mouse_down(
-            point(px(300.), px(300.)),
-            MouseButton::Left,
-            Default::default(),
-        );
+        click_in_mailcraft(cx);
         assert!(quit(cx));
-        assert_eq!(program.close_requests(), 2);
+        assert_eq!(program.close_requests(), 3);
+        // Another MailCraft was never asked, so a quit waits for it.
+        bed.act(cx, MailCraft::quit_without_waiting);
+        bed.program_says(Event::Gone(Ended::Closed), cx);
+        bed.act(cx, MailCraft::open_again);
+        assert!(quit(cx));
+        assert_eq!(bed.engine.program().close_requests(), 1);
     }
 
     #[gpui_kit::test]

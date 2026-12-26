@@ -187,9 +187,15 @@ impl Tab {
         matches!(&self.phase, Phase::Program(shown) if shown.begun)
     }
 
-    /// MailCraft was asked to close and the user has not used it since.
-    pub(super) fn close_is_open(&self) -> bool {
-        matches!(&self.phase, Phase::Program(shown) if shown.hands.asked.get())
+    /// The user has used the running MailCraft since [`Tab::watch_for_use`].
+    pub(super) fn used(&self) -> bool {
+        matches!(&self.phase, Phase::Program(shown) if shown.hands.used.get())
+    }
+
+    pub(super) fn watch_for_use(&self) {
+        if let Phase::Program(shown) = &self.phase {
+            shown.hands.used.set(false);
+        }
     }
 
     /// Asks the running MailCraft to close, unless that request is still open.
@@ -235,6 +241,8 @@ struct Hands {
     sized: RefCell<Option<oneshot::Sender<()>>>,
     /// A request to close is out and the program was not used since.
     asked: Cell<bool>,
+    /// The program was used since "Quit now".
+    used: Cell<bool>,
     /// The program has shown something.
     pictured: Cell<bool>,
 }
@@ -248,6 +256,7 @@ impl Hands {
             visible: Cell::new(true),
             sized: RefCell::new(Some(sized)),
             asked: Cell::new(false),
+            used: Cell::new(false),
             pictured: Cell::new(false),
         }
     }
@@ -317,6 +326,7 @@ impl Source for PageSource {
             Some(running) => {
                 if is_use(&input) {
                     self.0.asked.set(false);
+                    self.0.used.set(true);
                 }
                 running.send(input);
             }
