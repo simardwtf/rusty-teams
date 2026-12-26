@@ -503,6 +503,11 @@ impl Desktop {
         self.clock.now().as_millis()
     }
 
+    /// Whether what the user types goes to the program.
+    fn has_keyboard(&self) -> bool {
+        self.focused && self.visible
+    }
+
     /// Whether pictures are drawn at all.
     fn draws(&self) -> bool {
         self.visible && self.graphics.is_some() && !self.teams.is_gone()

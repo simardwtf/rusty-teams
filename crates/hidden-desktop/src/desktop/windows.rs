@@ -299,7 +299,7 @@ impl Desktop {
     fn prepare(&mut self, index: usize) {
         let main = index == 0;
         let desktop = self.wanted.logical();
-        let has_keyboard = self.focused && self.visible;
+        let has_keyboard = self.has_keyboard();
         let windows = &mut self.windows;
         let window = &mut windows.list[index];
         if let (Some(_), Some(asked)) = (&window.whole, &mut window.asked) {
@@ -526,7 +526,7 @@ impl Desktop {
         let menu = self.windows.menu.as_ref();
         let menu = menu.filter(|menu| !menu.has_ended());
         let focus = match menu {
-            _ if !self.focused || !self.visible => None,
+            _ if !self.has_keyboard() => None,
             Some(menu) => menu.current_grab(),
             None => self.windows.active.clone(),
         };
@@ -881,7 +881,7 @@ impl XdgShellHandler for Desktop {
         let before = menu.previous_serial().unwrap_or(serial);
         let used = pointer.is_grabbed() && !pointer.has_grab(serial) && !pointer.has_grab(before);
         // Nobody would close it when the user is elsewhere.
-        if used || !self.focused || !self.visible {
+        if used || !self.has_keyboard() {
             menu.ungrab(PopupUngrabStrategy::All);
             return;
         }

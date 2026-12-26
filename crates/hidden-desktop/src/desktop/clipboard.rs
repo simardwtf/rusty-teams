@@ -1,8 +1,10 @@
 //! The clipboard between Teams and the program.
 //!
 //! What Teams hands over is offered like the copy of another program, for as long as the tab has
-//! the keyboard. What the program copies is read once and goes to Teams. Marked text, which a
-//! middle click pastes, stays between the program's own windows.
+//! the keyboard. What the program copies is read once and goes to Teams, when the user can have
+//! meant it: over data-control a program can copy at any time, and what nobody copied must not
+//! replace what the user has in the clipboard. Marked text, which a middle click pastes, stays
+//! between the program's own windows.
 //!
 //! All content goes through pipes to and from programs that may be slow, stuck or gone. Nothing
 //! here waits for them: each pipe is served when it can be, and only for some time.
@@ -12,7 +14,7 @@
 use std::io;
 use std::os::fd::{AsFd as _, OwnedFd};
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rustix::buffer::spare_capacity;
 use smithay::input::Seat;
@@ -44,6 +46,9 @@ use surface::{Clip, Secret};
 use super::Desktop;
 use crate::wire::{LONGEST_PNG, LONGEST_TEXT, Report};
 
+/// How long after the tab has lost the keyboard a copy may still be the user's: the program can be
+/// slow to answer the key, and the user quick to go on elsewhere.
+const STILL_MEANT: Duration = Duration::from_secs(2);
 /// How long a program may take to give what it copied.
 const READ_LIMIT: Duration = Duration::from_secs(2);
 /// How long one may take to read what it pastes. Programs give up earlier.
@@ -109,6 +114,8 @@ pub(super) struct Clipboard {
     from_teams: Option<FromTeams>,
     /// What the program copied, while it is read.
     reading: Option<Reading>,
+    /// When the tab lost the keyboard.
+    left: Option<Instant>,
 }
 
 struct FromTeams {
@@ -142,6 +149,7 @@ impl Clipboard {
             copies: 0,
             from_teams: None,
             reading: None,
+            left: None,
         }
     }
 }
@@ -183,6 +191,20 @@ impl Desktop {
         if self.clipboard.from_teams.take().is_some() {
             clear_data_device_selection::<Desktop>(&self.display, &self.seat);
         }
+    }
+
+    /// The tab is about to lose the keyboard, if it has it.
+    pub(super) fn leave_clipboard(&mut self) {
+        if self.has_keyboard() {
+            self.clipboard.left = Some(Instant::now());
+        }
+        self.forget_clipboard();
+    }
+
+    /// Whether the user can have made a copy that comes now.
+    fn is_meant(&self) -> bool {
+        let left = self.clipboard.left;
+        self.has_keyboard() || left.is_some_and(|left| left.elapsed() < STILL_MEANT)
     }
 
     /// Only the program that has the keyboard is told what can be pasted.
@@ -380,7 +402,8 @@ impl SelectionHandler for Desktop {
         }
         self.clipboard.from_teams = None;
         let copy = self.overtake();
-        if let Some(source) = source {
+        // Any other stays a copy of the program's own, and is not told later either.
+        if let Some(source) = source.filter(|_| self.is_meant()) {
             let names = source.mime_types();
             // It can be read only after this has returned.
             self.events
