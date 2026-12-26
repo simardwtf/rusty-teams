@@ -1,6 +1,6 @@
 # MailCraft inside the Teams window
 
-Status: written 2026-12-25, to be approved. Nothing of it is built.
+Status: approved and built 2026-12-25.
 
 ## 1. What and why
 
@@ -63,12 +63,12 @@ Why a process of its own: a graphics or library crash there leaves chats and cal
 - Teams keeps its own tab shortcuts (`teams::Open*`), as in Warden and OMP. Everything else goes to MailCraft.
 - Typed text arrives exactly once, also accents and characters the keyboard has no key for. A key held in Teams repeats; the program's own repeat is off. Losing the focus releases every key and button.
 - Copies are ordinary copies: not marked secret, not cleared. Text, HTML and PNG pictures.
-- What the desktop's clipboard holds is handed over when the tab gets the keyboard and again on a paste key, before the key, and forgotten when the tab loses the keyboard. It is handed over only when it is new: never what was handed over before, and never in place of something MailCraft itself copied since. So copying and pasting inside MailCraft never takes the way over the desktop.
+- What the desktop's clipboard holds is handed over when the tab gets the keyboard and again on a paste key or a right click, before those, and forgotten when the tab loses the keyboard. A password that is marked as one, or was copied from the Warden tab, is not even read when the tab gets the keyboard, only for a paste key or a right click. It is handed over only when it is new: never what was handed over before, and never in place of something MailCraft itself copied since. So copying and pasting inside MailCraft never takes the way over the desktop.
 - Reading waits for the program that owns the clipboard, up to 4 s, like every paste in Teams today. An owner that did not answer is asked again only on a paste key, not each time the tab gets the keyboard.
 - HTML, and pictures copied **out of** MailCraft, need the desktop's data-control access, as in the composer today. Without it: plain text both ways, and pictures only into the tab.
 
 ### 5.4 Hidden tab
-Other tab, minimised or tray: no pictures are sent, the keyboard is taken away, and MailCraft still gets one picture turn per second. That keeps reminders, questions and new-mail alerts alive (MailCraft announces mail only once it has lost the keyboard and drawn once more).
+Other tab or tray: no pictures are sent, the keyboard is taken away, and MailCraft still gets one picture turn per second. A minimised window loses the keyboard at once; its pictures stop where the desktop says that the window is hidden (COSMIC does not say it for minimised windows). That keeps reminders, questions and new-mail alerts alive (MailCraft announces mail only once it has lost the keyboard and drawn once more).
 
 ### 5.5 Things that open outside
 - File pickers come from the desktop, as today. The hidden desktop does not offer `zxdg_exporter_v2`, so the picker gets no parent it cannot understand.
