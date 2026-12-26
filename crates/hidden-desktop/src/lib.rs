@@ -12,6 +12,7 @@
 #![cfg(target_os = "linux")]
 
 mod client;
+mod desktop;
 mod outside;
 mod typist;
 mod wire;
@@ -90,5 +91,12 @@ pub enum StartError {
 
 /// The helper's whole life. Its end of the socket pair is standard input.
 pub fn run_child() -> ! {
-    todo!("the hidden desktop")
+    desktop::run(false)
+}
+
+/// [`run_child`] for this crate's own tests: it also listens to [`Session::lose_graphics`]. Teams
+/// never calls it, and nothing from outside can turn [`run_child`] into it.
+#[doc(hidden)]
+pub fn run_child_for_tests() -> ! {
+    desktop::run(true)
 }

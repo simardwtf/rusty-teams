@@ -3,5 +3,5 @@
 
 fn main() {
     #[cfg(target_os = "linux")]
-    hidden_desktop::run_child();
+    hidden_desktop::run_child_for_tests();
 }
