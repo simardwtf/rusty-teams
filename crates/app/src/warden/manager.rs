@@ -334,7 +334,7 @@ async fn run(
         Ok(started) => started,
         Err(failure) => {
             let _ = out
-                .send(Event::Gone(Ended::NotStarted(
+                .send(Event::Gone(Ended::Said(
                     texts.for_failure(failure).to_owned(),
                 )))
                 .await;
@@ -802,7 +802,7 @@ mod tests {
             let event = tokio::time::timeout(Duration::from_secs(5), events.recv())
                 .await
                 .unwrap();
-            assert_eq!(event, Some(Event::Gone(Ended::NotStarted(text.into()))));
+            assert_eq!(event, Some(Event::Gone(Ended::Said(text.into()))));
             // The turn is free again for the retry.
             tokio::time::timeout(Duration::from_secs(5), manager.shutdown())
                 .await

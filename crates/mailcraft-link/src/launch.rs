@@ -26,8 +26,15 @@ fn prefix(launch: &Launch) -> Vec<OsString> {
     }
 }
 
-/// The arguments for starting MailCraft, with the control port when asked.
-pub(crate) fn argv(install: &Install, control_port: Option<u16>) -> Vec<OsString> {
+/// The arguments for starting MailCraft: the control port when asked, then the `mailto:` links it
+/// opens a message for.
+pub fn arguments(install: &Install, control_port: Option<u16>, links: &[String]) -> Vec<OsString> {
+    let mut args = argv(install, control_port);
+    args.extend(links.iter().map(OsString::from));
+    args
+}
+
+fn argv(install: &Install, control_port: Option<u16>) -> Vec<OsString> {
     let mut args = prefix(&install.launch);
     if let Some(port) = control_port {
         args.push("--control".into());
@@ -39,28 +46,53 @@ pub(crate) fn argv(install: &Install, control_port: Option<u16>) -> Vec<OsString
 /// The link after the control port when asked: a fresh start keeps the channel, and a running
 /// MailCraft that takes the link over drops the flag.
 fn mailto_argv(install: &Install, link: &str, control_port: Option<u16>) -> Vec<OsString> {
-    let mut args = argv(install, control_port);
-    args.push(link.into());
-    args
+    arguments(install, control_port, &[link.to_owned()])
 }
 
 /// Starts MailCraft detached from this process.
 pub fn launch(install: &Install, control_port: Option<u16>) -> io::Result<()> {
-    spawn(&install.launch, &argv(install, control_port))
+    spawn(
+        &install.launch,
+        &argv(install, control_port),
+        child_env(std::env::vars_os()),
+    )
 }
 
 /// Hands a `mailto:` link to MailCraft (a running window takes it over), with the control port
 /// when asked.
 pub fn open_mailto(install: &Install, link: &str, control_port: Option<u16>) -> io::Result<()> {
-    spawn(&install.launch, &mailto_argv(install, link, control_port))
+    spawn(
+        &install.launch,
+        &mailto_argv(install, link, control_port),
+        child_env(std::env::vars_os()),
+    )
 }
 
-pub(crate) fn spawn(launch: &Launch, args: &[OsString]) -> io::Result<()> {
+/// Hands a `mailto:` link to the MailCraft that has the mailbox open. The process that carries it
+/// gets no desktop: when that MailCraft has just gone, it ends instead of opening a window.
+pub fn hand_over(install: &Install, link: &str) -> io::Result<()> {
+    spawn(
+        &install.launch,
+        &mailto_argv(install, link, None),
+        without_desktop(child_env(std::env::vars_os())),
+    )
+}
+
+fn without_desktop(mut env: Vec<(OsString, OsString)>) -> Vec<(OsString, OsString)> {
+    env.retain(|(key, _)| {
+        !["DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET"]
+            .iter()
+            .any(|name| key == name)
+    });
+    env
+}
+
+fn spawn(launch: &Launch, args: &[OsString], env: Vec<(OsString, OsString)>) -> io::Result<()> {
     let mut command = Command::new(program(launch));
     command
         .args(args)
         .env_clear()
-        .envs(child_env(std::env::vars_os()))
+        .envs(env)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -155,6 +187,38 @@ mod tests {
                 "--control".into(),
                 "1234".into()
             ]
+        );
+    }
+
+    #[test]
+    fn a_hand_over_has_no_desktop_to_open_a_window_on() {
+        assert_eq!(
+            without_desktop(os(&[
+                ("DISPLAY", ":0"),
+                ("HOME", "/h"),
+                ("WAYLAND_DISPLAY", "wayland-1"),
+                ("WAYLAND_SOCKET", "7"),
+                ("XDG_RUNTIME_DIR", "/run/user/1000"),
+            ])),
+            os(&[("HOME", "/h"), ("XDG_RUNTIME_DIR", "/run/user/1000")])
+        );
+    }
+
+    #[test]
+    fn several_links_follow_the_control_port() {
+        let links = [
+            "mailto:?subject=a".to_owned(),
+            "mailto:?subject=b".to_owned(),
+        ];
+        assert_eq!(
+            arguments(&native(), Some(7991), &links),
+            [
+                "--control",
+                "7991",
+                "mailto:?subject=a",
+                "mailto:?subject=b"
+            ]
+            .map(OsString::from)
         );
     }
 

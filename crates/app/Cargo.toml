@@ -78,6 +78,7 @@ webview.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 browser.workspace = true
+hidden-desktop.workspace = true
 warden.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]

@@ -195,21 +195,65 @@ pub(crate) fn settle(cx: &mut App) {
 /// Ends a quit. A quit macOS started (Dock menu, Apple Event, log out) waits for an
 /// answer: give it, and AppKit quits. Else quit.
 pub(crate) fn quit_now(cx: &mut App) {
-    // omp asks about a running turn and closes its children first; it
-    // comes back here when done.
+    // omp asks about a running turn first; the answer comes back here.
     if crate::omp::ask_before_quit(cx) {
         return;
     }
+    // MailCraft in the tab saves and closes first; it comes back here when it has gone.
+    if crate::mailcraft::ask_before_quit(cx) {
+        // That can take minutes. A hang-up that led here is done, and a call that begins
+        // meanwhile is a new one, which `go_on` has to ask about.
+        if phase(cx) == Phase::HangingUp {
+            set_phase(Phase::Idle, cx);
+        }
+        return;
+    }
+    // Nothing keeps the app open any more: only now omp closes its children.
+    if !crate::omp::close_before_leaving(leave, cx) {
+        leave(cx);
+    }
+}
+
+fn leave(cx: &mut App) {
     #[cfg(target_os = "macos")]
     if crate::mac_terminate::reply(true, cx) {
         return;
     }
+    #[cfg(test)]
+    QUITS.set(QUITS.get() + 1);
     cx.quit();
+}
+
+#[cfg(test)]
+thread_local! {
+    static QUITS: Cell<usize> = const { Cell::new(0) };
+}
+
+/// How often this test quit for real; the test platform does not say.
+#[cfg(test)]
+pub(crate) fn quits() -> usize {
+    QUITS.get()
+}
+
+/// "Hang up and quit" as its button does it.
+#[cfg(test)]
+pub(crate) fn hang_up_for_test(state: Entity<AppState>, cx: &mut App) {
+    set_phase(Phase::HangingUp, cx);
+    hang_up_and_quit(state, cx);
+}
+
+/// Goes on with a quit that waited for MailCraft. The user may have answered a call in the
+/// meantime, so it is looked at afresh: a call is asked about, and a hang-up that is still under
+/// way quits by itself.
+pub(crate) fn go_on(cx: &mut App) {
+    request_now(QuitFrom::MainWindow, cx);
 }
 
 /// The user kept the app open, or the question could not show.
 pub(crate) fn cancel(cx: &mut App) {
     set_phase(Phase::Idle, cx);
+    crate::omp::quit_cancelled(cx);
+    crate::mailcraft::quit_cancelled(cx);
     #[cfg(target_os = "macos")]
     crate::mac_terminate::reply(false, cx);
 }
@@ -222,8 +266,9 @@ fn current_step(cx: &App) -> Step {
     step(phase(cx), state.in_call(), load_confirm(&state.store))
 }
 
-/// True when a quit now would not quit right away (question, or hang-up running).
-/// Callers that would otherwise quit themselves call [`request`] instead.
+/// True when a quit now would not quit right away (question, or hang-up running), so that its
+/// window should come forward. Waiting for MailCraft is not one of them: it shows itself when it
+/// takes long. Callers that would otherwise quit themselves call [`request`] instead.
 pub fn would_ask(cx: &App) -> bool {
     current_step(cx) != Step::QuitNow || crate::omp::quit_would_ask(cx)
 }

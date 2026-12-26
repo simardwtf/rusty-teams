@@ -23,7 +23,15 @@ mod transcript_view;
 mod workspace;
 
 pub use panel::OmpPanel;
-pub use quit_guard::{ask_before_quit, would_ask as quit_would_ask};
+#[cfg(test)]
+pub(crate) use quit_guard::answer_for_test;
+pub use quit_guard::{
+    ask_before_quit, cancelled as quit_cancelled, close_before_leaving, would_ask as quit_would_ask,
+};
+#[cfg(test)]
+pub(crate) use workspace::QuitPhase;
+#[cfg(all(test, unix))]
+pub(crate) use workspace::tests::{give_host, takes_session};
 pub use workspace::{OmpWorkspace, workspace};
 
 /// Layout-guard tags. The panel takes the place of the conversation island,

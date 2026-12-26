@@ -24,7 +24,7 @@ pub(crate) use self::panel::{PAGE_TAG, SETUP_BUTTON_TAG, SETUP_TAG};
 pub use self::panel::{WardenPanel, WardenPanelEvent};
 use crate::app_state::AppState;
 use crate::i18n::tr;
-use crate::surface::SurfacePage;
+use crate::surface::{Kind, SurfacePage};
 use crate::views::app_hooks::WardenHooks;
 
 /// The server address, in a small file beside the profile. It is not in the cache database:
@@ -131,6 +131,7 @@ impl Warden {
         let for_start = address.clone();
         let page = cx.new(|cx| {
             SurfacePage::new(
+                Kind::Web,
                 move || {
                     if !browser_present() {
                         return Err(tr("warden.no_browser"));

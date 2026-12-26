@@ -129,7 +129,13 @@ impl Session {
         spawn_pump(control_receiver, picture_receiver, public);
         let (commands, command_receiver) = mpsc::unbounded_channel();
         let quiet = Arc::new(AtomicBool::new(false));
-        let frames = spawn_frames(&running.pipe, &page.session, picture, quiet.clone());
+        let frames = spawn_frames(
+            &running.pipe,
+            &page.session,
+            config.scale,
+            picture,
+            quiet.clone(),
+        );
         let calls = spawn_ordered_calls(&running.pipe, &page.session);
         let (internal, internal_receiver) = mpsc::unbounded_channel();
         let actor = Actor {
@@ -638,10 +644,12 @@ fn viewport_calls(
 
 /// Decodes screencast frames in order into a queue of one, and acknowledges each one only once
 /// it is in the queue: a slow consumer slows the browser instead of piling up pictures, and
-/// never holds back the control events, which have a queue of their own.
+/// never holds back the control events, which have a queue of their own. Every picture has the
+/// scale the browser started with: it keeps that while it runs, whatever the window's does.
 fn spawn_frames(
     pipe: &PipeConnection,
     session: &str,
+    scale: f32,
     pictures: mpsc::Sender<Frame>,
     quiet: Arc<AtomicBool>,
 ) -> mpsc::UnboundedSender<(i64, String)> {
@@ -651,7 +659,7 @@ fn spawn_frames(
     tokio::spawn(async move {
         while let Some((ack, data)) = receiver.recv().await {
             if !quiet.load(Ordering::Relaxed) {
-                let decoded = tokio::task::spawn_blocking(move || decode_png(&data)).await;
+                let decoded = tokio::task::spawn_blocking(move || decode_png(&data, scale)).await;
                 // The decode takes a while; the session may have ended meanwhile.
                 if let Ok(Some(frame)) = decoded
                     && !quiet.load(Ordering::Relaxed)
@@ -731,7 +739,7 @@ fn spawn_ordered_calls(
     sender
 }
 
-fn decode_png(data: &str) -> Option<Frame> {
+fn decode_png(data: &str, scale: f32) -> Option<Frame> {
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(data)
         .ok()?;
@@ -760,6 +768,7 @@ fn decode_png(data: &str) -> Option<Frame> {
     Some(Frame {
         width: info.width,
         height: info.height,
+        scale,
         bgra,
     })
 }

@@ -1,5 +1,5 @@
-//! The MailCraft item under the rail's apps: MailCraft has no panel in Teams, so a click starts
-//! it (or brings its window forward) instead of opening a tab.
+//! MailCraft in the rail. Where it opens inside Teams it is a tab like the others. Elsewhere it is
+//! the item under the rail's apps: a click starts it (or brings its window forward).
 
 use app_ui_kit::layout::RAIL_ITEM_WIDTH;
 use gpui_kit::assets::IconName;
@@ -9,6 +9,7 @@ use gpui_kit::*;
 use super::service::MailCraftService;
 use crate::i18n::{tr, tr_with};
 use crate::theme;
+use crate::views::app_hooks::MailCraftRailTab;
 use crate::views::widgets::{RAIL_BADGE, badge_pill, icon};
 
 pub const LAUNCHER_TAG: &str = "shell/islands/rail/mailcraft";
@@ -22,14 +23,26 @@ const LABEL_HEIGHT: f32 = 12.;
 /// With the rail's 2 px gap, 8 px between the apps and the launcher.
 const SEPARATION: f32 = 6.;
 
-/// The launcher, or an empty element while the "Show in rail" setting hides it.
+/// What the rail shows of the tab; `None` while the launcher stands in the rail, or nothing.
+pub fn rail_tab(cx: &App) -> Option<MailCraftRailTab> {
+    let mailcraft = MailCraftService::get(cx)?;
+    let mailcraft = mailcraft.read(cx);
+    let (model, settings) = (mailcraft.model(), mailcraft.settings());
+    (mailcraft.opens_inside() && model.show_launcher(settings.rail)).then(|| MailCraftRailTab {
+        unread: model.badge(settings),
+        attention: mailcraft.wants_attention(),
+    })
+}
+
+/// The launcher, or an empty element while the "Show in rail" setting hides it or MailCraft is a
+/// tab.
 pub fn rail_launcher(cx: &App) -> AnyElement {
     let Some(mailcraft) = MailCraftService::get(cx) else {
         return div().into_any_element();
     };
     let mailcraft = mailcraft.read(cx);
     let (model, settings) = (mailcraft.model(), mailcraft.settings());
-    if !model.show_launcher(settings.rail) {
+    if !model.show_launcher(settings.rail) || mailcraft.opens_inside() {
         return div().into_any_element();
     }
     let count = model.unread.unwrap_or_default().to_string();

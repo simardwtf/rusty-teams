@@ -206,6 +206,8 @@ fn main() {
         Some(calling::vaapi_probe::PROBE_FLAG) => {
             calling::vaapi_probe::run_child(raw.next().as_deref());
         }
+        #[cfg(target_os = "linux")]
+        Some(hidden_desktop::HELPER_FLAG) => hidden_desktop::run_child(),
         _ => {}
     }
     let arguments = match parse_arguments(std::env::args().skip(1)) {

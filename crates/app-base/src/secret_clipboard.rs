@@ -5,6 +5,7 @@
 //! managers use to skip history. The text itself is never logged and the
 //! clear timer keeps only a SHA-256 of it.
 
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
@@ -23,6 +24,69 @@ pub enum Protection {
     Marked,
     /// The marked copy could not be made; nothing was copied.
     Unavailable,
+}
+
+/// The newest secret this app put on the clipboard, marked or not, until it is cleared.
+#[derive(Default)]
+struct Copied(Mutex<Option<CopiedSecret>>);
+
+struct CopiedSecret {
+    /// As [`ClearTimer`] knows it.
+    digest: [u8; 32],
+    /// As GPUI reads it back: with Unix line ends.
+    read_back: [u8; 32],
+}
+
+static COPIED: Copied = Copied(Mutex::new(None));
+
+impl Copied {
+    fn remember(&self, text: &str) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(CopiedSecret {
+            digest: text_digest(text),
+            read_back: text_digest(&text.replace("\r\n", "\n")),
+        });
+    }
+
+    fn is(&self, text: &str) -> bool {
+        let copied = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        copied.as_ref().is_some_and(|copied| {
+            let found = text_digest(text);
+            found == copied.digest || found == copied.read_back
+        })
+    }
+
+    fn forget(&self, timer: &ClearTimer) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take_if(|copied| copied.digest == timer.digest);
+    }
+}
+
+/// Remembers a secret this app put on the clipboard without the mark. [`copy_secret`] remembers
+/// its own.
+pub fn remember_copied(text: &str) {
+    COPIED.remember(text);
+}
+
+/// Whether `text` is the secret this app copied last and has not cleared yet.
+pub fn is_copied_secret(text: &str) -> bool {
+    COPIED.is(text)
+}
+
+/// The secret `timer` was started for is no longer on the clipboard.
+pub fn forget_copied(timer: &ClearTimer) {
+    COPIED.forget(timer);
+}
+
+/// Whether what the clipboard offers is marked as a secret. Only the offer is looked at, which
+/// the compositor knows: its owner is not asked, and a password given out once is not used up.
+#[cfg(target_os = "linux")]
+pub fn offer_is_marked() -> bool {
+    use wl_clipboard_rs::paste::{ClipboardType, Seat, get_mime_types};
+
+    get_mime_types(ClipboardType::Regular, Seat::Unspecified)
+        .is_ok_and(|offered| offered.contains(HINT_MIME))
 }
 
 /// The (MIME type, bytes) pairs offered for a secret copy.
@@ -52,7 +116,10 @@ pub fn copy_secret(text: &str) -> Protection {
         })
         .collect();
     match Options::new().copy_multi(sources) {
-        Ok(()) => Protection::Marked,
+        Ok(()) => {
+            remember_copied(text);
+            Protection::Marked
+        }
         Err(error) => {
             log::warn!("secret clipboard copy failed: {error}");
             Protection::Unavailable
@@ -116,7 +183,11 @@ pub fn clear_secret_if_unchanged(timer: &ClearTimer) -> ClearOutcome {
         Err(_) => Err(()),
     };
     let clear = || copy::clear(copy::ClipboardType::Regular, copy::Seat::All).map_err(|_| ());
-    decide_clear(timer, read, clear)
+    let outcome = decide_clear(timer, read, clear);
+    if outcome != ClearOutcome::Unavailable {
+        forget_copied(timer);
+    }
+    outcome
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -229,6 +300,22 @@ mod tests {
             decide_clear(&timer(), || Ok(Some("hunter2".to_owned())), || Err(())),
             ClearOutcome::Unavailable
         );
+    }
+
+    #[test]
+    fn a_copied_secret_is_known_until_it_is_cleared() {
+        let copied = Copied::default();
+        assert!(!copied.is("hunter2"));
+        copied.remember("hunter2");
+        assert!(copied.is("hunter2"));
+        assert!(!copied.is("something else"));
+        // A newer one replaces it, and the older one's timer does not touch that.
+        copied.remember("two\r\nlines");
+        assert!(!copied.is("hunter2"));
+        copied.forget(&timer());
+        assert!(copied.is("two\nlines"), "as it is read back");
+        copied.forget(&ClearTimer::new(text_digest("two\r\nlines")));
+        assert!(!copied.is("two\nlines"));
     }
 
     #[test]

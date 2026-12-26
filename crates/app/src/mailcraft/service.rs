@@ -3,8 +3,12 @@
 //!
 //! Detection runs at start-up and on demand. The unread count is read every 60 s, and only while
 //! the main window has the focus and MailCraft's control key file exists: no key file, no
-//! connection. Nothing here starts MailCraft except a user's click, and the demo neither starts
-//! nor reaches one. It also holds the staging folder "Email this file" copies downloads into,
+//! connection. Where MailCraft can be shown inside Teams, every start goes to `tab`, which also
+//! starts it without a click: when the tab is on screen for the first time, and when a tab that
+//! waits for the mailbox finds it free. Elsewhere, and with that switched off, only a user's click
+//! starts it, in a window of its own. The demo neither starts nor reaches one.
+//!
+//! It also holds the staging folder "Email this file" copies downloads into,
 //! and sweeps copies a crash left behind once at start-up. In the Flatpak build of Teams,
 //! whose sandbox neither sees nor starts the host's MailCraft, nothing is looked for.
 
@@ -16,16 +20,16 @@ use mailcraft_link::{Capabilities, ControlClient, ControlError, Install, Staging
 use store::Store;
 
 use super::email_file::{self, notice};
+use super::engine::{self, Support};
 use super::settings_page::SettingsPage;
+use super::tab::Tab;
+use super::world::{RealWorld, World};
 use super::{Availability, MailCraftModel, MailCraftSettings, Reach, demo, launcher, setup_card};
 use crate::i18n::tr_with;
 use crate::notice::short_error;
 use crate::views::app_hooks::MailCraftHooks;
 
 const POLL_INTERVAL: Duration = Duration::from_secs(60);
-/// MailCraft writes its key file well within a second of starting.
-const KEY_WAIT: Duration = Duration::from_secs(10);
-pub(super) const OPEN_WAIT: Duration = Duration::from_secs(60);
 /// A staged copy lives for seconds; an older one is left over from a crash.
 const SWEEP_AGE: Duration = Duration::from_secs(60 * 60);
 const STAGING_FOLDER: &str = "mailcraft-outgoing";
@@ -42,26 +46,42 @@ impl MailCraftService {
 }
 
 pub fn install(store: Arc<Store>, demo: bool, cx: &mut App) {
-    let staging = if demo { None } else { staging() };
-    let sandboxed = !demo && mailcraft_link::in_flatpak_sandbox();
-    install_with(store, demo, staging, sandboxed, cx);
+    let parts = Parts {
+        store,
+        demo,
+        staging: if demo { None } else { staging() },
+        sandboxed: !demo && mailcraft_link::in_flatpak_sandbox(),
+        support: engine::support(),
+        world: Arc::new(RealWorld),
+    };
+    install_with(parts, cx);
 }
 
-/// `install` with the staging folder given, and whether Teams runs in a Flatpak sandbox.
-pub(crate) fn install_with(
-    store: Arc<Store>,
-    demo: bool,
-    staging: Option<Staging>,
-    sandboxed: bool,
-    cx: &mut App,
-) -> Entity<MailCraft> {
-    let mailcraft = cx.new(|cx| MailCraft::new(store, demo, staging, sandboxed, cx));
+/// What the service is made of; a test brings its own.
+pub(crate) struct Parts {
+    pub store: Arc<Store>,
+    pub demo: bool,
+    pub staging: Option<Staging>,
+    /// Teams runs in a Flatpak sandbox.
+    pub sandboxed: bool,
+    /// What the tab runs on; `None` where MailCraft only has a window of its own.
+    pub support: Option<Support>,
+    pub world: Arc<dyn World>,
+}
+
+pub(crate) fn install_with(parts: Parts, cx: &mut App) -> Entity<MailCraft> {
+    let mailcraft = cx.new(|cx| MailCraft::new(parts, cx));
     cx.set_global(MailCraftService(mailcraft.clone()));
     cx.set_global(MailCraftHooks {
         rail_launcher: launcher::rail_launcher,
         settings_page: || SettingsPage.into_any_element(),
         email_offered: email_file::email_offered,
         email_file: email_file::email_file,
+        rail_tab: launcher::rail_tab,
+        tab_offered: |cx| {
+            MailCraftService::get(cx).is_some_and(|mailcraft| mailcraft.read(cx).tab_offered())
+        },
+        open: super::open,
     });
     mailcraft
 }
@@ -124,24 +144,44 @@ pub struct MailCraft {
     /// Where "Email this file" stages downloads; `None` in the demo and without a data folder.
     staging: Option<Staging>,
     /// A start with the control channel wrote no key file: the evidence for `Reach::NoControl`.
-    started_without_control: bool,
+    pub(super) started_without_control: bool,
     /// Bumped by every detection, so an older answer is dropped.
     detection: u64,
     /// Bumped by every probe, so only the newest answer counts.
     probe: u64,
     after_detect: AfterDetect,
+    pub(super) world: Arc<dyn World>,
+    /// MailCraft inside Teams, where this computer can do that.
+    pub(super) tab: Option<Tab>,
     _poller: Option<Task<()>>,
 }
 
 impl MailCraft {
-    fn new(
-        store: Arc<Store>,
-        demo: bool,
-        staging: Option<Staging>,
-        sandboxed: bool,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let settings = MailCraftSettings::load(&store);
+    fn new(parts: Parts, cx: &mut Context<Self>) -> Self {
+        let Parts {
+            store,
+            demo,
+            staging,
+            sandboxed,
+            support,
+            world,
+        } = parts;
+        let mut settings = MailCraftSettings::load(&store);
+        let several_cards = support
+            .as_ref()
+            .is_some_and(|support| support.several_cards);
+        if several_cards && !MailCraftSettings::inside_chosen(&store) {
+            settings.inside = false;
+        }
+        if support.is_some() {
+            cx.on_app_quit(|this, _| {
+                if let Some(tab) = &mut this.tab {
+                    tab.remove_demo_home();
+                }
+                async {}
+            })
+            .detach();
+        }
         let mut mailcraft = MailCraft {
             store,
             demo,
@@ -158,6 +198,8 @@ impl MailCraft {
             detection: 0,
             probe: 0,
             after_detect: AfterDetect::Nothing,
+            world,
+            tab: support.map(Tab::new),
             _poller: None,
         };
         if !demo {
@@ -212,6 +254,18 @@ impl MailCraft {
         Some(ControlClient::new(self.settings.port, &folder))
     }
 
+    /// The port MailCraft is started with, unless the control channel is switched off.
+    pub(super) fn control_port(&self) -> Option<u16> {
+        self.settings
+            .launch_with_control
+            .then_some(self.settings.port)
+    }
+
+    /// A client for a start with the control channel.
+    pub(super) fn control_client(&self) -> Option<ControlClient> {
+        self.control_port().and(self.client())
+    }
+
     pub fn needs_setup(&self) -> bool {
         matches!(
             self.model.availability,
@@ -221,6 +275,7 @@ impl MailCraft {
 
     /// "Check again": detects MailCraft anew.
     pub fn check_again(&mut self, cx: &mut Context<Self>) {
+        self.demo_checks_again(cx);
         self.detect(AfterDetect::Nothing, cx);
     }
 
@@ -238,6 +293,9 @@ impl MailCraft {
         self.settings.save(&self.store);
         cx.notify();
         cx.refresh_windows();
+        if previous.inside != self.settings.inside {
+            self.inside_changed(cx);
+        }
         if self.demo {
             return;
         }
@@ -280,8 +338,13 @@ impl MailCraft {
     }
 
     /// Starts MailCraft with its control channel (unless the setting is off). A MailCraft that
-    /// already runs takes the start over and brings its window forward.
+    /// already runs takes the start over and brings its window forward. Inside Teams, the tab
+    /// opens instead.
     pub fn start(&mut self, cx: &mut Context<Self>) {
+        if self.opens_inside() {
+            self.open_inside(cx);
+            return;
+        }
         // The demo starts nothing.
         if self.demo {
             return;
@@ -307,45 +370,49 @@ impl MailCraft {
     /// launcher's click and "Email this file" start it this way. A key file that outlived an
     /// earlier MailCraft does not count: the start must write a new key.
     pub(crate) fn launch(&mut self, cx: &mut Context<Self>) -> Task<Started> {
+        if self.opens_inside() {
+            return self.launch_inside(cx);
+        }
         let Some(install) = self.install().cloned() else {
             return Task::ready(Started::Failed);
         };
-        let control = self
-            .settings
-            .launch_with_control
-            .then_some(self.settings.port);
-        let client = control.and(self.client());
+        self.open_window(install, Vec::new(), cx)
+    }
+
+    /// The start in a window of its own, with a message for each link.
+    pub(super) fn open_window(
+        &mut self,
+        install: Install,
+        links: Vec<String>,
+        cx: &mut Context<Self>,
+    ) -> Task<Started> {
+        let control = self.control_port();
+        let client = self.control_client();
         self.started_without_control = false;
         let marked = client.clone();
+        let world = self.world.clone();
         let started = cx.background_spawn(async move {
-            let mark = marked.as_ref().map(ControlClient::key_mark);
-            mailcraft_link::launch(&install, control).map(|()| mark)
+            let mark = marked.as_ref().map(|client| world.key_mark(client));
+            world.open_window(&install, control, &links).map(|()| mark)
         });
         cx.spawn(async move |this, cx| {
             let mark = match started.await {
                 Ok(mark) => mark,
                 Err(error) => {
-                    log::warn!("MailCraft did not start: {error}");
-                    let detail = short_error(&error);
-                    let text = tr_with("mailcraft.start_failed", &[("detail", detail.as_str())]);
-                    let after = AfterDetect::SetupCardIfUnusable(Some(text));
-                    this.update(cx, |this, cx| this.detect(after, cx)).ok();
+                    this.update(cx, |this, cx| this.did_not_open(&error, cx))
+                        .ok();
                     return Started::Failed;
                 }
             };
             let (Some(client), Some(mark)) = (client, mark) else {
                 return Started::WithoutControl;
             };
-            let opened = crate::runtime::spawn(async move {
-                if !client.wait_key(&mark, KEY_WAIT).await {
-                    return None;
-                }
-                // The control channel answers "still opening" until the mailbox is read.
-                Some(client.wait_open(OPEN_WAIT).await)
-            })
-            .await
-            .ok()
-            .flatten();
+            let Ok(opened) =
+                this.read_with(cx, |this, _| this.world.opened(client, Arc::new(mark)))
+            else {
+                return Started::Failed;
+            };
+            let opened = opened.await;
             if let Some(Err(error)) = &opened {
                 log::debug!("MailCraft did not open: {error}");
             }
@@ -359,6 +426,15 @@ impl MailCraft {
                 None => Started::WithoutControl,
             }
         })
+    }
+
+    /// A start failed: detection runs again, then the setup card opens if MailCraft is gone, and
+    /// a toast with the error if it is still there.
+    pub(super) fn did_not_open(&mut self, error: &std::io::Error, cx: &mut Context<Self>) {
+        log::warn!("MailCraft did not start: {error}");
+        let detail = short_error(error);
+        let text = tr_with("mailcraft.start_failed", &[("detail", detail.as_str())]);
+        self.detect(AfterDetect::SetupCardIfUnusable(Some(text)), cx);
     }
 
     /// The `mailto:` hand-off did not start MailCraft, and its toast is up: detection runs again
@@ -388,13 +464,9 @@ impl MailCraft {
             self.after_detect = after;
         }
         self.started_without_control = false;
-        let path = self.settings.path.clone();
-        let found =
-            crate::runtime::spawn(async move { mailcraft_link::detect(path.as_deref()).await });
+        let found = self.world.detect(self.settings.path.clone());
         cx.spawn(async move |this, cx| {
-            let Ok(result) = found.await else {
-                return;
-            };
+            let result = found.await;
             this.update(cx, |this, cx| this.detected(detection, result, cx))
                 .ok();
         })
@@ -440,7 +512,16 @@ impl MailCraft {
         }
         if installed {
             self.probe(cx);
+            // The tab was open before MailCraft was found.
+            self.start_if_on_screen(cx);
         }
+    }
+
+    /// Detection answers that MailCraft is gone, at a moment the test picks.
+    #[cfg(test)]
+    pub(super) fn lose_install(&mut self, cx: &mut Context<Self>) {
+        let gone = Err(mailcraft_link::DetectError::NotFound);
+        self.detected(self.detection, gone, cx);
     }
 
     /// Every 60 s while the main window has the focus.
@@ -452,7 +533,7 @@ impl MailCraft {
     }
 
     /// Reads the reach and the unread count again. Connects only when the key file exists.
-    fn probe(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn probe(&mut self, cx: &mut Context<Self>) {
         self.probe += 1;
         let probe = self.probe;
         let client = self.client();
@@ -462,12 +543,11 @@ impl MailCraft {
         };
         let badge = self.settings.badge;
         let started_without_control = self.started_without_control;
-        let answer =
-            crate::runtime::spawn(reach_now(client, known, badge, started_without_control));
+        let answer = self
+            .world
+            .reach(client, known, badge, started_without_control);
         cx.spawn(async move |this, cx| {
-            let Ok((reach, unread)) = answer.await else {
-                return;
-            };
+            let (reach, unread) = answer.await;
             this.update(cx, |this, cx| {
                 let installed = matches!(this.model.availability, Availability::Installed { .. });
                 if probe != this.probe || !installed {
@@ -488,7 +568,7 @@ impl MailCraft {
 
 /// What answers on the control port now, and the Inbox unread count when `want_unread`.
 /// Without a key file nothing connects. Capabilities already `known` are not asked again.
-async fn reach_now(
+pub(super) async fn reach_now(
     client: Option<ControlClient>,
     known: Option<Capabilities>,
     want_unread: bool,
@@ -567,8 +647,20 @@ pub(super) mod tests {
     use mailcraft_link::{ControlClient, key_path, settings_dir};
     use store::Store;
 
-    use super::{AfterDetect, MailCraft, Next, next_after, reach_now};
+    use super::{AfterDetect, MailCraft, Next, Parts, RealWorld, next_after, reach_now};
     use crate::mailcraft::{Availability, EmailLevel, MailCraftSettings, RailMode, Reach};
+
+    /// The real MailCraft of a test's own, in a window of its own.
+    fn parts(store: Arc<Store>, sandboxed: bool) -> Parts {
+        Parts {
+            store,
+            demo: false,
+            staging: None,
+            sandboxed,
+            support: None,
+            world: Arc::new(RealWorld),
+        }
+    }
 
     /// The poller's promise: no key file, no connection, whatever the evidence says.
     #[tokio::test]
@@ -648,7 +740,7 @@ pub(super) mod tests {
             ..MailCraftSettings::default()
         }
         .save(&store);
-        let mailcraft = cx.new(|cx| MailCraft::new(store, false, None, true, cx));
+        let mailcraft = cx.new(|cx| MailCraft::new(parts(store, true), cx));
         cx.run_until_parked();
         mailcraft.update(cx, |mailcraft, cx| {
             mailcraft.check_again(cx);
@@ -839,7 +931,7 @@ pub(super) mod tests {
             ..MailCraftSettings::default()
         }
         .save(&store);
-        let mailcraft = cx.new(|cx| MailCraft::new(store, false, None, false, cx));
+        let mailcraft = cx.new(|cx| MailCraft::new(parts(store, false), cx));
         assert!(
             wait_until(cx, &mailcraft, Duration::from_secs(15), |mailcraft| {
                 matches!(

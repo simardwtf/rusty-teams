@@ -138,6 +138,7 @@ Expect dropped audio or video, failed joins and crashes. For an important call, 
 - Guest orgs: switch between your home and guest tenants, with unread counts
 - Single instance, tray icon
 - MailCraft (separate install): rail launcher, unread badge and "Email this file" on chat files, tested with MailCraft 0.18.0 on Linux; not available in the Flatpak build of Teams, whose sandbox cannot reach the host's MailCraft
+- On Linux the installed MailCraft opens in a tab of the Teams window ([ADR 0064](docs/decisions/0064-mailcraft-on-a-hidden-desktop.md)); Settings > MailCraft > Show MailCraft inside Rusty Teams brings its own window back. A Flatpak MailCraft always has its own window
 
 </details>
 

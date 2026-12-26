@@ -33,10 +33,12 @@ serde.workspace = true
 serde_json.workspace = true
 session.workspace = true
 store.workspace = true
+surface.workspace = true
 tempfile.workspace = true
 teams-core.workspace = true
 tokio.workspace = true
 url.workspace = true
+arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }
 base64.workspace = true
 ring = "0.17"
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "webp"] }

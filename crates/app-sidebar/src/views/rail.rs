@@ -233,7 +233,12 @@ impl RailView {
         let tab = item.tab;
         let sidebar = self.sidebar.clone();
         item_element(item, active)
-            .on_click(move |_, _, cx| {
+            .on_click(move |_, window, cx| {
+                // A click on MailCraft also starts it again after it was closed.
+                if tab == SidebarTab::MailCraft {
+                    app_hooks::open_mailcraft(window, cx);
+                    return;
+                }
                 sidebar.update(cx, |sidebar, cx| sidebar.open_tab(tab, cx));
             })
             .into_any_element()
@@ -307,6 +312,21 @@ fn warden_item() -> RailItem {
     }
 }
 
+/// MailCraft, last, where it opens inside Teams. A dot says that it wants to be looked at.
+fn mailcraft_item(tab: app_hooks::MailCraftRailTab) -> RailItem {
+    RailItem {
+        tab: SidebarTab::MailCraft,
+        label: tr("mailcraft.rail_label"),
+        shortcut_label: "",
+        icon: IconName::Mail,
+        badge: match tab.unread {
+            _ if tab.attention => RailBadge::Dot,
+            Some(unread) => RailBadge::Count(unread),
+            None => RailBadge::None,
+        },
+    }
+}
+
 impl Render for RailView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let active = self.sidebar.read(cx).tab();
@@ -356,6 +376,9 @@ impl Render for RailView {
         });
         if app_hooks::warden_configured(cx) {
             items.push(warden_item());
+        }
+        if let Some(tab) = app_hooks::mailcraft_rail_tab(cx) {
+            items.push(mailcraft_item(tab));
         }
         // Also an app a shortcut opens comes into view.
         if self.revealed != Some(active) {
@@ -432,6 +455,19 @@ mod tests {
         assert_eq!(calendar.label, "Calendrier");
         assert!(tooltip_text(chat).starts_with("Conversation"));
         assert!(tooltip_text(calendar).starts_with("Calendrier"));
+    }
+
+    #[test]
+    fn mailcraft_shows_its_unread_count_and_a_dot_when_it_wants_attention() {
+        let _guard = crate::i18n::locale_test_lock();
+        apply_locale("en");
+        let badge = |unread, attention| {
+            super::mailcraft_item(super::app_hooks::MailCraftRailTab { unread, attention }).badge
+        };
+        assert_eq!(badge(None, false), RailBadge::None);
+        assert_eq!(badge(Some(3), false), RailBadge::Count(3));
+        assert_eq!(badge(Some(3), true), RailBadge::Dot);
+        assert_eq!(badge(None, true), RailBadge::Dot);
     }
 
     #[test]
