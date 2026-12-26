@@ -22,6 +22,9 @@ rustix = { version = "1", features = ["event", "fs", "mm", "net", "process"] }
 # Nothing here links a system library that Teams does not link already.
 smithay = { version = "0.7.1", default-features = false, features = ["backend_drm", "desktop", "renderer_gl", "wayland_frontend"] }
 surface.workspace = true
+# Only for the feature: with it a program may have more waiting for it than a page of memory. The
+# server stays the one written in Rust; nothing of libwayland comes in.
+wayland-server = { version = "0.31.13", features = ["libwayland_1_23"] }
 tempfile.workspace = true
 thiserror.workspace = true
 tokio.workspace = true

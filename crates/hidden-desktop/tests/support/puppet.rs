@@ -405,6 +405,8 @@ impl Puppet {
             }
             // leave MILLISECONDS, once it is asked to close
             "leave" => self.leaving = Some(Duration::from_millis(number(1) as u64)),
+            // Nothing of the desktop is read meanwhile.
+            "sleep" => std::thread::sleep(Duration::from_millis(number(1) as u64)),
             "exit" => std::process::exit(name.parse().expect(line)),
             "die" => {
                 // SAFETY: ends this process, nothing else.

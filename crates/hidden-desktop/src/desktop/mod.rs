@@ -87,6 +87,13 @@ const JUST_OPENED: Duration = Duration::from_secs(1);
 /// one: Teams does.
 const REPEAT_DELAY: i32 = 600;
 const REPEAT_RATE: i32 = 0;
+/// What may wait for a program that does not read, in bytes. The library ends the connection of one
+/// that has more, and moving the mouse over a busy MailCraft for a second is more than the 4 KiB it
+/// allows by itself.
+const MOST_WAITING: usize = 1024 * 1024;
+/// Until it is tried again to pass on the rest of that. A program that reads again may need the rest
+/// before it says anything that would wake this process.
+const LEFT_WAIT: Duration = Duration::from_millis(10);
 /// How long Teams may take to hear the last word.
 const LAST_WORD: Duration = Duration::from_secs(1);
 
@@ -251,6 +258,8 @@ pub(super) struct Desktop {
     owed: bool,
     pace: Pace,
     turns: u64,
+    /// When to try again to pass on what a program had no room for.
+    left: Option<Instant>,
 
     /// It holds the way in for programs, and goes before Teams hears of the end.
     folder: Option<TempDir>,
@@ -293,6 +302,7 @@ impl Desktop {
             EventLoop::try_new().map_err(|error| failed(error.into()))?;
         let display = Display::<Desktop>::new().map_err(|error| failed(io::Error::other(error)))?;
         let handle = display.handle();
+        handle.set_default_max_buffer_size(MOST_WAITING);
         let teams = Teams::listen(socket, &events.handle()).map_err(failed)?;
         listen(display, &way_in, &outside, &events.handle()).map_err(failed)?;
 
@@ -387,6 +397,7 @@ impl Desktop {
             owed: false,
             pace: Pace::default(),
             turns: 0,
+            left: None,
             folder: Some(folder),
         };
         desktop.describe_output();
@@ -401,8 +412,7 @@ impl Desktop {
     fn run(mut self, mut events: EventLoop<'static, Desktop>) {
         let ended = loop {
             self.turn();
-            // A program that does not listen is let go by the library.
-            let _ = self.display.flush_clients();
+            self.pass_on();
             if let Err(error) = events.dispatch(self.rest(), &mut self) {
                 log::error!("the hidden desktop cannot go on: {error}");
                 return;
@@ -419,6 +429,20 @@ impl Desktop {
         while !self.teams.has_heard() && Instant::now() < end {
             let _ = events.dispatch(Some(end - Instant::now()), &mut self);
         }
+    }
+
+    /// Puts into the sockets of the programs what fits.
+    fn pass_on(&mut self) {
+        let mut backend = self.display.backend_handle();
+        let mut programs = Vec::new();
+        backend.with_all_clients(|program| programs.push(program));
+        let mut left = false;
+        for program in programs {
+            // Every other error is of a program that goes, which is noticed where it is read.
+            let passed = backend.flush(Some(program));
+            left |= passed.is_err_and(|error| error.kind() == io::ErrorKind::WouldBlock);
+        }
+        self.left = left.then(|| Instant::now() + LEFT_WAIT);
     }
 
     /// What Teams says.
@@ -509,7 +533,7 @@ impl Desktop {
 
     /// How long nothing has to be done unless something happens.
     fn rest(&self) -> Option<Duration> {
-        let next = [self.due(), self.rebuild.next, self.closing.due()]
+        let next = [self.due(), self.rebuild.next, self.closing.due(), self.left]
             .into_iter()
             .flatten()
             .min()?;
