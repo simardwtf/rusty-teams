@@ -3,6 +3,7 @@
 use std::io;
 use std::os::fd::OwnedFd;
 use std::os::unix::process::CommandExt as _;
+use std::path::Path;
 use std::process::{Command, Stdio};
 
 use rustix::process::{Pid, PidfdFlags, WaitOptions, WaitStatus, pidfd_open, wait};
@@ -27,7 +28,9 @@ impl Running {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            // What a terminal sends to Teams is not for the program.
+            // Not where Teams was started: that folder may be on a disk the user wants to eject.
+            .current_dir(home(program))
+            // It gets no signal that is meant for this process.
             .process_group(0)
             .spawn()?;
         let pid = Pid::from_child(&child);
@@ -53,6 +56,14 @@ impl Running {
         }
         ended
     }
+}
+
+/// The folder a program is started in from the menu of a desktop.
+fn home(program: &Program) -> &Path {
+    let mut env = program.env.iter().rev();
+    let home = env.find(|(name, _)| name == "HOME");
+    let home = home.map(|(_, home)| Path::new(home));
+    home.filter(|home| home.is_dir()).unwrap_or(Path::new("/"))
 }
 
 fn how(status: WaitStatus) -> Ended {

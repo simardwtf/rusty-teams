@@ -47,24 +47,44 @@ pub fn helper() -> Helper {
     Helper::At(env!("CARGO_BIN_EXE_hidden-desktop").into())
 }
 
+/// The socket a puppet reports to.
+pub struct Strings {
+    listener: UnixListener,
+    folder: tempfile::TempDir,
+}
+
+impl Strings {
+    pub fn new() -> Strings {
+        let folder = tempfile::tempdir().expect("a folder");
+        let listener = UnixListener::bind(folder.path().join("strings")).expect("a socket");
+        Strings { listener, folder }
+    }
+
+    pub fn path(&self) -> PathBuf {
+        self.folder.path().join("strings")
+    }
+}
+
+/// A puppet on a hidden desktop that reports to this socket.
+pub fn config(strings: &Path, size: Size) -> Config {
+    let mut env: Vec<_> = std::env::vars_os().collect();
+    env.push((puppet::STRINGS.into(), strings.into()));
+    Config {
+        helper: helper(),
+        program: Program {
+            path: std::env::current_exe().expect("this program"),
+            args: ["puppet", "--exact", "--nocapture"].map(Into::into).into(),
+            env,
+        },
+        size,
+    }
+}
+
 impl Stage {
     /// `None` when this machine cannot draw at all, which is said on the test's output.
     pub async fn open(size: Size) -> Option<Stage> {
-        let strings = tempfile::tempdir().expect("a folder");
-        let path = strings.path().join("strings");
-        let listener = UnixListener::bind(&path).expect("a socket");
-        let mut env: Vec<_> = std::env::vars_os().collect();
-        env.push((puppet::STRINGS.into(), path.into()));
-        let config = Config {
-            helper: helper(),
-            program: Program {
-                path: std::env::current_exe().expect("this program"),
-                args: ["puppet", "--exact", "--nocapture"].map(Into::into).into(),
-                env,
-            },
-            size,
-        };
-        let (session, events) = match Session::start(config).await {
+        let strings = Strings::new();
+        let (session, events) = match Session::start(config(&strings.path(), size)).await {
             Ok(started) => started,
             Err(StartError::NoGraphics) => {
                 println!("SKIPPED: there is no EGL device on this machine");
@@ -72,6 +92,16 @@ impl Stage {
             }
             Err(error) => panic!("{error}"),
         };
+        Some(Stage::with(Some(session), events, strings).await)
+    }
+
+    /// Waits for a puppet that was started with [`config`], here or by another process.
+    pub async fn with(
+        session: Option<Session>,
+        events: mpsc::Receiver<Event>,
+        strings: Strings,
+    ) -> Stage {
+        let Strings { listener, folder } = strings;
         let (puppet, _) = timeout(LIMIT, listener.accept())
             .await
             .expect("the puppet starts")
@@ -89,18 +119,18 @@ impl Stage {
         });
         tokio::spawn(pass_on(reader, lines));
         let mut stage = Stage {
-            session: Some(session),
+            session,
             events,
             puppet: writer,
             lines: received,
             past: Vec::new(),
             display: PathBuf::new(),
             offered: String::new(),
-            _strings: strings,
+            _strings: folder,
         };
         stage.display = stage.hears("display ").await["display ".len()..].into();
         stage.offered = stage.hears("offered ").await["offered ".len()..].into();
-        Some(stage)
+        stage
     }
 
     /// The usual beginning: a main window over the whole desktop.
@@ -250,6 +280,14 @@ impl Stage {
             y,
             modifiers: Modifiers::default(),
         });
+    }
+
+    /// The process of the program, also when another process started it.
+    pub async fn program(&mut self) -> u32 {
+        self.tell("pid").await;
+        self.hears("pid ").await["pid ".len()..]
+            .parse()
+            .expect("a number")
     }
 
     /// The process of the hidden desktop: the parent of its program.

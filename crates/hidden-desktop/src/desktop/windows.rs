@@ -469,7 +469,7 @@ impl Desktop {
         self.windows.opened = Some(Instant::now());
         self.output.enter(surface);
         self.activate(surface);
-        self.ask_to_close_if_wanted();
+        self.ask_the_first_window();
     }
 
     /// It closed, or shows nothing any more.

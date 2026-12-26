@@ -12,9 +12,9 @@ use std::os::unix::fs::FileExt as _;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::Command;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use rustix::event::{PollFd, PollFlags, poll};
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::fs::{MemfdFlags, memfd_create};
 use wayland_client::backend::WaylandError;
 use wayland_client::globals::{BindError, GlobalList, GlobalListContents, registry_queue_init};
@@ -131,6 +131,9 @@ pub struct Puppet {
     typing_in: String,
     keys: Option<xkb::State>,
     fences: Option<Fences>,
+    /// How long it takes to leave when it is asked to close; `None` stays. And when that is over.
+    leaving: Option<Duration>,
+    leaves: Option<Instant>,
 }
 
 #[derive(Default)]
@@ -185,6 +188,8 @@ pub fn run(strings: &Path) -> ! {
         typing_in: String::new(),
         keys: None,
         fences: None,
+        leaving: None,
+        leaves: None,
     };
     let display = std::env::var("WAYLAND_DISPLAY").unwrap_or_default();
     puppet.say(format_args!("display {display}"));
@@ -198,7 +203,9 @@ pub fn run(strings: &Path) -> ! {
     loop {
         queue.dispatch_pending(&mut puppet).expect("the desktop");
         puppet.draw_what_is_stale(&handle);
-        connection.flush().expect("the desktop");
+        if connection.flush().is_err() {
+            puppet.is_left_alone();
+        }
         // Something may have come in between.
         let Some(reading) = connection.prepare_read() else {
             continue;
@@ -208,14 +215,22 @@ pub fn run(strings: &Path) -> ! {
             PollFd::new(&desktop, PollFlags::IN),
             PollFd::new(&puppet.test, PollFlags::IN),
         ];
-        poll(&mut ready, None).expect("poll");
+        let left = puppet
+            .leaves
+            .map(|end| end.saturating_duration_since(Instant::now()));
+        if left == Some(Duration::ZERO) {
+            puppet.say("left");
+            std::process::exit(0);
+        }
+        let left = left.and_then(|left| Timespec::try_from(left).ok());
+        poll(&mut ready, left.as_ref()).expect("poll");
         let [from_desktop, from_test] = ready.map(|fd| !fd.revents().is_empty());
         if from_desktop {
             match reading.read() {
                 Ok(_) => {}
                 // Not a whole message yet.
                 Err(WaylandError::Io(error)) if error.kind() == ErrorKind::WouldBlock => {}
-                Err(error) => panic!("the desktop has gone: {error}"),
+                Err(_) => puppet.is_left_alone(),
             }
         } else {
             drop(reading);
@@ -275,6 +290,12 @@ impl Puppet {
     fn say(&mut self, line: impl Display) {
         // A test that is over does not listen any more.
         let _ = writeln!(self.test, "{line}");
+    }
+
+    /// Not a failure: some tests wait for it.
+    fn is_left_alone(&mut self) -> ! {
+        self.say("the desktop has gone");
+        std::process::exit(1);
     }
 
     fn obey(&mut self, line: &str, handle: &QueueHandle<Puppet>) {
@@ -368,6 +389,14 @@ impl Puppet {
                 let ended = Command::new(browser).arg(name).status().expect("it starts");
                 self.say(format_args!("browsed {}", ended.success()));
             }
+            "pid" => self.say(format_args!("pid {}", std::process::id())),
+            // write MEGABYTES FILE
+            "write" => {
+                let much = vec![7; 1_000_000 * number(1) as usize];
+                std::fs::write(words[2], much).expect(line);
+            }
+            // leave MILLISECONDS, once it is asked to close
+            "leave" => self.leaving = Some(Duration::from_millis(number(1) as u64)),
             "exit" => std::process::exit(name.parse().expect(line)),
             "die" => {
                 // SAFETY: ends this process, nothing else.
@@ -779,7 +808,10 @@ listen!(
                 names.sort();
                 puppet.say(format_args!("{name} able{}", names.concat()));
             }
-            xdg_toplevel::Event::Close => puppet.say(format_args!("{name} asked to close")),
+            xdg_toplevel::Event::Close => {
+                puppet.say(format_args!("{name} asked to close"));
+                puppet.leaves = puppet.leaving.map(|time| Instant::now() + time);
+            }
             _ => {}
         }
     }

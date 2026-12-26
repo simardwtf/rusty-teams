@@ -19,7 +19,7 @@ use tokio::process::{Child, Command};
 use tokio::sync::mpsc;
 use tokio::time::timeout;
 
-use crate::wire::{self, Order, Packet, Picture, Report};
+use crate::wire::{self, Order, Packet, Picture, Report, Waits};
 use crate::{Config, HELPER_FLAG, Helper, StartError};
 
 /// Longer than any graphics driver takes to get ready on a busy computer.
@@ -89,6 +89,17 @@ impl Session {
     #[doc(hidden)]
     pub fn lose_graphics(&self, for_good: bool) {
         self.say(Order::Lose { for_good });
+    }
+
+    /// Other times than [`crate::CLOSE_WAIT`] and [`crate::CLOSE_LIMIT`], and what counts as a
+    /// minute. Again only for [`crate::run_child_for_tests`].
+    #[doc(hidden)]
+    pub fn shorten_waits(&self, minute: Duration, wait: Duration, limit: Duration) {
+        self.say(Order::Hurry(Waits {
+            minute,
+            wait,
+            limit,
+        }));
     }
 
     fn say(&self, order: Order) {

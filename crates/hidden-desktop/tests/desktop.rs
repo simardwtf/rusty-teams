@@ -2,6 +2,7 @@
 //! (the puppet in `support`), and the pictures that come out.
 #![cfg(target_os = "linux")]
 
+mod closing;
 mod support;
 
 use std::os::unix::fs::PermissionsExt as _;
@@ -445,15 +446,17 @@ async fn one_that_cannot_be_rebuilt_asks_the_program_to_close_and_ends_as_stoppe
     let helper = stage.helper();
     stage.session().lose_graphics(true);
     stage.hears("main asked to close").await;
-    assert_eq!(gone(&mut stage).await, Ended::Stopped);
-    // The program takes its time to save, and is not asked again when Teams lets go.
-    stage.session = None;
+    // The program takes its time to save, and the user cannot see what a click would do.
+    stage.click(5., 5.);
+    stage.session().ask_to_close();
     stage.settle().await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     stage.settle().await;
     assert_eq!(stage.count("main asked to close"), 1);
+    assert_eq!(stage.count("main button"), 0);
     assert!(support::parent(helper).is_some(), "it waits");
     stage.tell("exit 0").await;
+    assert_eq!(gone(&mut stage).await, Ended::Stopped);
     ended(helper).await;
 }
 

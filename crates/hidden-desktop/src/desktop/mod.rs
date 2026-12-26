@@ -4,8 +4,10 @@
 //! program does, a picture is due), the state changes, and at the end of the round everybody hears
 //! what is new. While nothing happens the process sleeps: there is no timer that runs all the time.
 
+mod alone;
 mod area;
 mod buffers;
+mod closing;
 mod input;
 mod pace;
 mod program;
@@ -16,7 +18,7 @@ mod teams;
 mod windows;
 
 use std::fs::Permissions;
-use std::io;
+use std::io::{self, Write as _};
 use std::os::fd::{AsFd as _, BorrowedFd, OwnedFd};
 use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -52,7 +54,7 @@ use smithay::wayland::shell::xdg::decoration::XdgDecorationState;
 use smithay::wayland::shm::ShmState;
 use smithay::wayland::viewporter::ViewporterState;
 use smithay::wayland::xdg_activation::XdgActivationState;
-use surface::{Cursor, Ended};
+use surface::Cursor;
 use tempfile::TempDir;
 
 use crate::outside::Outside;
@@ -61,6 +63,7 @@ use crate::wire::{Order, Packet, Picture, Report};
 use crate::{Program, StartError};
 use area::Area;
 use buffers::Buffers;
+use closing::Closing;
 use pace::{FRAME, Pace};
 use program::Running;
 use protocols::Connected;
@@ -83,7 +86,7 @@ const REPEAT_RATE: i32 = 0;
 /// How long Teams may take to hear the last word.
 const LAST_WORD: Duration = Duration::from_secs(1);
 
-/// The helper's whole life. `tests` also listens to [`Order::Lose`].
+/// The helper's whole life. `tests` also listens to [`Order::Lose`] and [`Order::Hurry`].
 pub(crate) fn run(tests: bool) -> ! {
     let code = match live(tests) {
         Ok(()) => 0,
@@ -98,6 +101,7 @@ pub(crate) fn run(tests: bool) -> ! {
 fn live(tests: bool) -> io::Result<()> {
     log_to_stderr();
     let socket = take_socket()?;
+    let told_to_end = alone::stand_alone(&socket)?;
     // Only for lists of processes.
     let _ = std::fs::write("/proc/self/comm", "teams-desktop");
     let Some((program, size)) = first_order(socket.as_fd())? else {
@@ -105,6 +109,7 @@ fn live(tests: bool) -> io::Result<()> {
     };
     match Desktop::start(socket.try_clone()?, &program, Area::new(size), tests) {
         Ok((events, desktop)) => {
+            closing::end_when_told(told_to_end, &events.handle())?;
             desktop.run(events);
             Ok(())
         }
@@ -170,7 +175,9 @@ fn log_to_stderr() {
 
         fn log(&self, record: &log::Record<'_>) {
             if self.enabled(record.metadata()) {
-                eprintln!("hidden desktop: {}", record.args());
+                // `eprintln!` would end this process, and with it the program's desktop, when the
+                // terminal of Teams has gone.
+                let _ = writeln!(io::stderr(), "hidden desktop: {}", record.args());
             }
         }
 
@@ -191,10 +198,6 @@ pub(super) struct Desktop {
 
     program: Running,
     outside: Outside,
-    /// The program has ended, and with it all of this.
-    over: bool,
-    /// Teams was told how it ended.
-    gone: bool,
     closing: Closing,
 
     // What programs can use. Some only have to be there.
@@ -243,24 +246,14 @@ pub(super) struct Desktop {
     pace: Pace,
     turns: u64,
 
-    /// Goes last: it holds the way in for programs.
-    _folder: TempDir,
+    /// It holds the way in for programs, and goes before Teams hears of the end.
+    folder: Option<TempDir>,
 }
 
 type Pointed = (
     Point<f64, Physical>,
     Option<(WlSurface, Point<f64, Logical>)>,
 );
-
-/// Asking the program to close, as with the X of its window. Some programs take a second request
-/// for the wish to go at once, so there is one, until the user goes on working.
-#[derive(Clone, Copy, PartialEq)]
-enum Closing {
-    No,
-    /// There was no window to ask yet.
-    Wanted,
-    Asked,
-}
 
 /// Getting lost graphics back.
 #[derive(Default)]
@@ -363,9 +356,7 @@ impl Desktop {
             tests,
             program: running,
             outside,
-            over: false,
-            gone: false,
-            closing: Closing::No,
+            closing: Closing::default(),
             windows: Windows::default(),
             area,
             wanted: area,
@@ -388,7 +379,7 @@ impl Desktop {
             owed: false,
             pace: Pace::default(),
             turns: 0,
-            _folder: folder,
+            folder: Some(folder),
         };
         desktop.describe_output();
         let (keyboard, keymap) = (desktop.keyboard.clone(), desktop.typist.keymap());
@@ -400,7 +391,7 @@ impl Desktop {
     }
 
     fn run(mut self, mut events: EventLoop<'static, Desktop>) {
-        while !self.over {
+        let ended = loop {
             self.turn();
             // A program that does not listen is let go by the library.
             let _ = self.display.flush_clients();
@@ -408,12 +399,14 @@ impl Desktop {
                 log::error!("the hidden desktop cannot go on: {error}");
                 return;
             }
-            if let Some(ended) = self.program.reap() {
-                self.over = true;
-                self.say_gone(ended);
+            let ended = self.program.reap();
+            if let Some(ended) = self.is_over(ended) {
+                break ended;
             }
-        }
+        };
+        self.leave_nothing();
         // The last word, unless Teams is stuck.
+        self.teams.say(Report::Gone(ended));
         let end = Instant::now() + LAST_WORD;
         while !self.teams.has_heard() && Instant::now() < end {
             let _ = events.dispatch(Some(end - Instant::now()), &mut self);
@@ -423,6 +416,8 @@ impl Desktop {
     /// What Teams says.
     fn obey(&mut self, order: Order) {
         match order {
+            // Nobody sees any more what a click would do.
+            Order::Input(_) | Order::Visible(_) if self.closing.is_ending() => {}
             Order::Resize(size) => self.resize(size),
             Order::Input(input) => self.input(input),
             Order::Visible(visible) => self.set_visible(visible),
@@ -432,16 +427,10 @@ impl Desktop {
                 self.rebuild.given_up = for_good;
                 self.graphics_lost(&Lost::Told);
             }
+            Order::Hurry(waits) if self.tests => self.closing.waits = waits,
             // It runs already, and nothing breaks here.
-            Order::Start { .. } | Order::Lose { .. } => {}
+            Order::Start { .. } | Order::Lose { .. } | Order::Hurry(_) => {}
         }
-    }
-
-    /// Teams ended, or closed the tab without waiting: the program gets the time it needs to save.
-    fn teams_has_gone(&mut self) {
-        self.teams.has_gone();
-        self.set_visible(false);
-        self.close();
     }
 
     fn set_visible(&mut self, visible: bool) {
@@ -457,38 +446,6 @@ impl Desktop {
             self.lose_focus();
             self.leave();
             self.visible = false;
-        }
-    }
-
-    /// Asks the main window to close.
-    fn close(&mut self) {
-        if self.closing == Closing::Asked {
-            return;
-        }
-        self.closing = match self.main_window() {
-            Some(main) => {
-                main.send_close();
-                Closing::Asked
-            }
-            None => Closing::Wanted,
-        };
-    }
-
-    fn ask_to_close_if_wanted(&mut self) {
-        if self.closing == Closing::Wanted {
-            self.close();
-        }
-    }
-
-    /// The program said no, or asked something, and the user works on: the next request is a new
-    /// one.
-    fn the_user_goes_on(&mut self) {
-        self.closing = Closing::No;
-    }
-
-    fn say_gone(&mut self, ended: Ended) {
-        if !std::mem::replace(&mut self.gone, true) {
-            self.teams.say(Report::Gone(ended));
         }
     }
 
@@ -544,7 +501,7 @@ impl Desktop {
 
     /// How long nothing has to be done unless something happens.
     fn rest(&self) -> Option<Duration> {
-        let next = [self.due(), self.rebuild.next]
+        let next = [self.due(), self.rebuild.next, self.closing.due()]
             .into_iter()
             .flatten()
             .min()?;
@@ -673,8 +630,7 @@ impl Desktop {
         }
         // The user cannot see the program any more. It may have something to save.
         self.rebuild.given_up = true;
-        self.close();
-        self.say_gone(Ended::Stopped);
+        self.end();
     }
 }
 
