@@ -66,9 +66,11 @@ use app_ui_kit::render::hooks::RenderHooks;
 use gpui_kit::prelude::FluentBuilder as _;
 
 /// Closing the main window quits the app unless it goes to the tray. During a call
-/// that quit asks first: the window stays and the quit question takes over.
+/// that quit asks first: the window stays and the quit question takes over. It also stays while
+/// the quit waits for MailCraft, which may have a question of its own.
 fn quit_instead_of_close(cx: &mut App) -> bool {
-    if crate::main_window::closes_into_tray(cx) || !crate::quit::would_ask(cx) {
+    let waits = crate::quit::would_ask(cx) || crate::mailcraft::quit_would_ask(cx);
+    if crate::main_window::closes_into_tray(cx) || !waits {
         return false;
     }
     crate::quit::request(crate::quit::QuitFrom::ActiveWindow, cx);

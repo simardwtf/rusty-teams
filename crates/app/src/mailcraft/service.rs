@@ -516,6 +516,13 @@ impl MailCraft {
         }
     }
 
+    /// Detection answers that MailCraft is gone, at a moment the test picks.
+    #[cfg(test)]
+    pub(super) fn lose_install(&mut self, cx: &mut Context<Self>) {
+        let gone = Err(mailcraft_link::DetectError::NotFound);
+        self.detected(self.detection, gone, cx);
+    }
+
     /// Every 60 s while the main window has the focus.
     fn poll(&mut self, cx: &mut Context<Self>) {
         let installed = matches!(self.model.availability, Availability::Installed { .. });

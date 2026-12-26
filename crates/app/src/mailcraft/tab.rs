@@ -117,6 +117,8 @@ struct Shown {
     hands: Rc<Hands>,
     /// The hidden desktop was asked for it: from here on it counts as running.
     begun: bool,
+    /// The links it was started with, until it runs: a start that fails gives them back.
+    links: Vec<String>,
     /// Set once it runs: how to reach it, when it was started with its control channel.
     up: Option<Option<Channel>>,
     _attention: Subscription,
@@ -175,7 +177,7 @@ impl Tab {
             waiting: Vec::new(),
             watch: None,
             quitting: Quitting::No,
-            go_on: crate::quit::quit_now,
+            go_on: crate::quit::go_on,
             demo_home: None,
         }
     }
@@ -183,6 +185,11 @@ impl Tab {
     /// MailCraft runs in the tab, or may already.
     pub(super) fn live(&self) -> bool {
         matches!(&self.phase, Phase::Program(shown) if shown.begun)
+    }
+
+    /// MailCraft was asked to close and the user has not used it since.
+    pub(super) fn close_is_open(&self) -> bool {
+        matches!(&self.phase, Phase::Program(shown) if shown.hands.asked.get())
     }
 
     /// Asks the running MailCraft to close, unless that request is still open.
@@ -624,6 +631,7 @@ impl MailCraft {
             page,
             hands,
             begun: false,
+            links: Vec::new(),
             up: None,
             _attention: attention,
             _run: run,
@@ -651,11 +659,7 @@ impl MailCraft {
             });
         }
         let Some(install) = self.install().cloned() else {
-            // Detection found out meanwhile that it is gone.
-            if let Some(tab) = &mut self.tab {
-                tab.reset();
-            }
-            cx.notify();
+            self.nothing_to_start(cx);
             return Task::ready(None);
         };
         let client = self.control_client();
@@ -690,6 +694,15 @@ impl MailCraft {
         })
     }
 
+    /// Detection found out meanwhile that MailCraft is gone, or only there as a Flatpak. The page
+    /// goes, so that the tab can say so and start it when it is back.
+    fn nothing_to_start(&mut self, cx: &mut Context<Self>) {
+        if let Some(tab) = &mut self.tab {
+            tab.reset();
+        }
+        cx.notify();
+    }
+
     /// Hands MailCraft to the hidden desktop. From here on it counts as running.
     fn start_program(
         &mut self,
@@ -697,17 +710,21 @@ impl MailCraft {
         size: Size,
         cx: &mut Context<Self>,
     ) -> Option<Task<Result<super::engine::Started, Failure>>> {
-        let launch = match free.demo {
+        let (launch, links) = match free.demo {
             Some(path) => match self.demo_launch(path) {
-                Ok(launch) => launch,
+                Ok(launch) => (launch, Vec::new()),
                 Err(error) => {
                     self.did_not_start(Failure::Helper(error.kind()), cx);
                     return None;
                 }
             },
             None => {
-                let install = self.install()?.clone();
-                let Program::Native(path) = install.launch.clone() else {
+                let native = self.install().and_then(|install| match &install.launch {
+                    Program::Native(path) => Some((install.clone(), path.clone())),
+                    Program::Flatpak { .. } => None,
+                });
+                let Some((install, path)) = native else {
+                    self.nothing_to_start(cx);
                     return None;
                 };
                 let links = self
@@ -716,11 +733,12 @@ impl MailCraft {
                     .map(|tab| std::mem::take(&mut tab.links))
                     .unwrap_or_default();
                 let port = self.control_port();
-                Launch {
+                let launch = Launch {
                     path,
                     args: mailcraft_link::arguments(&install, port, &links),
                     env: environment(),
-                }
+                };
+                (launch, links)
             }
         };
         self.started_without_control = false;
@@ -729,6 +747,7 @@ impl MailCraft {
             return None;
         };
         shown.begun = true;
+        shown.links = links;
         let starting = tab.engine.start(launch, size);
         cx.notify();
         Some(cx.spawn(async move |_, _| starting.await))
@@ -753,6 +772,7 @@ impl MailCraft {
         };
         if let Phase::Program(shown) = &mut tab.phase {
             shown.up = Some(channel.clone());
+            shown.links.clear();
         }
         tab.answer(&Outcome::Here(channel.clone()));
         if let Some(channel) = channel {
@@ -780,6 +800,12 @@ impl MailCraft {
                 tr_with("mailcraft.start_failed", &[("detail", &detail)])
             }
         };
+        if let Some(tab) = &mut self.tab
+            && let Phase::Program(shown) = &mut tab.phase
+        {
+            // Nobody took them. Those that came during the start stay behind them.
+            tab.links.splice(..0, std::mem::take(&mut shown.links));
+        }
         self.over(Card::Failed(text), cx);
         if matches!(failure, Failure::Program(_)) {
             // It may be gone from the computer.
@@ -1048,7 +1074,11 @@ impl MailCraft {
         match holder {
             Ok(None) => {
                 self.begin(cx);
-                false
+                // It does not begin while MailCraft itself is gone: then the card waits for that.
+                !self
+                    .tab
+                    .as_ref()
+                    .is_some_and(|tab| matches!(tab.phase, Phase::Program(_)))
             }
             Ok(Some(held)) => {
                 if held != waits_for {

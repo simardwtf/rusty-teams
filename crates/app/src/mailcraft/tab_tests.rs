@@ -838,9 +838,10 @@ fn a_start_that_loses_the_race_says_who_won(cx: &mut TestAppContext) {
 fn a_failed_start_says_why_and_offers_the_own_window(cx: &mut TestAppContext) {
     let bed = Bed::new(cx);
     *bed.engine.fail.lock().unwrap() = Some(Failure::NoGraphics);
-    let launched = bed
-        .mailcraft
-        .update(cx, |mailcraft, cx| mailcraft.launch(cx));
+    let launched = bed.mailcraft.update(cx, |mailcraft, cx| {
+        mailcraft.open_link_inside("mailto:?subject=a".into(), cx);
+        mailcraft.launch(cx)
+    });
     bed.window(true, cx);
     assert!(matches!(bed.card(cx), Some(Card::Failed(_))));
     assert!(matches!(
@@ -848,14 +849,75 @@ fn a_failed_start_says_why_and_offers_the_own_window(cx: &mut TestAppContext) {
         super::service::Started::Failed
     ));
     assert!(bed.world.see(|out| out.windows.is_empty()));
+    // The link of the failed start is still there for the next one, ahead of a later link.
+    bed.act(cx, |mailcraft, cx| {
+        mailcraft.open_link_inside("mailto:?subject=b".into(), cx)
+    });
+    let links = ["mailto:?subject=a", "mailto:?subject=b"];
+    assert_eq!(
+        bed.engine.starts.lock().unwrap()[1].args,
+        ["--control", "7991", links[0], links[1]]
+    );
     bed.act(cx, MailCraft::open_in_its_own_window);
     assert_eq!(
         bed.world.see(|out| out.windows.clone()),
-        [(Some(7991), Vec::new())]
+        [(Some(7991), links.map(str::to_owned).to_vec())]
     );
+    // They were taken, so the next start here has none.
     *bed.engine.fail.lock().unwrap() = None;
     bed.act(cx, MailCraft::open_again);
     assert!(bed.shows_page(cx));
+    assert_eq!(
+        bed.engine.starts.lock().unwrap()[2].args,
+        ["--control", "7991"]
+    );
+}
+
+/// Brings the tab on screen up to the look at the lock, and stops before its answer arrives.
+fn show_up_to_the_look(bed: &Bed, window: &WindowHandle<MailCraftPanel>, cx: &mut TestAppContext) {
+    let looks = bed.world.see(|out| out.looks);
+    window
+        .update(cx, |panel, _, cx| {
+            panel.set_shown(true, cx);
+            cx.notify();
+        })
+        .unwrap();
+    while bed.world.see(|out| out.looks) == looks {
+        assert!(cx.executor().tick(), "nobody looked at the lock");
+    }
+}
+
+/// Between the look and the start MailCraft turns out to be gone: the tab says so instead of
+/// staying empty, and starts it once it is back.
+#[gpui_kit::test]
+fn mailcraft_gone_right_before_its_start_leaves_no_empty_page(cx: &mut TestAppContext) {
+    let bed = Bed::new(cx);
+    let window = bed.window(false, cx);
+    show_up_to_the_look(&bed, &window, cx);
+    bed.act(cx, |mailcraft, cx| mailcraft.lose_install(cx));
+    assert_eq!(bed.engine.started(), 0);
+    assert!(
+        bed.mailcraft
+            .read_with(cx, |mailcraft, _| matches!(mailcraft.view(), View::Setup))
+    );
+    bed.act(cx, |mailcraft, cx| mailcraft.check_again(cx));
+    assert_eq!(bed.engine.started(), 1);
+}
+
+/// The same while a card waits: it goes on waiting instead of standing there for good.
+#[gpui_kit::test]
+fn a_waiting_card_outlives_a_mailcraft_that_is_gone_for_a_while(cx: &mut TestAppContext) {
+    let bed = Bed::new(cx);
+    bed.world.hold(Some(held(10, Holder::Ours)));
+    let window = bed.window(true, cx);
+    bed.show(&window, false, cx);
+    bed.world.hold(None);
+    show_up_to_the_look(&bed, &window, cx);
+    bed.act(cx, |mailcraft, cx| mailcraft.lose_install(cx));
+    assert_eq!(bed.engine.started(), 0);
+    bed.act(cx, |mailcraft, cx| mailcraft.check_again(cx));
+    bed.wait(TICK, cx);
+    assert_eq!(bed.engine.started(), 1);
 }
 
 #[gpui_kit::test]
