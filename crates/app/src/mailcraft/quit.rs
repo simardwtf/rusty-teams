@@ -12,6 +12,7 @@ use std::time::Duration;
 use gpui_kit::*;
 
 use super::service::{MailCraft, MailCraftService};
+use super::tab::Tab;
 
 /// Closing usually takes less than this, and then nothing needs to be said.
 const QUIET: Duration = Duration::from_millis(1500);
@@ -24,7 +25,8 @@ pub(super) enum Quitting {
         told: bool,
         _tell: Task<()>,
     },
-    /// The user does not wait: the hidden desktop goes on doing that.
+    /// The user does not wait: the hidden desktop goes on doing that. Good for this quit only,
+    /// see [`cancelled`] and [`MailCraft::quit_waits`].
     Now,
 }
 
@@ -41,8 +43,28 @@ pub fn quit_would_ask(cx: &App) -> bool {
         mailcraft
             .read(cx)
             .tab()
-            .is_some_and(|tab| tab.live() && !matches!(tab.quitting, Quitting::Now))
+            .is_some_and(|tab| tab.live() && !tab.quits_without_waiting())
     })
+}
+
+/// The user kept Teams open: MailCraft goes on being asked to close, but no quit waits for it.
+pub fn cancelled(cx: &mut App) {
+    if let Some(mailcraft) = MailCraftService::get(cx) {
+        mailcraft.update(cx, |mailcraft, cx| {
+            if let Some(tab) = &mut mailcraft.tab {
+                tab.quitting = Quitting::No;
+                cx.notify();
+            }
+        });
+    }
+}
+
+impl Tab {
+    /// "Quit now" holds while the request to close is open. With one that the user has gone on
+    /// using, or another MailCraft, a quit is a new one.
+    fn quits_without_waiting(&self) -> bool {
+        matches!(self.quitting, Quitting::Now) && self.close_is_open()
+    }
 }
 
 impl MailCraft {
@@ -50,15 +72,17 @@ impl MailCraft {
         let Some(tab) = self.tab.as_mut().filter(|tab| tab.live()) else {
             return false;
         };
+        if tab.quits_without_waiting() {
+            return false;
+        }
         match tab.quitting {
-            Quitting::Now => return false,
             Quitting::Waits { told, .. } => {
                 tab.ask_to_close();
                 if told {
                     self.show_quit_bar(cx);
                 }
             }
-            Quitting::No => {
+            Quitting::No | Quitting::Now => {
                 tab.ask_to_close();
                 let tell = cx.spawn(async move |this, cx| {
                     cx.background_executor().timer(QUIET).await;
@@ -103,11 +127,8 @@ impl MailCraft {
 
     /// "Don't quit": only the wish to quit goes. MailCraft was asked to close and may still do it.
     pub fn stay(&mut self, cx: &mut Context<Self>) {
-        if let Some(tab) = &mut self.tab
-            && matches!(tab.quitting, Quitting::Waits { .. })
-        {
-            tab.quitting = Quitting::No;
-            cx.notify();
+        if self.quit_bar() {
+            // Comes back to `cancelled`.
             cx.defer(crate::quit::cancel);
         }
     }
@@ -130,6 +151,7 @@ mod tests {
     use std::time::Duration;
 
     use ::surface::{Ended, Event};
+    use gpui_kit::component::WindowExt as _;
     use gpui_kit::{
         AnyWindowHandle, Entity, MouseButton, TestAppContext, VisualTestContext, WindowHandle,
         point, px,
@@ -228,6 +250,32 @@ mod tests {
         assert!(!quit(cx));
         assert_eq!(bed.engine.program().close_requests(), 1);
         assert!(bed.shows_page(cx));
+    }
+
+    /// "Quit now" is about one quit. When the user then keeps Teams open after all, or goes on
+    /// using MailCraft, the next quit waits for it again.
+    #[gpui_kit::test]
+    fn quit_now_does_not_outlive_its_quit(cx: &mut TestAppContext) {
+        let (bed, window) = running(cx);
+        let program = bed.engine.program();
+        assert!(quit(cx));
+        bed.act(cx, MailCraft::quit_without_waiting);
+        assert!(!quit(cx));
+        // OMP's question or the one about a call was answered with Cancel.
+        cx.update(crate::quit::cancel);
+        assert!(quit(cx));
+        assert_eq!(program.close_requests(), 1);
+        bed.act(cx, MailCraft::quit_without_waiting);
+        assert!(!quit(cx));
+        // That question went away with its window, and the user went on with MailCraft.
+        let mut visual = VisualTestContext::from_window(window.into(), cx);
+        visual.simulate_mouse_down(
+            point(px(300.), px(300.)),
+            MouseButton::Left,
+            Default::default(),
+        );
+        assert!(quit(cx));
+        assert_eq!(program.close_requests(), 2);
     }
 
     #[gpui_kit::test]
@@ -329,6 +377,63 @@ mod tests {
         assert_eq!(program.close_requests(), 1);
     }
 
+    fn dialog_open(window: AnyWindowHandle, cx: &mut TestAppContext) -> bool {
+        window
+            .update(cx, |_, window, cx| window.has_active_dialog(cx))
+            .unwrap()
+    }
+
+    fn call_begins(state: &Entity<AppState>, cx: &mut TestAppContext) {
+        state.update(cx, |state, _| state.call = Some(gallery_call()));
+    }
+
+    #[gpui_kit::test]
+    fn the_quit_goes_through_once_mailcraft_has_gone(cx: &mut TestAppContext) {
+        let (_window, _state, bed) = app(cx);
+        request(cx);
+        assert_eq!(crate::quit::quits(), 0);
+        bed.program_says(Event::Gone(Ended::Closed), cx);
+        assert_eq!(crate::quit::quits(), 1);
+    }
+
+    /// MailCraft takes long to save and the user answers a call meanwhile: the quit asks about
+    /// the call, as any quit does, instead of cutting it off.
+    #[gpui_kit::test]
+    fn a_call_begun_while_a_quit_waits_is_asked_about(cx: &mut TestAppContext) {
+        let (window, state, bed) = app(cx);
+        cx.update(|cx| crate::main_window::install(move |_| Some(window), cx));
+        request(cx);
+        call_begins(&state, cx);
+        bed.program_says(Event::Gone(Ended::Closed), cx);
+        assert_eq!(crate::quit::quits(), 0);
+        assert!(dialog_open(window, cx));
+    }
+
+    /// The same when the quit itself began with hanging up another call.
+    #[gpui_kit::test]
+    fn a_call_begun_after_hang_up_and_quit_is_asked_about(cx: &mut TestAppContext) {
+        let (window, state, bed) = app(cx);
+        cx.update(|cx| crate::main_window::install(move |_| Some(window), cx));
+        cx.update(|cx| crate::quit::hang_up_for_test(state.clone(), cx));
+        cx.run_until_parked();
+        assert_eq!(bed.engine.program().close_requests(), 1);
+        call_begins(&state, cx);
+        bed.program_says(Event::Gone(Ended::Closed), cx);
+        assert_eq!(crate::quit::quits(), 0);
+        assert!(dialog_open(window, cx));
+    }
+
+    /// The tray raises the main window when a quit would ask something. Waiting for MailCraft is
+    /// no question, and nothing shows before the bar does.
+    #[gpui_kit::test]
+    fn a_quit_that_only_waits_for_mailcraft_raises_no_window(cx: &mut TestAppContext) {
+        let (_window, _state, _bed) = app(cx);
+        assert!(cx.update(|cx| quit_would_ask(cx)));
+        assert!(!cx.update(|cx| crate::views::app_hooks::quit_would_ask(cx)));
+    }
+
+    // Only these two close the window into the tray; Windows hides it.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[gpui_kit::test]
     fn closing_into_the_tray_asks_nothing(cx: &mut TestAppContext) {
         let (window, _state, bed) = app(cx);

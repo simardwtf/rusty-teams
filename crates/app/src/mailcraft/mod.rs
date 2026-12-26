@@ -23,7 +23,7 @@ pub use state::mailcraft::*;
 
 pub use email_file::{email_file, email_offered};
 pub use panel::MailCraftPanel;
-pub use quit::{ask_before_quit, quit_would_ask};
+pub use quit::{ask_before_quit, cancelled as quit_cancelled, quit_would_ask};
 
 use gpui_kit::*;
 
