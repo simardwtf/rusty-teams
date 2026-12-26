@@ -413,7 +413,7 @@ impl Desktop {
         }
         match (before, mapped) {
             (false, true) => self.window_has_opened(surface),
-            (true, false) => self.window_has_gone(surface),
+            (true, false) => self.window_has_gone(surface, index == 0),
             _ => {}
         }
     }
@@ -473,7 +473,7 @@ impl Desktop {
     }
 
     /// It closed, or shows nothing any more.
-    fn window_has_gone(&mut self, surface: &WlSurface) {
+    fn window_has_gone(&mut self, surface: &WlSurface, was_main: bool) {
         let windows = &mut self.windows;
         if windows
             .drag
@@ -488,8 +488,7 @@ impl Desktop {
             let next = others.next_back();
             windows.active = next.map(|window| window.surface.wl_surface().clone());
         }
-        let main = windows.list.first();
-        if main.is_none_or(|main| !main.mapped) {
+        if was_main {
             let mapped = windows.list.iter().enumerate();
             let mapped = mapped.filter(|(_, window)| window.mapped);
             if let Some((oldest, _)) = mapped.min_by_key(|(_, window)| window.born) {
@@ -815,8 +814,12 @@ impl XdgShellHandler for Desktop {
     }
 
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
-        self.windows.list.retain(|window| window.surface != surface);
-        self.window_has_gone(surface.wl_surface());
+        let windows = &mut self.windows.list;
+        let Some(index) = windows.iter().position(|window| window.surface == surface) else {
+            return;
+        };
+        windows.remove(index);
+        self.window_has_gone(surface.wl_surface(), index == 0);
     }
 
     fn move_request(&mut self, surface: ToplevelSurface, _: WlSeat, serial: Serial) {

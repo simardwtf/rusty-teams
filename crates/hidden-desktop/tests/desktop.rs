@@ -441,6 +441,26 @@ async fn a_lost_graphics_context_is_rebuilt_with_the_same_windows() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_hidden_tab_is_kept_however_often_its_graphics_are_rebuilt() {
+    let Some((mut stage, _)) = Stage::with_main(size(640, 480, 1.), "0000ff").await else {
+        return;
+    };
+    stage.session().set_visible(false);
+    // As each time the computer has slept. No picture follows that would say all is well.
+    for _ in 0..15 {
+        stage.settle().await;
+        stage.session().lose_graphics(false);
+        stage.hears("main configured").await;
+    }
+    stage.settle().await;
+    assert_eq!(stage.count("main asked to close"), 0);
+    stage.drain();
+    stage.session().set_visible(true);
+    let blue = |frame: &Frame| colour(frame, 320, 240) == 0x0000ff;
+    stage.picture("the window again", blue).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn one_that_cannot_be_rebuilt_asks_the_program_to_close_and_ends_as_stopped() {
     let Some((mut stage, _)) = Stage::with_main(size(640, 480, 1.), "0000ff").await else {
         return;
@@ -626,6 +646,31 @@ async fn when_the_main_window_closes_the_oldest_other_one_takes_its_place() {
     assert_eq!(at(&frame, 320, 240).0, 3, "the other one stays in front");
     stage.settle().await;
     assert!(stage.said("second decorated ServerSide"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_oldest_one_takes_the_place_also_from_behind_the_others() {
+    let Some((mut stage, _)) = Stage::with_main(size(640, 480, 1.), "map").await else {
+        return;
+    };
+    stage.tell("open second 300 200 map").await;
+    stage.hears("second configured").await;
+    stage.tell("open third 200 100 map").await;
+    stage
+        .picture("third in front", |frame| at(frame, 320, 240).0 == 3)
+        .await;
+    // Where only the second one is.
+    stage.click(180., 150.);
+    stage
+        .picture("second in front", |frame| at(frame, 320, 240).0 == 2)
+        .await;
+    stage.tell("destroy main").await;
+    stage.hears("second configured 640 480 fullscreen").await;
+    let frame = stage
+        .picture("it everywhere", |frame| at(frame, 0, 0) == (2, 0, 0))
+        .await;
+    assert_eq!(at(&frame, 639, 479), (2, 639, 479));
+    assert_eq!(at(&frame, 320, 240).0, 3, "the other one floats in front");
 }
 
 #[tokio::test(flavor = "multi_thread")]

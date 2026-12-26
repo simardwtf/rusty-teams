@@ -266,8 +266,8 @@ type Pointed = (
 struct Rebuild {
     /// How long the computer has slept in all.
     slept: Duration,
-    /// How often in a row it was tried without a picture after it.
-    tried: u32,
+    /// How often in a row setting them up or drawing with them has failed.
+    failed: u32,
     next: Option<Instant>,
     /// It is not tried any more. Only a test says so at once.
     given_up: bool,
@@ -525,11 +525,13 @@ impl Desktop {
         }
         self.pace.take(Instant::now());
         self.stale = false;
-        if self.draws()
-            && let Err(error) = self.draw()
-        {
-            self.graphics_lost(&error);
-            return;
+        if self.draws() {
+            if let Err(error) = self.draw() {
+                self.rebuild.failed += 1;
+                self.graphics_lost(&error);
+                return;
+            }
+            self.rebuild.failed = 0;
         }
         self.let_draw();
     }
@@ -555,7 +557,6 @@ impl Desktop {
         let filled = self.buffers.fill(|part, put| graphics.read(part, put))?;
         if let Some((buffer, memory)) = filled {
             self.owed = false;
-            self.rebuild.tried = 0;
             self.teams.say(Report::Picture(Picture {
                 buffer,
                 width: self.area.pixels.w as u32,
@@ -602,8 +603,13 @@ impl Desktop {
     /// A computer that slept may have lost what was in the graphics card without saying so.
     fn look_after_graphics(&mut self) {
         let slept = slept();
-        if slept > self.rebuild.slept + SLEPT && self.graphics.is_some() {
-            self.graphics_lost(&"the computer slept");
+        if slept > self.rebuild.slept + SLEPT {
+            // The driver may need a moment again. A hidden tab draws nothing that would show that
+            // the last time went well.
+            self.rebuild.failed = 0;
+            if self.graphics.is_some() {
+                self.graphics_lost(&"the computer slept");
+            }
         }
         self.rebuild.slept = slept;
         if self.rebuild.next.is_some_and(|next| next <= Instant::now()) {
@@ -620,8 +626,7 @@ impl Desktop {
 
     fn rebuild_graphics(&mut self) {
         self.rebuild.next = None;
-        self.rebuild.tried += 1;
-        if !self.rebuild.given_up && self.rebuild.tried <= REBUILDS {
+        if !self.rebuild.given_up && self.rebuild.failed <= REBUILDS {
             match Graphics::reopen(&self.card) {
                 Ok(graphics) => {
                     self.graphics = Some(graphics);
@@ -631,6 +636,7 @@ impl Desktop {
                 }
                 Err(error) => {
                     log::warn!("that did not work: {error}");
+                    self.rebuild.failed += 1;
                     self.rebuild.next = Some(Instant::now() + REBUILD_WAIT);
                 }
             }
