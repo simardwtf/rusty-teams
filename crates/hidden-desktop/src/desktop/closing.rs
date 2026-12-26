@@ -97,9 +97,9 @@ impl Request {
         ask
     }
 
-    /// Says whether to ask the window that has opened.
-    fn window_opened(&mut self) -> bool {
-        *self == Request::Wanted && self.wish(true)
+    /// Says whether to ask the window that has opened, which only the main one is.
+    fn window_opened(&mut self, has_main: bool) -> bool {
+        *self == Request::Wanted && self.wish(has_main)
     }
 
     fn used(&mut self) {
@@ -218,7 +218,8 @@ impl Desktop {
 
     /// A wish from before there was a window.
     pub(super) fn ask_the_first_window(&mut self) {
-        if self.closing.request.window_opened() {
+        let has_main = self.main_window().is_some();
+        if self.closing.request.window_opened(has_main) {
             self.send_close();
         }
     }
@@ -288,10 +289,10 @@ mod tests {
         assert!(request.wish(true));
         // Teams asks again, goes, and a signal comes.
         assert!(!request.wish(true) && !request.wish(true) && !request.wish(false));
-        assert!(!request.window_opened(), "another window is not asked");
+        assert!(!request.window_opened(true), "another window is not asked");
         assert!(!request.wish(true));
         request.used();
-        assert!(!request.window_opened(), "nobody wants it any more");
+        assert!(!request.window_opened(true), "nobody wants it any more");
         assert!(request.wish(true));
         assert!(!request.wish(true));
     }
@@ -301,8 +302,10 @@ mod tests {
         let mut request = Request::default();
         assert!(!request.wish(false) && !request.wish(false));
         request.used();
-        assert!(request.window_opened());
-        assert!(!request.window_opened() && !request.wish(true));
+        // Another one came before the main window. The wish is not used up on it.
+        assert!(!request.window_opened(false));
+        assert!(request.window_opened(true));
+        assert!(!request.window_opened(true) && !request.wish(true));
         // It came before the window, and is repeated just when that is there.
         let mut request = Request::default();
         assert!(!request.wish(false));

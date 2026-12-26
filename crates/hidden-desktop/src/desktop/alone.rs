@@ -18,7 +18,7 @@ static TOLD: AtomicI32 = AtomicI32::new(-1);
 /// The answer becomes readable when somebody wants this process to end.
 pub(super) fn stand_alone(socket: &OwnedFd) -> io::Result<OwnedFd> {
     let told = listen_to_signals()?;
-    // It fails for the first process of a group, which is on its own already.
+    // It fails only for the first process of a group, and Teams does not start this one as that.
     let _ = rustix::process::setsid();
     // The disk with the folder Teams was started in can be ejected.
     std::env::set_current_dir("/")?;
