@@ -11,7 +11,8 @@ use ::surface::{
 };
 use app_base::clip;
 use app_base::secret_clipboard::{
-    ClearOutcome, ClearTimer, Protection, clear_secret_if_unchanged, copy_secret,
+    ClearOutcome, ClearTimer, Protection, clear_secret_if_unchanged, copy_secret, forget_copied,
+    is_copied_secret, remember_copied,
 };
 use app_ui_kit::render::hooks::open_link;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -21,7 +22,9 @@ use gpui_kit::*;
 use image::{Frame, RgbaImage};
 use tokio::sync::mpsc::Receiver;
 
-use super::core::{Core, Host, NewestTimer, Notice, PlainClear, Started, Step, Ui, finish_save};
+use super::core::{
+    Clipboard, Core, Host, NewestTimer, Notice, PlainClear, Started, Step, Ui, finish_save,
+};
 use super::keys::Press;
 use super::{Cover, Kind};
 use crate::i18n::tr;
@@ -348,7 +351,7 @@ impl SurfacePage {
         }
         let focused = self.focus.is_focused(window) && window.is_window_active();
         let kind = self.core.kind();
-        self.core.set_focused(focused, || read_clipboard(kind, cx));
+        self.core.set_focused(focused, Desktop { kind, cx });
     }
 
     /// Takes a key press for the surface. False leaves it to Teams.
@@ -365,9 +368,7 @@ impl SurfacePage {
             main: keystroke.modifiers.secondary(),
         };
         let kind = self.core.kind();
-        let taken = self
-            .core
-            .key_down(&press, teams, || read_clipboard(kind, cx));
+        let taken = self.core.key_down(&press, teams, Desktop { kind, cx });
         if taken && let Some(input) = cx.try_global::<UserInputHandle>() {
             input.0.touch();
         }
@@ -449,6 +450,11 @@ impl SurfacePage {
                     this.update(cx, |page, cx| {
                         if let Some(button) = mouse_button(event.button) {
                             let (x, y) = page.position(event.position);
+                            if button == SurfaceButton::Right {
+                                let kind = page.core.kind();
+                                let active = window.is_window_active();
+                                page.core.before_right_press(active, Desktop { kind, cx });
+                            }
                             page.core
                                 .mouse_down(x, y, button, modifiers(&event.modifiers));
                             // A program's input method follows the click.
@@ -818,15 +824,30 @@ fn cursor_style(cursor: Cursor) -> CursorStyle {
     }
 }
 
-/// The desktop's clipboard for this kind of surface: a paste into a web page is text, and reading
-/// more would only cost time. `None` when the program that owns it did not answer.
-fn read_clipboard(kind: Kind, cx: &mut App) -> Option<Clip> {
-    match kind {
-        Kind::Web => Some(Clip {
-            text: cx.read_from_clipboard().and_then(|item| item.text()),
-            ..Clip::default()
-        }),
-        Kind::Program => clip::read(cx),
+/// The desktop's clipboard for this kind of surface.
+struct Desktop<'a> {
+    kind: Kind,
+    cx: &'a mut App,
+}
+
+impl Clipboard for Desktop<'_> {
+    fn is_marked_secret(&self) -> bool {
+        clip::is_marked_secret(self.cx)
+    }
+
+    /// A paste into a web page is text, and reading more would only cost time.
+    fn read(&mut self) -> Option<Clip> {
+        match self.kind {
+            Kind::Web => Some(Clip {
+                text: self.cx.read_from_clipboard().and_then(|item| item.text()),
+                ..Clip::default()
+            }),
+            Kind::Program => clip::read(self.cx),
+        }
+    }
+
+    fn is_own_secret(&self, clip: &Clip) -> bool {
+        clip.text.as_deref().is_some_and(is_copied_secret)
     }
 }
 
@@ -928,10 +949,15 @@ struct SystemHost<'a> {
 
 impl Host for SystemHost<'_> {
     fn copy_secret(&mut self, text: &str) -> Protection {
+        // No test may reach the desktop's clipboard; GPUI's is a stand-in there.
+        if self.cx.is_test() {
+            return Protection::Unavailable;
+        }
         copy_secret(text)
     }
 
     fn write_plain(&mut self, text: &str) {
+        remember_copied(text);
         self.cx
             .write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
     }
@@ -958,6 +984,7 @@ impl Host for SystemHost<'_> {
                         )
                     });
                     if step == Step::Done {
+                        forget_copied(clear.timer());
                         break;
                     }
                 }
@@ -1417,6 +1444,48 @@ mod tests {
             matches!(&inputs[at + 1], Input::Key { name, down: true, .. } if name == "v"),
             "{inputs:?}"
         );
+    }
+
+    /// The vault's page copies a password, and then the user goes to the program.
+    #[gpui_kit::test]
+    fn a_password_from_the_vault_goes_to_a_program_with_a_right_click_only(
+        cx: &mut TestAppContext,
+    ) {
+        use ::surface::{Clip, Input, Secret};
+        let password = "correct horse battery staple";
+        let (vault, _vault_page, vault_window) = recorded_page(cx);
+        let copy = Event::Copy(Secret::new(password.into()));
+        let sender = vault.borrow().sender.clone().unwrap();
+        sender.try_send(copy).unwrap();
+        vault_window.run_until_parked();
+        let held = vault_window.read_from_clipboard();
+        assert_eq!(held.and_then(|item| item.text()).as_deref(), Some(password));
+
+        let (seen, _page, cx) = recorded_page_of(Kind::Program, cx);
+        click_into(cx);
+        let handed_over = |inputs: &[Input]| {
+            inputs
+                .iter()
+                .position(|input| matches!(input, Input::Clipboard(_)))
+        };
+        let inputs = std::mem::take(&mut seen.borrow_mut().inputs);
+        assert!(inputs.contains(&Input::Focused));
+        assert_eq!(handed_over(&inputs), None);
+
+        let view = cx.update(|window, _| window.viewport_size());
+        cx.simulate_mouse_down(
+            gpui_kit::point(view.width / 2., view.height / 2.),
+            gpui_kit::MouseButton::Right,
+            gpui_kit::Modifiers::none(),
+        );
+        let inputs = std::mem::take(&mut seen.borrow_mut().inputs);
+        let at = handed_over(&inputs).expect("the password, for the menu's paste");
+        let clip = Clip {
+            text: Some(password.into()),
+            ..Clip::default()
+        };
+        assert!(inputs[at] == Input::Clipboard(clip));
+        assert!(matches!(inputs[at + 1], Input::Button { down: true, .. }));
     }
 
     #[gpui_kit::test]
