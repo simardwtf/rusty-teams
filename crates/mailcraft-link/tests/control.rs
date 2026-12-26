@@ -20,6 +20,7 @@ const ALLOWED: &[&str] = &[
     "compose.attach",
     "compose.popOut",
     "ui.focus",
+    "app.quit",
 ];
 
 fn client(fake: &Fake) -> ControlClient {
@@ -503,4 +504,35 @@ async fn every_public_call_stays_inside_allowlist() {
     for method in methods {
         assert!(ALLOWED.contains(&method.as_str()), "{method}");
     }
+}
+
+#[tokio::test]
+async fn quit_asks_once_and_sends_nothing_else() {
+    let fake = Fake::start().await;
+    client(&fake).quit().await.unwrap();
+    assert_eq!(fake.methods(), ["auth.challenge", "auth", "app.quit"]);
+}
+
+/// After a save that failed, MailCraft leaves without saving on the next request to quit. So a
+/// request it may have taken counts as taken, and the caller has no reason to send another.
+#[tokio::test]
+async fn a_quit_that_mailcraft_does_not_answer_counts_as_taken() {
+    let fake = Fake::start().await;
+    fake.reply("app.quit", vec![Reply::Close]);
+    client(&fake).quit().await.unwrap();
+    assert_eq!(fake.requests("app.quit").len(), 1);
+}
+
+#[tokio::test]
+async fn a_quit_that_mailcraft_refuses_or_never_gets_is_an_error() {
+    let fake = Fake::start().await;
+    fake.reply(
+        "app.quit",
+        vec![Reply::Error("the mailbox is still opening".into())],
+    );
+    let err = client(&fake).quit().await.unwrap_err();
+    assert!(matches!(err, ControlError::StillOpening), "{err:?}");
+    std::fs::remove_file(fake.key_file()).unwrap();
+    let err = client(&fake).quit().await.unwrap_err();
+    assert!(matches!(err, ControlError::NotRunning), "{err:?}");
 }

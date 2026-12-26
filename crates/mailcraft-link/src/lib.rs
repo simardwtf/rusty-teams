@@ -6,6 +6,7 @@
 mod control;
 mod detect;
 mod launch;
+pub mod lock;
 mod mailto;
 mod staging;
 
@@ -14,7 +15,7 @@ pub use detect::{
     DetectError, FLATPAK_APP_ID, Install, Launch, Version, detect, in_flatpak_sandbox, key_path,
     parse_version, settings_dir,
 };
-pub use launch::{child_env, launch, open_mailto};
+pub use launch::{arguments, child_env, hand_over, launch, open_mailto};
 pub use mailto::mailto_link;
 pub use staging::{Staging, sanitize_name};
 
