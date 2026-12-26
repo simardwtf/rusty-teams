@@ -34,7 +34,7 @@ pub struct Session {
 
 impl Session {
     /// Starts the helper and the program. The receiver gets `Frame`, `Cursor`, `Attention`,
-    /// `Copied` and `OpenUrl`, and one last `Gone(Closed | Crashed | Stopped)`.
+    /// `Copied`, `Copy` and `OpenUrl`, and one last `Gone(Closed | Crashed | Stopped)`.
     pub async fn start(config: Config) -> Result<(Session, mpsc::Receiver<Event>), StartError> {
         let failed = |error: io::Error| StartError::Helper(error.kind());
         let (ours, theirs) = wire::pair().map_err(failed)?;
@@ -202,6 +202,10 @@ impl Waiting {
         let same = |known: &&mut Event| match event {
             Event::Cursor(_) => matches!(known, Event::Cursor(_)),
             Event::Attention => matches!(known, Event::Attention),
+            // There is one clipboard for both.
+            Event::Copied(_) | Event::Copy(_) => {
+                matches!(known, Event::Copied(_) | Event::Copy(_))
+            }
             _ => false,
         };
         match self.events.iter_mut().find(same) {
@@ -247,6 +251,8 @@ async fn listen(
                     Some(Some(Report::Cursor(cursor))) => waiting.add(Event::Cursor(cursor)),
                     Some(Some(Report::Attention)) => waiting.add(Event::Attention),
                     Some(Some(Report::OpenUrl(address))) => waiting.add(Event::OpenUrl(address)),
+                    Some(Some(Report::Copied(clip))) => waiting.add(Event::Copied(clip)),
+                    Some(Some(Report::Secret(text))) => waiting.add(Event::Copy(text)),
                     Some(Some(Report::Gone(ended))) => gone = Some(ended),
                     Some(Some(Report::Started(_) | Report::Failed(_)) | None) => {}
                     // Without a word.
