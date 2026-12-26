@@ -47,6 +47,10 @@ fn teams() {
         match line.unwrap().as_str() {
             "lose graphics" => session.lose_graphics(false),
             "ask to close" => session.ask_to_close(),
+            "type" => {
+                session.send(Input::Focused);
+                session.send(Input::Text("x".into()));
+            }
             other => panic!("Teams does not know {other}"),
         }
     }
@@ -70,18 +74,25 @@ impl Teams {
 
 /// A puppet that belongs to another Teams.
 async fn with_teams() -> Option<(Teams, Stage)> {
+    // As when the terminal goes in which it was started.
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    with_teams_that(writer.into(), &[]).await
+}
+
+/// One that prints its errors, and those of its helper, there and has these variables as well.
+async fn with_teams_that(errors: Stdio, env: &[(&str, &str)]) -> Option<(Teams, Stage)> {
     let strings = Strings::new();
     let mut process = tokio::process::Command::new(std::env::current_exe().unwrap())
         .args(["closing::teams", "--exact", "--nocapture"])
         .env(TEAMS, strings.path())
+        .envs(env.iter().copied())
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
-        .stderr(Stdio::piped())
+        .stderr(errors)
         .kill_on_drop(true)
         .spawn()
         .unwrap();
-    // As when the terminal goes in which it was started.
-    drop(process.stderr.take());
     let words = process.stdin.take().unwrap();
     let mut stage = tokio::select! {
         stage = Stage::with(None, mpsc::channel(1).1, strings) => stage,
@@ -478,6 +489,29 @@ async fn last_page(end: impl FnOnce(&mut Stage)) {
         std::fs::read_to_string(opened).unwrap(),
         "https://example.org/last"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn no_title_and_no_key_is_printed_when_teams_is_debugged() {
+    let printed = tempfile::NamedTempFile::new().unwrap();
+    let errors = printed.reopen().unwrap().into();
+    // It makes the Wayland library print everything it hears and says.
+    let debug = [("WAYLAND_DEBUG", "1")];
+    let Some((mut teams, mut stage)) = with_teams_that(errors, &debug).await else {
+        return;
+    };
+    let helper = parent(stage.program().await).unwrap();
+    teams.told("type").await;
+    stage.hears("main key 45 down").await;
+    // The program has it, as in a window of its own.
+    stage.tell("variable WAYLAND_DEBUG").await;
+    stage.hears("WAYLAND_DEBUG is \"1\"").await;
+    stage.tell("exit 0").await;
+    ended(helper).await;
+    let printed = std::fs::read_to_string(printed.path()).unwrap();
+    for word in ["title", "wl_keyboard", "->"] {
+        assert!(!printed.contains(word), "{word}");
+    }
 }
 
 /// What the files are that a process has open.

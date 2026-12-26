@@ -397,6 +397,10 @@ impl Puppet {
                 let ended = Command::new(browser).arg(name).status().expect("it starts");
                 self.say(format_args!("browsed {}", ended.success()));
             }
+            "variable" => {
+                let value = std::env::var(name).unwrap_or_default();
+                self.say(format_args!("{name} is {value:?}"));
+            }
             "pid" => self.say(format_args!("pid {}", std::process::id())),
             // write MEGABYTES FILE
             "write" => {
