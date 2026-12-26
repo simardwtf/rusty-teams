@@ -1256,13 +1256,12 @@ mod tests {
         }
     }
 
-    fn click_into(cx: &mut gpui_kit::VisualTestContext) -> gpui_kit::Point<gpui_kit::Pixels> {
+    fn click_into(cx: &mut gpui_kit::VisualTestContext) {
         cx.update(|window, _| window.activate_window());
         let view = cx.update(|window, _| window.viewport_size());
         let middle = gpui_kit::point(view.width / 2., view.height / 2.);
         cx.simulate_click(middle, gpui_kit::Modifiers::none());
         cx.run_until_parked();
-        middle
     }
 
     #[gpui_kit::test]

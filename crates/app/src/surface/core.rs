@@ -1598,7 +1598,8 @@ mod tests {
         core.set_focused(true, clipboard);
         assert_eq!(seen.borrow().inputs, told);
         // Back from out of sight; a layout meanwhile gives it nothing.
-        let ways: [(fn(&mut Core), fn(&mut Core)); 2] = [
+        type Change = fn(&mut Core);
+        let ways: [(Change, Change); 2] = [
             (|core| core.set_shown(false), |core| core.set_shown(true)),
             (
                 |core| core.set_covered(Some(Cover::ScreenShare)),
