@@ -31,6 +31,10 @@ impl ClipboardImage {
         })
     }
 
+    pub fn into_png(self) -> Vec<u8> {
+        self.png
+    }
+
     pub fn write(self, cx: &mut App) {
         #[cfg(windows)]
         if !cx.is_test() && windows_clipboard::write(&self.png, &self.dib).is_ok() {

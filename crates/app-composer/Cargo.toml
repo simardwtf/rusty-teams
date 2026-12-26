@@ -26,7 +26,6 @@ app-people.workspace = true
 app-state.workspace = true
 app-ui-kit.workspace = true
 app-widgets.workspace = true
-arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }
 chatsvc.workspace = true
 chrono.workspace = true
 gpui-kit.workspace = true

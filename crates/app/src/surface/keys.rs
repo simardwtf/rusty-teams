@@ -40,8 +40,8 @@ impl Keyboard {
         )
     }
 
-    /// What a taken key press sends. The clipboard is read only for a paste key, and the text
-    /// goes as [`Input::Paste`] without a key of its own.
+    /// What a taken key press sends to a web page. The clipboard is read only for a paste key,
+    /// and the text goes as [`Input::Paste`] without a key of its own.
     pub fn key_down(
         &mut self,
         press: &Press<'_>,
@@ -50,12 +50,22 @@ impl Keyboard {
         if is_paste(press) {
             return clipboard().map(Input::Paste).into_iter().collect();
         }
+        self.press(press)
+    }
+
+    /// Whether this key is down already: another press of it is the keyboard's repeat.
+    pub fn holds(&self, key: &str) -> bool {
+        self.held.iter().any(|(held, _)| held == key)
+    }
+
+    /// The key and the text of a press, a paste key's like any other: what a desktop program gets.
+    pub fn press(&mut self, press: &Press<'_>) -> Vec<Input> {
         let mut out = Vec::new();
         // While composing, a key is a part of the composition, not a key of its own.
         if !self.is_composing()
             && let Some(name) = dom_key(press)
         {
-            if !self.held.iter().any(|(key, _)| key == press.key) {
+            if !self.holds(press.key) {
                 self.held.push((press.key.to_owned(), name.clone()));
             }
             out.push(Input::Key {
@@ -136,8 +146,9 @@ impl Keyboard {
     }
 }
 
-/// Ctrl+V, Shift+Insert: the keys of a paste, also the ones from before Ctrl+V.
-fn is_paste(press: &Press<'_>) -> bool {
+/// Ctrl+V, Shift+Insert: the keys of a paste, also the ones from before Ctrl+V. Ctrl+Shift+V,
+/// which pastes without formatting, is one too.
+pub fn is_paste(press: &Press<'_>) -> bool {
     let modifiers = &press.modifiers;
     if modifiers.alt {
         return false;
@@ -292,5 +303,35 @@ mod tests {
         let up = keyboard.key_up("1", Modifiers::default());
         assert!(matches!(&up[..], [Input::Key { name, down: false, .. }] if name == "!"));
         assert_eq!(keyboard.key_up("1", Modifiers::default()), []);
+    }
+
+    #[test]
+    fn the_paste_keys_are_these() {
+        let with = |key: &'static str, shift, ctrl, alt| Press {
+            key,
+            key_char: None,
+            modifiers: Modifiers {
+                shift,
+                ctrl,
+                alt,
+                meta: false,
+            },
+            main: ctrl,
+        };
+        for press in [
+            with("v", false, true, false),
+            with("v", true, true, false),
+            with("insert", true, false, false),
+        ] {
+            assert!(is_paste(&press), "{}", press.key);
+        }
+        for press in [
+            with("v", false, false, false),
+            with("v", false, true, true),
+            with("insert", false, false, false),
+            with("insert", false, true, false),
+        ] {
+            assert!(!is_paste(&press), "{}", press.key);
+        }
     }
 }
