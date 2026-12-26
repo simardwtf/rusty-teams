@@ -7,7 +7,7 @@ use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Logical, Point, SERIAL_COUNTER};
 use surface::{Button, Cursor, Input};
 
-use super::Desktop;
+use super::{Desktop, closing};
 use crate::typist::Stroke;
 use crate::wire::Report;
 
@@ -20,14 +20,8 @@ const KEYMAP_OFFSET: u32 = 8;
 
 impl Desktop {
     pub(super) fn input(&mut self, input: Input) {
-        if matches!(
-            input,
-            Input::Button { down: true, .. }
-                | Input::Key { down: true, .. }
-                | Input::Text(_)
-                | Input::Drop { .. }
-        ) {
-            self.the_user_goes_on();
+        if closing::is_use(&input) {
+            self.closing.the_user_goes_on();
             self.pace.hurry();
         }
         match input {

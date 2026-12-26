@@ -14,6 +14,7 @@ use std::mem::MaybeUninit;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::path::PathBuf;
+use std::time::Duration;
 
 use rustix::buffer::spare_capacity;
 use rustix::cmsg_space;
@@ -50,6 +51,15 @@ pub(crate) fn pair() -> io::Result<(OwnedFd, OwnedFd)> {
     )?)
 }
 
+/// How long a program is waited for that was asked to close, see [`crate::CLOSE_WAIT`].
+#[derive(Clone, Copy)]
+pub(crate) struct Waits {
+    /// How often it is looked at how much the program has written.
+    pub(crate) minute: Duration,
+    pub(crate) wait: Duration,
+    pub(crate) limit: Duration,
+}
+
 /// What Teams says to the hidden desktop.
 pub(crate) enum Order {
     /// The first one, and only once.
@@ -69,6 +79,8 @@ pub(crate) enum Order {
     Lose {
         for_good: bool,
     },
+    /// Wait this long for a program that was asked to close. For tests, too.
+    Hurry(Waits),
 }
 
 /// What the hidden desktop says to Teams.
@@ -398,6 +410,15 @@ impl Order {
             Order::Close => Packet::new(3),
             Order::Copied(buffer) => Packet::new(4).number(*buffer),
             Order::Lose { for_good } => Packet::new(5).byte(u8::from(*for_good)),
+            Order::Hurry(Waits {
+                minute,
+                wait,
+                limit,
+            }) => [minute, wait, limit]
+                .into_iter()
+                .fold(Packet::new(6), |packet, time| {
+                    packet.number(time.as_millis() as u32)
+                }),
             Order::Input(input) => return pack_input(input),
         }))
     }
@@ -420,6 +441,14 @@ impl Order {
             5 => Order::Lose {
                 for_good: from.flag()?,
             },
+            6 => {
+                let mut time = || Some(Duration::from_millis(from.number()?.into()));
+                Order::Hurry(Waits {
+                    minute: time()?,
+                    wait: time()?,
+                    limit: time()?,
+                })
+            }
             kind => Order::Input(unpack_input(kind, &mut from)?),
         })
     }
