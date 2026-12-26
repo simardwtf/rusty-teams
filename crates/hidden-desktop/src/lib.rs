@@ -14,6 +14,7 @@
 mod client;
 mod outside;
 mod typist;
+mod wire;
 
 use std::ffi::OsString;
 use std::fmt;
