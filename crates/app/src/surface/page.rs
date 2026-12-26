@@ -6,7 +6,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use ::surface::{Button as SurfaceButton, Cursor, Event, Modifiers as SurfaceModifiers, Size};
+use ::surface::{
+    Button as SurfaceButton, Clip, Cursor, Event, Modifiers as SurfaceModifiers, Size,
+};
+use app_base::clip;
 use app_base::secret_clipboard::{
     ClearOutcome, ClearTimer, Protection, clear_secret_if_unchanged, copy_secret,
 };
@@ -167,6 +170,9 @@ impl SurfacePage {
     }
 
     fn on_events(&mut self, generation: u64, events: Vec<Event>, cx: &mut Context<Self>) {
+        let nothing_to_draw = events
+            .iter()
+            .all(|event| matches!(event, Event::Attention | Event::Copied(_)));
         for event in events {
             let ui = self
                 .core
@@ -180,7 +186,9 @@ impl SurfacePage {
                 None => {}
             }
         }
-        self.after_event(cx);
+        if !nothing_to_draw {
+            self.after_event(cx);
+        }
     }
 
     fn after_event(&mut self, cx: &mut Context<Self>) {
@@ -190,7 +198,8 @@ impl SurfacePage {
     }
 
     /// Takes the newest picture while the page is in sight, and drops what nothing shows: out of
-    /// sight the last picture goes too, so a stale one (the vault may have locked) never comes back.
+    /// sight a web page's last picture goes too, so a stale one (the vault may have locked) never
+    /// comes back.
     fn sync_image(&mut self, cx: &mut Context<Self>) {
         if self.core.in_sight()
             && let Some(frame) = self.core.take_frame()
@@ -212,7 +221,7 @@ impl SurfacePage {
                 None => log::warn!("a {width}x{height} surface picture of the wrong length"),
             }
         }
-        if !(self.core.is_running() && self.core.in_sight())
+        if !self.core.keeps_picture()
             && let Some(previous) = self.image.take()
         {
             drop_later(previous.image, cx);
@@ -306,8 +315,9 @@ impl SurfacePage {
             let this = cx.entity();
             cx.defer(move |cx| this.update(cx, |_, cx| cx.notify()));
         }
-        self.core
-            .set_focused(self.focus.is_focused(window) && window.is_window_active());
+        let focused = self.focus.is_focused(window) && window.is_window_active();
+        let kind = self.core.kind();
+        self.core.set_focused(focused, || read_clipboard(kind, cx));
     }
 
     /// Takes a key press for the surface. False leaves it to Teams.
@@ -323,9 +333,10 @@ impl SurfacePage {
             modifiers: modifiers(&keystroke.modifiers),
             main: keystroke.modifiers.secondary(),
         };
-        let taken = self.core.key_down(&press, teams, || {
-            cx.read_from_clipboard().and_then(|item| item.text())
-        });
+        let kind = self.core.kind();
+        let taken = self
+            .core
+            .key_down(&press, teams, || read_clipboard(kind, cx));
         if taken && let Some(input) = cx.try_global::<UserInputHandle>() {
             input.0.touch();
         }
@@ -409,6 +420,8 @@ impl SurfacePage {
                             let (x, y) = page.position(event.position);
                             page.core
                                 .mouse_down(x, y, button, modifiers(&event.modifiers));
+                            // A program's input method follows the click.
+                            page.ime_moved |= page.core.kind() == Kind::Program;
                             cx.notify();
                         }
                     });
@@ -621,6 +634,18 @@ impl Render for SurfacePage {
                 page.core
                     .key_up(&event.keystroke.key, modifiers(&event.keystroke.modifiers));
             }))
+            .on_modifiers_changed(cx.listener(|page, event: &ModifiersChangedEvent, _, _| {
+                page.core.modifiers_changed(modifiers(&event.modifiers));
+            }))
+            .when(self.core.kind() == Kind::Program, |page| {
+                page.on_drop(cx.listener(|page, dropped: &ExternalPaths, window, cx| {
+                    let (x, y) = page.position(window.mouse_position());
+                    page.core.files_dropped(x, y, dropped.paths().to_vec());
+                    // The user goes on where the files went, as after a click.
+                    window.focus(&page.focus, cx);
+                    cx.notify();
+                }))
+            })
             .relative()
             .size_full()
             .rounded(px(CORNER_RADIUS))
@@ -762,6 +787,18 @@ fn cursor_style(cursor: Cursor) -> CursorStyle {
     }
 }
 
+/// The desktop's clipboard for this kind of surface: a paste into a web page is text, and reading
+/// more would only cost time. `None` when the program that owns it did not answer.
+fn read_clipboard(kind: Kind, cx: &mut App) -> Option<Clip> {
+    match kind {
+        Kind::Web => Some(Clip {
+            text: cx.read_from_clipboard().and_then(|item| item.text()),
+            ..Clip::default()
+        }),
+        Kind::Program => clip::read(cx),
+    }
+}
+
 /// Quit and the shortcuts that switch Teams' own pages, on whatever keys the layout has them.
 fn stays_with_teams(event: &KeystrokeEvent, cx: &App) -> bool {
     if !event.keystroke.modifiers.modified() {
@@ -899,6 +936,10 @@ impl Host for SystemHost<'_> {
 
     fn open_url(&mut self, url: &str) {
         open_link(url, self.cx);
+    }
+
+    fn write_clip(&mut self, clip: Clip) {
+        clip::write(clip, self.cx);
     }
 }
 
@@ -1083,12 +1124,23 @@ mod tests {
         gpui_kit::Entity<SurfacePage>,
         &mut gpui_kit::VisualTestContext,
     ) {
+        recorded_page_of(Kind::Web, cx)
+    }
+
+    fn recorded_page_of(
+        kind: Kind,
+        cx: &mut TestAppContext,
+    ) -> (
+        std::rc::Rc<std::cell::RefCell<Seen>>,
+        gpui_kit::Entity<SurfacePage>,
+        &mut gpui_kit::VisualTestContext,
+    ) {
         cx.update(gpui_kit::init);
         let seen = std::rc::Rc::new(std::cell::RefCell::new(Seen::default()));
         let shared = seen.clone();
         let (page, cx) = cx.add_window_view(|_, cx| {
             SurfacePage::new(
-                Kind::Web,
+                kind,
                 move || {
                     let (sender, receiver) = tokio::sync::mpsc::channel(8);
                     shared.borrow_mut().sender = Some(sender);
@@ -1202,5 +1254,176 @@ mod tests {
                 assert!(page.image.is_none(), "a late picture")
             });
         }
+    }
+
+    fn click_into(cx: &mut gpui_kit::VisualTestContext) -> gpui_kit::Point<gpui_kit::Pixels> {
+        cx.update(|window, _| window.activate_window());
+        let view = cx.update(|window, _| window.viewport_size());
+        let middle = gpui_kit::point(view.width / 2., view.height / 2.);
+        cx.simulate_click(middle, gpui_kit::Modifiers::none());
+        cx.run_until_parked();
+        middle
+    }
+
+    #[gpui_kit::test]
+    fn a_program_gets_keyboard_clipboard_modifiers_and_keys_from_the_window(
+        cx: &mut TestAppContext,
+    ) {
+        use ::surface::{Clip, Input, Modifiers};
+        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("x".into()));
+        let (seen, _page, cx) = recorded_page_of(Kind::Program, cx);
+        click_into(cx);
+        let text = |text: &str| {
+            Input::Clipboard(Clip {
+                text: Some(text.into()),
+                ..Clip::default()
+            })
+        };
+        let sent = || std::mem::take(&mut seen.borrow_mut().inputs);
+        let inputs = sent();
+        assert!(
+            inputs
+                .windows(2)
+                .any(|pair| pair == [Input::Focused, text("x")]),
+            "{inputs:?}"
+        );
+
+        cx.simulate_modifiers_change(gpui_kit::Modifiers::alt());
+        cx.simulate_modifiers_change(gpui_kit::Modifiers::none());
+        let alt = Modifiers {
+            alt: true,
+            ..Modifiers::default()
+        };
+        assert_eq!(
+            sent(),
+            [
+                Input::Modifiers(alt),
+                Input::Modifiers(Modifiers::default())
+            ]
+        );
+
+        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("y".into()));
+        cx.simulate_keystrokes("ctrl-v");
+        let inputs = sent();
+        let at = inputs.iter().position(|input| *input == text("y"));
+        let at = at.expect("the new clipboard");
+        assert!(
+            matches!(&inputs[at + 1], Input::Key { name, down: true, .. } if name == "v"),
+            "{inputs:?}"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn a_copy_of_the_program_reaches_the_clipboard(cx: &mut TestAppContext) {
+        let (seen, _page, cx) = recorded_page_of(Kind::Program, cx);
+        let sender = seen.borrow().sender.clone().unwrap();
+        let clip = ::surface::Clip {
+            text: Some("mine".into()),
+            ..::surface::Clip::default()
+        };
+        sender.try_send(Event::Copied(clip)).unwrap();
+        cx.run_until_parked();
+        let text = cx.read_from_clipboard().and_then(|item| item.text());
+        assert_eq!(text.as_deref(), Some("mine"));
+    }
+
+    #[gpui_kit::test]
+    fn dropped_files_reach_a_program_and_not_a_web_page(cx: &mut TestAppContext) {
+        use gpui_kit::FileDropEvent;
+        let path = PathBuf::from("/a.pdf");
+        for kind in [Kind::Program, Kind::Web] {
+            let (seen, _page, cx) = recorded_page_of(kind, cx);
+            let position = gpui_kit::point(gpui_kit::px(30.), gpui_kit::px(40.));
+            cx.simulate_event(FileDropEvent::Entered {
+                position,
+                paths: gpui_kit::ExternalPaths([path.clone()].into_iter().collect()),
+            });
+            cx.simulate_event(FileDropEvent::Submit { position });
+            cx.run_until_parked();
+            let drops: Vec<_> = seen
+                .borrow()
+                .inputs
+                .iter()
+                .filter(|input| matches!(input, ::surface::Input::Drop { .. }))
+                .cloned()
+                .collect();
+            let arrived = ::surface::Input::Drop {
+                x: 30.,
+                y: 40.,
+                paths: vec![path.clone()],
+            };
+            let expected = if kind == Kind::Program {
+                vec![arrived]
+            } else {
+                Vec::new()
+            };
+            assert!(drops == expected, "{kind:?}: {} drops", drops.len());
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_picture_is_drawn_at_its_own_scale(cx: &mut TestAppContext) {
+        let (seen, page, cx) = recorded_page_of(Kind::Program, cx);
+        let sender = seen.borrow().sender.clone().unwrap();
+        sender
+            .try_send(Event::Frame(::surface::Frame {
+                width: 1600,
+                height: 1000,
+                scale: 2.,
+                bgra: vec![0; 1600 * 1000 * 4],
+            }))
+            .unwrap();
+        cx.run_until_parked();
+        let area = page.read_with(cx, |page, _| page.picture_bounds().unwrap().size);
+        assert_eq!(area, gpui_kit::size(gpui_kit::px(800.), gpui_kit::px(500.)));
+    }
+
+    #[gpui_kit::test]
+    fn a_program_shows_its_last_picture_when_the_page_is_back(cx: &mut TestAppContext) {
+        let (seen, page, cx) = recorded_page_of(Kind::Program, cx);
+        let sender = seen.borrow().sender.clone().unwrap();
+        let frame = |side: u32| {
+            Event::Frame(::surface::Frame {
+                width: side,
+                height: side,
+                scale: 1.,
+                bgra: vec![0; (side * side * 4) as usize],
+            })
+        };
+        let drawn = |page: &SurfacePage| page.image.as_ref().map(|shown| shown.width);
+        sender.try_send(frame(2)).unwrap();
+        cx.run_until_parked();
+        page.update(cx, |page, cx| page.set_shown(false, cx));
+        cx.run_until_parked();
+        page.update(cx, |page, cx| page.set_shown(true, cx));
+        assert_eq!(page.read_with(cx, |page, _| drawn(page)), Some(2));
+        sender.try_send(frame(3)).unwrap();
+        cx.run_until_parked();
+        assert_eq!(page.read_with(cx, |page, _| drawn(page)), Some(3));
+        sender
+            .try_send(Event::Gone(::surface::Ended::Stopped))
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(page.read_with(cx, |page, _| drawn(page)), None);
+    }
+
+    #[gpui_kit::test]
+    fn attention_goes_to_whoever_shows_the_page_and_draws_nothing(cx: &mut TestAppContext) {
+        let (seen, page, cx) = recorded_page_of(Kind::Program, cx);
+        let sender = seen.borrow().sender.clone().unwrap();
+        let asked = std::rc::Rc::new(std::cell::Cell::new(0));
+        let drawn = std::rc::Rc::new(std::cell::Cell::new(0));
+        let (count_asked, count_drawn) = (asked.clone(), drawn.clone());
+        cx.update(|_, cx| {
+            cx.subscribe(&page, move |_, _: &super::SurfacePageEvent, _| {
+                count_asked.set(count_asked.get() + 1)
+            })
+            .detach();
+            cx.observe(&page, move |_, _| count_drawn.set(count_drawn.get() + 1))
+                .detach();
+        });
+        sender.try_send(Event::Attention).unwrap();
+        cx.run_until_parked();
+        assert_eq!((asked.get(), drawn.get()), (1, 0));
     }
 }

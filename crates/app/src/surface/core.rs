@@ -4,12 +4,16 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use ::surface::{Button, Cursor, Ended, Event, Frame, Input, Modifiers, Size};
+use ::surface::{Button, Clip, Cursor, Ended, Event, Frame, Input, Modifiers, Size};
+use app_base::clip::ClipDigest;
 use app_base::secret_clipboard::{ClearTimer, Protection, SECRET_CLIPBOARD_TTL, text_digest};
 use tokio::sync::mpsc::Receiver;
 
-use super::keys::{Keyboard, Press};
+use super::keys::{Keyboard, Press, is_paste};
 use super::{Cover, Kind, Source};
+
+/// The height of the line an input method's window must not cover, around the last click.
+const CLICKED_LINE: f32 = 20.;
 
 /// What starting the surface gives: the part that takes input and the events it sends back.
 pub type Started = (Box<dyn Source>, Receiver<Event>);
@@ -27,6 +31,8 @@ pub trait Host {
     /// Clears an unmarked copy the next time the window has focus after the time is up.
     fn clear_plain_when_focused(&mut self, clear: PlainClear);
     fn open_url(&mut self, url: &str);
+    /// The ordinary clipboard, for an ordinary copy in all its forms.
+    fn write_clip(&mut self, clip: Clip);
 }
 
 /// Clears an unmarked copy: not before the time is up, and only while the window has focus,
@@ -122,6 +128,78 @@ pub enum Ui {
     Attention,
 }
 
+/// What a desktop program is given of the desktop's clipboard, and when.
+///
+/// A copy the program made stays with it, and goes out to the desktop too. So what the desktop
+/// holds is handed over only when it is something else than that copy, and newer. Only digests
+/// are kept, no content.
+#[derive(Default)]
+struct HandOver {
+    /// What the program was given since it has the keyboard; it forgets it with the keyboard.
+    given: Option<ClipDigest>,
+    /// The program's newest copy, until something newer replaces it.
+    copied: Option<ClipDigest>,
+    /// What the desktop may still show although it is older than that copy, which takes a moment
+    /// to arrive there.
+    older: Vec<ClipDigest>,
+    /// What the desktop held when it was last looked at.
+    seen: Option<ClipDigest>,
+    /// The program that owns the clipboard did not answer the last time.
+    silent: bool,
+}
+
+impl HandOver {
+    /// Looks at the desktop's clipboard and gives what the program does not have yet. `read`
+    /// gives `None` when nobody answered.
+    fn look(&mut self, read: impl FnOnce() -> Option<Clip>) -> Option<Clip> {
+        let clip = read();
+        self.silent = clip.is_none();
+        let clip = clip?;
+        let held = ClipDigest::of(&clip);
+        self.seen = Some(held.clone());
+        if let Some(copied) = &self.copied {
+            // The program's own copy, perhaps with less in it; or nothing at all, which is no
+            // reason to take the copy away.
+            if held.is_part_of(copied) {
+                self.older.clear();
+                return None;
+            }
+            if self.older.iter().any(|older| held.is_part_of(older)) {
+                return None;
+            }
+            self.copied = None;
+            self.older.clear();
+        }
+        // An empty clipboard is worth telling only to a program that was given something.
+        let known = match &self.given {
+            Some(given) => *given == held,
+            None => held.is_empty(),
+        };
+        if known {
+            return None;
+        }
+        self.given = Some(held);
+        Some(clip)
+    }
+
+    /// The program copied `clip`; it goes to the desktop now.
+    fn copied(&mut self, clip: &Clip) {
+        let earlier = self.copied.replace(ClipDigest::of(clip));
+        self.older
+            .extend(self.seen.clone().into_iter().chain(earlier));
+        self.given = None;
+        // The clipboard's owner is this app now.
+        self.silent = false;
+    }
+
+    /// The program lost the keyboard. By the time it has it again its copy has long arrived, so
+    /// what the desktop holds then was copied after it.
+    fn keyboard_lost(&mut self) {
+        self.given = None;
+        self.older.clear();
+    }
+}
+
 /// A native list the surface wants drawn.
 #[derive(Clone, Debug, PartialEq)]
 pub struct List {
@@ -143,8 +221,12 @@ pub struct Core {
     anyway: bool,
     /// What the running surface was last told of [`Core::in_sight`]; it starts in sight.
     told_in_sight: bool,
+    /// The surface has the keyboard, and a program was told so.
     focused: bool,
     keyboard: Keyboard,
+    /// The modifier keys a program was last told of.
+    modifiers: Modifiers,
+    hand_over: HandOver,
     buttons: Vec<Button>,
     pointer_inside: bool,
     cursor: Cursor,
@@ -171,6 +253,8 @@ impl Core {
             told_in_sight: true,
             focused: false,
             keyboard: Keyboard::default(),
+            modifiers: Modifiers::default(),
+            hand_over: HandOver::default(),
             buttons: Vec::new(),
             pointer_inside: false,
             cursor: Cursor::Default,
@@ -232,6 +316,8 @@ impl Core {
 
     fn reset_state(&mut self) {
         self.keyboard.reset();
+        self.modifiers = Modifiers::default();
+        self.hand_over = HandOver::default();
         self.buttons.clear();
         self.pointer_inside = false;
         self.focused = false;
@@ -269,7 +355,7 @@ impl Core {
         }
         if !shown {
             // Let go while the page still takes input.
-            self.set_focused(false);
+            self.let_go();
             self.pointer_gone();
         }
         self.shown = shown;
@@ -288,7 +374,7 @@ impl Core {
         self.anyway = false;
         if self.picture_hidden() {
             // Whatever is held is let go before nothing more is sent.
-            self.set_focused(false);
+            self.let_go();
             self.pointer_gone();
             self.list_dismiss();
         }
@@ -318,7 +404,7 @@ impl Core {
         let in_sight = self.in_sight();
         // A picture from before must not be shown when the page is back: the vault may have
         // locked meanwhile. The restarted screencast sends the current one.
-        if !in_sight {
+        if !in_sight && self.kind == Kind::Web {
             self.frame = None;
         }
         if let Some(source) = &mut self.source
@@ -327,6 +413,16 @@ impl Core {
             self.told_in_sight = in_sight;
             source.set_visible(in_sight);
         }
+    }
+
+    /// Whether the last picture is still worth showing. A web page's goes when the page is out of
+    /// sight; a program's stays, so that the page is not empty until the next one.
+    pub fn keeps_picture(&self) -> bool {
+        self.is_running() && (self.kind == Kind::Program || self.in_sight())
+    }
+
+    pub fn kind(&self) -> Kind {
+        self.kind
     }
 
     pub fn cover(&self) -> Option<Cover> {
@@ -384,28 +480,57 @@ impl Core {
 
     // ---- input -------------------------------------------------------------------------------
 
-    pub fn set_focused(&mut self, focused: bool) {
+    /// Whether the page has the window's keyboard. A surface that is not there or not in sight
+    /// cannot have it; it gets it with the next layout once it can. `clipboard` is read only for
+    /// a program that gets the keyboard now.
+    pub fn set_focused(&mut self, focused: bool, clipboard: impl FnOnce() -> Option<Clip>) {
+        let focused = focused && self.active();
         if self.focused == focused {
             return;
         }
-        self.focused = focused;
         if !focused {
-            self.keyboard.reset();
-            self.buttons.clear();
-            // Sent directly: this is what lets the surface release what it holds.
-            if let Some(source) = &mut self.source {
-                source.send(Input::FocusLost);
+            self.let_go();
+            return;
+        }
+        self.focused = true;
+        if self.kind == Kind::Program {
+            self.send(Input::Focused);
+            // An owner that did not answer is not waited for at every click into the page.
+            if !self.hand_over.silent {
+                self.hand_over_clipboard(clipboard);
             }
         }
     }
 
+    /// Takes the keyboard from the surface.
+    fn let_go(&mut self) {
+        if !std::mem::take(&mut self.focused) {
+            return;
+        }
+        self.keyboard.reset();
+        self.modifiers = Modifiers::default();
+        self.hand_over.keyboard_lost();
+        self.buttons.clear();
+        // Sent directly: this is what lets the surface release what it holds.
+        if let Some(source) = &mut self.source {
+            source.send(Input::FocusLost);
+        }
+    }
+
+    fn hand_over_clipboard(&mut self, clipboard: impl FnOnce() -> Option<Clip>) {
+        if let Some(clip) = self.hand_over.look(clipboard) {
+            self.send(Input::Clipboard(clip));
+        }
+    }
+
     /// Takes a key press for the surface; false leaves it to Teams. `teams_owns` says the key is a
-    /// Teams shortcut.
+    /// Teams shortcut. `clipboard` is read only for a paste key; it gives `None` when nobody
+    /// answered.
     pub fn key_down(
         &mut self,
         press: &Press<'_>,
         teams_owns: bool,
-        clipboard: impl FnOnce() -> Option<String>,
+        clipboard: impl FnOnce() -> Option<Clip>,
     ) -> bool {
         if !self.active() || !self.focused || teams_owns || Keyboard::is_modifier(press.key) {
             return false;
@@ -414,9 +539,29 @@ impl Core {
             self.list_key(press.key);
             return true;
         }
-        let inputs = self.keyboard.key_down(press, clipboard);
+        let inputs = match self.kind {
+            Kind::Web => self
+                .keyboard
+                .key_down(press, || clipboard().and_then(|clip| clip.text)),
+            Kind::Program => {
+                // Once for a press, not for each repeat of a held key.
+                if is_paste(press) && !self.keyboard.holds(press.key) {
+                    self.hand_over_clipboard(clipboard);
+                }
+                self.keyboard.press(press)
+            }
+        };
         self.send_all(inputs);
         true
+    }
+
+    /// The modifier keys held now. A web page gets them with its keys and clicks; a program also
+    /// alone.
+    pub fn modifiers_changed(&mut self, modifiers: Modifiers) {
+        if self.kind == Kind::Program && self.focused && self.modifiers != modifiers {
+            self.modifiers = modifiers;
+            self.send(Input::Modifiers(modifiers));
+        }
     }
 
     pub fn key_up(&mut self, key: &str, modifiers: Modifiers) {
@@ -462,6 +607,10 @@ impl Core {
             self.buttons.push(button);
         }
         self.pointer_inside = true;
+        if self.kind == Kind::Program {
+            // It never says where its caret is; it is most likely where the user clicked.
+            self.ime_area = Some([x, y - CLICKED_LINE / 2., 1., CLICKED_LINE]);
+        }
         self.send(Input::Button {
             x,
             y,
@@ -518,9 +667,17 @@ impl Core {
         }
     }
 
-    /// Whether the surface wants the input method: only while a text caret is on it.
+    /// Files dropped at a position inside the surface. Only a program takes them.
+    pub fn files_dropped(&mut self, x: f32, y: f32, paths: Vec<PathBuf>) {
+        if self.kind == Kind::Program {
+            self.send(Input::Drop { x, y, paths });
+        }
+    }
+
+    /// Whether the surface wants the input method: a web page only while a text caret is on it. A
+    /// program never says, and accents typed with dead keys come this way too.
     pub fn accepts_text(&self) -> bool {
-        self.active() && self.ime_area.is_some()
+        self.active() && (self.kind == Kind::Program || self.ime_area.is_some())
     }
 
     /// The dialog's answer; one for a surface that has been replaced since is dropped.
@@ -585,14 +742,18 @@ impl Core {
         match event {
             // A late picture of the stopped screencast is not kept.
             Event::Frame(frame) => {
-                if self.in_sight() {
+                if self.keeps_picture() {
                     self.frame = Some(frame);
                 }
             }
             Event::Cursor(cursor) => self.cursor = cursor,
             Event::Copy(secret) => self.copy(secret.into_inner(), host),
-            // The clipboard of a desktop program comes with the page for one.
-            Event::Copied(_) => {}
+            Event::Copied(clip) => {
+                if clip != Clip::default() {
+                    self.hand_over.copied(&clip);
+                    host.write_clip(clip);
+                }
+            }
             Event::Attention => return Some(Ui::Attention),
             Event::OpenUrl(url) => {
                 if is_web_page(&url, self.kind) {
@@ -743,6 +904,7 @@ mod tests {
         marked_timers: usize,
         plain_clears: Vec<PlainClear>,
         opened: Vec<String>,
+        clips: Vec<Clip>,
     }
 
     impl Host for FakeHost {
@@ -761,6 +923,9 @@ mod tests {
         }
         fn open_url(&mut self, url: &str) {
             self.opened.push(url.to_owned());
+        }
+        fn write_clip(&mut self, clip: Clip) {
+            self.clips.push(clip);
         }
     }
 
@@ -797,7 +962,7 @@ mod tests {
         let (generation, receiver) = core.start_if_idle().expect("starts");
         drop(receiver);
         core.set_shown(true);
-        core.set_focused(true);
+        core.set_focused(true, || Some(Clip::default()));
         seen.borrow_mut().inputs.clear();
         let (events, _) = tokio::sync::mpsc::channel(1);
         Fixture {
@@ -817,7 +982,55 @@ mod tests {
         }
     }
 
+    fn text(text: &str) -> Clip {
+        Clip {
+            text: Some(text.into()),
+            ..Clip::default()
+        }
+    }
+
+    fn ctrl(key: &'static str) -> Press<'static> {
+        Press {
+            key,
+            key_char: None,
+            modifiers: Modifiers {
+                ctrl: true,
+                ..Modifiers::default()
+            },
+            main: true,
+        }
+    }
+
+    fn no_look() -> Option<Clip> {
+        panic!("the clipboard must not be read")
+    }
+
     impl Fixture {
+        /// What was sent since the last call.
+        fn sent(&mut self) -> Vec<Input> {
+            std::mem::take(&mut self.seen.borrow_mut().inputs)
+        }
+        /// The clipboards handed over since the last call.
+        fn handed_over(&mut self) -> Vec<Clip> {
+            let clip = |input| match input {
+                Input::Clipboard(clip) => Some(clip),
+                _ => None,
+            };
+            self.sent().into_iter().filter_map(clip).collect()
+        }
+        /// The tab loses the keyboard and gets it again.
+        fn leave_and_return(&mut self, desktop: impl FnOnce() -> Option<Clip>) {
+            self.core.set_focused(false, no_look);
+            self.core.set_focused(true, desktop);
+        }
+        /// Presses and releases a paste key while the desktop's clipboard holds `desktop`.
+        fn paste(&mut self, desktop: impl FnOnce() -> Option<Clip>) {
+            assert!(self.core.key_down(&ctrl("v"), false, desktop));
+            self.core.key_up("v", Modifiers::default());
+        }
+        fn copies(&mut self, clip: Clip) {
+            self.event(Event::Copied(clip), &mut FakeHost::default());
+        }
         fn inputs(&self) -> Vec<Input> {
             self.seen.borrow().inputs.clone()
         }
@@ -842,12 +1055,12 @@ mod tests {
         let mut f = fixture();
         f.core.key_down(&typed("a"), false, || None);
         f.seen.borrow_mut().inputs.clear();
-        f.core.set_focused(false);
+        f.core.set_focused(false, || None);
         assert_eq!(f.inputs(), [Input::FocusLost]);
-        f.core.set_focused(false);
+        f.core.set_focused(false, || None);
         assert_eq!(f.inputs(), [Input::FocusLost], "once");
         // Hiding the page while it has focus loses it too.
-        f.core.set_focused(true);
+        f.core.set_focused(true, || None);
         f.seen.borrow_mut().inputs.clear();
         f.core.set_shown(false);
         assert_eq!(f.inputs(), [Input::FocusLost]);
@@ -921,7 +1134,7 @@ mod tests {
         f.core.set_covered(Some(Cover::ScreenShare));
         // What is held is let go, then nothing.
         assert_eq!(f.inputs(), [Input::FocusLost]);
-        f.core.set_focused(true);
+        f.core.set_focused(true, || None);
         let mut reads = 0;
         assert!(!f.core.key_down(&typed("a"), false, || {
             reads += 1;
@@ -938,7 +1151,7 @@ mod tests {
         };
         assert!(!f.core.key_down(&paste, false, || {
             reads += 1;
-            Some("secret".into())
+            Some(text("secret"))
         }));
         f.core
             .mouse_down(1.0, 1.0, Button::Left, Modifiers::default());
@@ -951,7 +1164,7 @@ mod tests {
         // "Show anyway" gives it back until the cover changes.
         f.core.show_anyway();
         assert!(!f.core.picture_hidden());
-        f.core.set_focused(true);
+        f.core.set_focused(true, || None);
         assert!(f.core.key_down(&typed("a"), false, || None));
         f.core.set_covered(None);
         f.core.set_covered(Some(Cover::ScreenShare));
@@ -1249,7 +1462,7 @@ mod tests {
         // Hiding lets go of focus and pointer before nothing more is sent.
         assert_eq!(f.inputs(), [Input::FocusLost, Input::Leave]);
         f.seen.borrow_mut().inputs.clear();
-        f.core.set_focused(true);
+        f.core.set_focused(true, || None);
         assert!(!f.core.key_down(&typed("a"), false, || None));
         f.core
             .mouse_down(1.0, 1.0, Button::Left, Modifiers::default());
@@ -1328,5 +1541,395 @@ mod tests {
         assert!(due.should_clear(Some("second")));
         assert!(!due.should_clear(Some("first")));
         assert!(slot.wait(now).is_none());
+    }
+
+    // ---- a desktop program -----------------------------------------------------------------
+
+    #[test]
+    fn the_clipboard_goes_ahead_when_the_page_gets_the_keyboard() {
+        let mut f = fixture_of(Kind::Program);
+        f.core.set_focused(false, no_look);
+        f.sent();
+        f.core.set_focused(true, || Some(text("x")));
+        assert_eq!(f.sent(), [Input::Focused, Input::Clipboard(text("x"))]);
+        // Every layout says it again; it is news only once.
+        f.core.set_focused(true, no_look);
+        assert_eq!(f.sent(), []);
+        // The program forgot it with the keyboard, so the same one goes again.
+        f.leave_and_return(|| Some(text("x")));
+        assert_eq!(
+            f.sent(),
+            [
+                Input::FocusLost,
+                Input::Focused,
+                Input::Clipboard(text("x"))
+            ]
+        );
+    }
+
+    #[test]
+    fn a_program_that_starts_under_the_keyboard_is_told_so() {
+        let fail = Rc::new(RefCell::new(true));
+        let seen = Rc::new(RefCell::new(Seen::default()));
+        let (start_fail, start_seen) = (fail.clone(), seen.clone());
+        let mut core = Core::new(Kind::Program, move || {
+            if *start_fail.borrow() {
+                return Err("not there".into());
+            }
+            let (_, receiver) = tokio::sync::mpsc::channel(1);
+            Ok((
+                Box::new(Recording(start_seen.clone())) as Box<dyn Source>,
+                receiver,
+            ))
+        });
+        let told = [Input::Focused, Input::Clipboard(text("x"))];
+        let clipboard = || Some(text("x"));
+        // The page has the window's focus, and nothing runs yet.
+        assert!(core.start_if_idle().is_none());
+        core.set_focused(true, no_look);
+        *fail.borrow_mut() = false;
+        let _events = core.retry().expect("starts");
+        core.set_focused(true, clipboard);
+        assert_eq!(seen.borrow().inputs, told);
+        // Another start of it.
+        core.stop();
+        seen.borrow_mut().inputs.clear();
+        let _events = core.retry().expect("starts");
+        core.set_focused(true, clipboard);
+        assert_eq!(seen.borrow().inputs, told);
+        // Back from out of sight; a layout meanwhile gives it nothing.
+        let ways: [(fn(&mut Core), fn(&mut Core)); 2] = [
+            (|core| core.set_shown(false), |core| core.set_shown(true)),
+            (
+                |core| core.set_covered(Some(Cover::ScreenShare)),
+                |core| core.show_anyway(),
+            ),
+        ];
+        for (hide, back) in ways {
+            hide(&mut core);
+            core.set_focused(true, no_look);
+            seen.borrow_mut().inputs.clear();
+            back(&mut core);
+            core.set_focused(true, clipboard);
+            assert_eq!(seen.borrow().inputs, told);
+        }
+    }
+
+    #[test]
+    fn a_paste_key_refreshes_the_clipboard_and_then_goes_as_a_key() {
+        let shift = Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        };
+        let ctrl_only = ctrl("v").modifiers;
+        let ctrl_shift = Modifiers {
+            shift: true,
+            ..ctrl_only
+        };
+        for (key, modifiers, main, name) in [
+            ("v", ctrl_only, true, "v"),
+            ("v", ctrl_shift, true, "v"),
+            ("insert", shift, false, "Insert"),
+        ] {
+            let mut f = fixture_of(Kind::Program);
+            let press = Press {
+                key,
+                key_char: None,
+                modifiers,
+                main,
+            };
+            assert!(f.core.key_down(&press, false, || Some(text("x"))));
+            let down = Input::Key {
+                name: name.into(),
+                modifiers,
+                down: true,
+            };
+            assert_eq!(f.sent(), [Input::Clipboard(text("x")), down.clone()]);
+            // Held, it repeats, but the clipboard is looked at once for each press.
+            assert!(f.core.key_down(&press, false, no_look));
+            assert_eq!(f.sent(), [down]);
+        }
+        // No other key looks at it.
+        let mut f = fixture_of(Kind::Program);
+        assert!(f.core.key_down(&typed("a"), false, no_look));
+        assert!(f.core.key_down(&ctrl("c"), false, no_look));
+    }
+
+    #[test]
+    fn what_was_handed_over_before_is_not_sent_again() {
+        let mut f = fixture_of(Kind::Program);
+        f.leave_and_return(|| Some(text("x")));
+        assert_eq!(f.handed_over(), [text("x")]);
+        f.paste(|| Some(text("x")));
+        assert_eq!(f.handed_over(), []);
+        f.paste(|| Some(text("y")));
+        assert_eq!(f.handed_over(), [text("y")]);
+        // A password manager cleared it: what was handed over goes too.
+        f.paste(|| Some(Clip::default()));
+        assert_eq!(f.handed_over(), [Clip::default()]);
+        f.paste(|| Some(Clip::default()));
+        assert_eq!(f.handed_over(), []);
+        // The program has nothing of an earlier stay that an empty clipboard could replace.
+        f.leave_and_return(|| Some(Clip::default()));
+        assert_eq!(f.handed_over(), []);
+    }
+
+    #[test]
+    fn a_copy_of_the_program_is_not_replaced_by_what_the_desktop_held_before_it() {
+        let mut f = fixture_of(Kind::Program);
+        let copied = Clip {
+            text: Some("mine\r\n".into()),
+            html: Some("<b>mine</b>".into()),
+            png: None,
+        };
+        f.leave_and_return(|| Some(text("before")));
+        f.sent();
+        f.copies(copied.clone());
+        // Not there yet: the desktop still shows what it had, or an older copy of the program.
+        f.paste(|| Some(text("before")));
+        f.copies(text("second"));
+        f.paste(|| Some(copied.clone()));
+        f.paste(|| Some(text("before")));
+        assert_eq!(f.handed_over(), []);
+        // The copy comes back, with less in it, now and after a while elsewhere.
+        f.copies(copied);
+        f.paste(|| Some(text("mine\n")));
+        f.leave_and_return(|| Some(text("mine\n")));
+        // Emptied meanwhile: the program still has its copy.
+        f.leave_and_return(|| Some(Clip::default()));
+        assert_eq!(f.handed_over(), []);
+        // A copy made without the keyboard, which the desktop may have refused.
+        f.leave_and_return(|| Some(text("elsewhere")));
+        f.sent();
+        f.core.set_focused(false, no_look);
+        f.copies(text("late"));
+        f.core.set_focused(true, || Some(text("elsewhere")));
+        assert_eq!(f.handed_over(), []);
+    }
+
+    #[test]
+    fn a_new_copy_elsewhere_replaces_it() {
+        let mut f = fixture_of(Kind::Program);
+        f.leave_and_return(|| Some(text("before")));
+        f.copies(text("mine"));
+        f.sent();
+        f.leave_and_return(|| Some(text("elsewhere")));
+        assert_eq!(f.handed_over(), [text("elsewhere")]);
+        // It is the desktop's from now on, like any other.
+        f.leave_and_return(|| Some(text("elsewhere")));
+        assert_eq!(f.handed_over(), [text("elsewhere")]);
+        // The same text as before the program's copy, copied again: that is new too.
+        f.copies(text("mine"));
+        f.paste(|| Some(text("mine")));
+        f.paste(|| Some(text("elsewhere")));
+        assert_eq!(f.handed_over(), [text("elsewhere")]);
+        f.copies(text("mine"));
+        f.leave_and_return(|| Some(text("elsewhere")));
+        assert_eq!(f.handed_over(), [text("elsewhere")]);
+        // The same text with a form the program's copy did not have.
+        f.copies(text("mine"));
+        let rich = Clip {
+            html: Some("<b>mine</b>".into()),
+            ..text("mine")
+        };
+        f.paste(|| Some(rich.clone()));
+        assert_eq!(f.handed_over(), [rich]);
+    }
+
+    #[test]
+    fn an_owner_that_does_not_answer_is_asked_again_only_on_a_paste_key() {
+        let mut f = fixture_of(Kind::Program);
+        f.leave_and_return(|| None);
+        assert_eq!(f.sent(), [Input::FocusLost, Input::Focused]);
+        f.leave_and_return(no_look);
+        assert_eq!(f.sent(), [Input::FocusLost, Input::Focused]);
+        // Still silent: the key goes all the same.
+        let mut looks = 0;
+        f.paste(|| {
+            looks += 1;
+            None
+        });
+        assert_eq!(looks, 1);
+        assert!(matches!(&f.sent()[..], [Input::Key { down: true, .. }, _]));
+        f.leave_and_return(no_look);
+        f.paste(|| Some(text("x")));
+        assert_eq!(f.handed_over(), [text("x")]);
+        // It answered, so it is asked with the keyboard again.
+        f.leave_and_return(|| Some(text("y")));
+        assert_eq!(f.handed_over(), [text("y")]);
+        // After a copy of the program this app is the owner, not the silent one.
+        f.leave_and_return(|| None);
+        f.copies(text("mine"));
+        f.sent();
+        f.leave_and_return(|| Some(text("z")));
+        assert_eq!(f.handed_over(), [text("z")]);
+    }
+
+    #[test]
+    fn an_ordinary_copy_is_neither_marked_nor_cleared() {
+        let mut f = fixture_of(Kind::Program);
+        let mut host = FakeHost::default();
+        let clip = Clip {
+            text: Some("a".into()),
+            html: Some("<b>a</b>".into()),
+            png: Some(vec![1]),
+        };
+        f.event(Event::Copied(clip.clone()), &mut host);
+        // An empty copy takes nothing away from the desktop.
+        f.event(Event::Copied(Clip::default()), &mut host);
+        assert_eq!(host.clips, [clip]);
+        assert!(host.copied.is_empty() && host.plain.is_empty());
+        assert_eq!(host.marked_timers, 0);
+        assert!(host.plain_clears.is_empty());
+        assert_eq!(f.core.notice(), None);
+    }
+
+    #[test]
+    fn alt_alone_reaches_the_program() {
+        let mut f = fixture_of(Kind::Program);
+        let alt = Modifiers {
+            alt: true,
+            ..Modifiers::default()
+        };
+        f.core.modifiers_changed(alt);
+        f.core.modifiers_changed(alt);
+        f.core.modifiers_changed(Modifiers::default());
+        let tapped = [
+            Input::Modifiers(alt),
+            Input::Modifiers(Modifiers::default()),
+        ];
+        assert_eq!(f.sent(), tapped);
+        // Alt+Tab: the program lets go of it with the keyboard, and hears nothing without it.
+        f.core.modifiers_changed(alt);
+        f.core.set_focused(false, no_look);
+        f.sent();
+        f.core.modifiers_changed(Modifiers::default());
+        f.core.modifiers_changed(alt);
+        assert_eq!(f.sent(), []);
+        f.core.set_focused(true, || None);
+        f.sent();
+        f.core.modifiers_changed(alt);
+        assert_eq!(f.sent(), tapped[..1]);
+    }
+
+    fn picture(value: u8) -> Frame {
+        Frame {
+            width: 1,
+            height: 1,
+            scale: 1.0,
+            bgra: vec![value; 4],
+        }
+    }
+
+    #[test]
+    fn the_last_picture_stays_until_a_new_one_after_hiding() {
+        let mut f = fixture_of(Kind::Program);
+        let mut host = FakeHost::default();
+        for hide in [
+            |core: &mut Core| core.set_shown(false),
+            |core: &mut Core| core.set_covered(Some(Cover::ScreenShare)),
+        ] {
+            f.event(Event::Frame(picture(1)), &mut host);
+            assert_eq!(f.core.take_frame(), Some(picture(1)));
+            hide(&mut f.core);
+            assert!(f.core.keeps_picture());
+            // The last one drawn arrives late: it is the newest there is.
+            f.event(Event::Frame(picture(2)), &mut host);
+            f.core.set_shown(true);
+            f.core.set_covered(None);
+            assert!(f.core.keeps_picture());
+            assert_eq!(f.core.take_frame(), Some(picture(2)));
+        }
+        // Its end takes it away.
+        f.event(Event::Gone(Ended::Stopped), &mut host);
+        assert!(!f.core.keeps_picture());
+    }
+
+    #[test]
+    fn files_dropped_on_the_page_arrive_at_the_pointer() {
+        let mut f = fixture_of(Kind::Program);
+        let paths = vec![PathBuf::from("/a.pdf"), PathBuf::from("/b.pdf")];
+        let drop = Input::Drop {
+            x: 3.0,
+            y: 4.0,
+            paths: paths.clone(),
+        };
+        f.core.files_dropped(3.0, 4.0, paths.clone());
+        assert_eq!(f.sent(), [drop]);
+        f.core.set_covered(Some(Cover::ScreenShare));
+        f.sent();
+        f.core.files_dropped(3.0, 4.0, paths);
+        assert_eq!(f.sent(), []);
+    }
+
+    #[test]
+    fn attention_is_passed_on_and_draws_nothing() {
+        let mut f = fixture_of(Kind::Program);
+        let mut host = FakeHost::default();
+        // Also from a tab nobody sees: that is where it matters.
+        f.core.set_shown(false);
+        f.sent();
+        assert_eq!(f.event(Event::Attention, &mut host), Some(Ui::Attention));
+        assert!(f.core.take_frame().is_none());
+        assert_eq!(f.sent(), []);
+        assert_eq!(f.core.notice(), None);
+    }
+
+    #[test]
+    fn a_program_takes_text_whenever_it_is_active() {
+        let mut f = fixture_of(Kind::Program);
+        assert!(f.core.accepts_text());
+        f.core.commit("é");
+        assert_eq!(f.sent(), [Input::Text("é".into())]);
+        // The window of an input method belongs around the last click.
+        assert_eq!(f.core.ime_area(), None);
+        f.core
+            .mouse_down(30.0, 40.0, Button::Left, Modifiers::default());
+        let [x, y, _, height] = f.core.ime_area().expect("an area");
+        assert_eq!(x, 30.0);
+        assert!(y < 40.0 && y + height > 40.0, "{y} {height}");
+        f.core.set_covered(Some(Cover::ScreenShare));
+        assert!(!f.core.accepts_text());
+    }
+
+    #[test]
+    fn the_web_page_behaves_as_before() {
+        let mut f = fixture();
+        let mut host = FakeHost::default();
+        // Focus says nothing and reads nothing.
+        f.leave_and_return(no_look);
+        assert_eq!(f.sent(), [Input::FocusLost]);
+        f.core.modifiers_changed(Modifiers {
+            alt: true,
+            ..Modifiers::default()
+        });
+        f.core.files_dropped(1.0, 1.0, vec!["/a".into()]);
+        assert_eq!(f.sent(), []);
+        // A paste is text without a key, each time it is asked for.
+        for _ in 0..2 {
+            assert!(f.core.key_down(&ctrl("v"), false, || Some(text("x"))));
+            assert_eq!(f.sent(), [Input::Paste("x".into())]);
+        }
+        let picture_only = Clip {
+            png: Some(vec![1]),
+            ..Clip::default()
+        };
+        assert!(f.core.key_down(&ctrl("v"), false, || Some(picture_only)));
+        assert_eq!(f.sent(), []);
+        // Copies are marked and cleared.
+        f.event(Event::Copy(Secret::new("hunter2".into())), &mut host);
+        assert_eq!(host.copied, ["hunter2"]);
+        assert_eq!(host.marked_timers, 1);
+        assert!(host.clips.is_empty());
+        // Text only where its caret is, not where the click was.
+        f.core
+            .mouse_down(30.0, 40.0, Button::Left, Modifiers::default());
+        assert!(!f.core.accepts_text());
+        // The picture goes with the page.
+        f.event(Event::Frame(picture(1)), &mut host);
+        assert!(f.core.keeps_picture());
+        f.core.set_shown(false);
+        assert!(!f.core.keeps_picture());
+        assert_eq!(f.core.take_frame(), None);
     }
 }
