@@ -43,6 +43,8 @@ pub mod notify;
 pub mod open_link;
 pub mod orgs;
 pub mod presence_link;
+#[cfg(target_os = "linux")]
+pub mod process_end;
 pub mod read_state;
 pub mod recap;
 pub mod regional;

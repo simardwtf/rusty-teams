@@ -15,6 +15,7 @@ const PORT_KEY: &str = "mailcraft.port";
 const LAUNCH_WITH_CONTROL_KEY: &str = "mailcraft.launch_with_control";
 const BADGE_KEY: &str = "mailcraft.badge";
 const RAIL_KEY: &str = "mailcraft.rail";
+const INSIDE_KEY: &str = "mailcraft.inside";
 
 /// A file to email: its name (also the draft's subject), its size when known, and where it is.
 pub struct EmailFile {
@@ -68,6 +69,8 @@ pub struct MailCraftSettings {
     pub launch_with_control: bool,
     pub badge: bool,
     pub rail: RailMode,
+    /// MailCraft opens in a tab of the Teams window, where that can work.
+    pub inside: bool,
 }
 
 impl Default for MailCraftSettings {
@@ -78,6 +81,7 @@ impl Default for MailCraftSettings {
             launch_with_control: true,
             badge: true,
             rail: RailMode::Auto,
+            inside: true,
         }
     }
 }
@@ -106,7 +110,16 @@ impl MailCraftSettings {
             rail: read(RAIL_KEY)
                 .and_then(|text| RailMode::parse(text.trim()))
                 .unwrap_or(defaults.rail),
+            inside: switch(INSIDE_KEY, defaults.inside),
         }
+    }
+
+    /// Whether MailCraft's place was ever saved; until then the computer decides it.
+    pub fn inside_chosen(store: &Store) -> bool {
+        matches!(
+            store.meta(INSIDE_KEY).ok().flatten().as_deref(),
+            Some("0" | "1")
+        )
     }
 
     pub fn save(&self, store: &Store) {
@@ -122,6 +135,7 @@ impl MailCraftSettings {
             (LAUNCH_WITH_CONTROL_KEY, switch(self.launch_with_control)),
             (BADGE_KEY, switch(self.badge)),
             (RAIL_KEY, self.rail.key().to_owned()),
+            (INSIDE_KEY, switch(self.inside)),
         ];
         for (key, value) in values {
             if let Err(error) = store.set_meta(key, &value) {

@@ -1,19 +1,29 @@
-//! MailCraft beside Teams: a launcher under the rail's apps with the Inbox unread count, the
-//! setup card, Settings → MailCraft, and "Email this file". MailCraft is a separate program;
-//! Teams finds it and starts it, and never installs it.
+//! MailCraft in Teams: the installed program in a tab of the window, with the Inbox unread count
+//! on its icon, the setup card, Settings → MailCraft, and "Email this file". Where the tab cannot
+//! work, or is switched off, the icon starts MailCraft in a window of its own. MailCraft is a
+//! separate program; Teams finds it and starts it, and never installs or changes it.
 
 mod demo;
 mod email_file;
 #[cfg(test)]
 mod email_item_tests;
+mod engine;
 pub mod launcher;
+mod panel;
+mod quit;
 pub mod service;
 pub mod settings_page;
 pub mod setup_card;
+mod tab;
+#[cfg(test)]
+mod tab_tests;
+mod world;
 
 pub use state::mailcraft::*;
 
 pub use email_file::{email_file, email_offered};
+pub use panel::MailCraftPanel;
+pub use quit::{ask_before_quit, quit_would_ask};
 
 use gpui_kit::*;
 
@@ -29,8 +39,9 @@ pub fn install(state: &Entity<AppState>, cx: &mut App) {
     service::install(store, demo, cx);
 }
 
-/// A click on the launcher and the `OpenMailCraft` action: starts MailCraft or brings its window
-/// forward, or opens the setup card while MailCraft is missing or too old.
+/// A click on the icon and the `OpenMailCraft` action: opens the tab, or starts MailCraft in its
+/// own window or brings that forward, or opens the setup card while MailCraft is missing or too
+/// old.
 pub fn open(window: &mut Window, cx: &mut App) {
     let Some(mailcraft) = service::MailCraftService::get(cx) else {
         return;
