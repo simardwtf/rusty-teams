@@ -7,6 +7,7 @@
 mod area;
 mod buffers;
 mod input;
+mod pace;
 mod program;
 mod protocols;
 mod render;
@@ -60,17 +61,13 @@ use crate::wire::{Order, Packet, Picture, Report};
 use crate::{Program, StartError};
 use area::Area;
 use buffers::Buffers;
+use pace::{FRAME, Pace};
 use program::Running;
 use protocols::Connected;
 use render::{Card, Graphics, Lost};
 use teams::Teams;
 use windows::Windows;
 
-/// The shortest time between two pictures in sight, as on a usual screen. A program that draws all
-/// the time gets no more turns than that.
-const FRAME: Duration = Duration::from_nanos(16_666_667);
-/// Out of sight a program may still want a turn to go on with its work, and gets one a second.
-const HIDDEN_FRAME: Duration = Duration::from_secs(1);
 /// How often and how long graphics that were lost are looked for. A driver that starts again takes
 /// a moment.
 const REBUILD_WAIT: Duration = Duration::from_millis(500);
@@ -99,8 +96,8 @@ pub(crate) fn run(tests: bool) -> ! {
 }
 
 fn live(tests: bool) -> io::Result<()> {
-    let socket = take_socket()?;
     log_to_stderr();
+    let socket = take_socket()?;
     // Only for lists of processes.
     let _ = std::fs::write("/proc/self/comm", "teams-desktop");
     let Some((program, size)) = first_order(socket.as_fd())? else {
@@ -243,7 +240,7 @@ pub(super) struct Desktop {
     stale: bool,
     /// Teams needs a picture even if nothing has changed.
     owed: bool,
-    last_turn: Option<Instant>,
+    pace: Pace,
     turns: u64,
 
     /// Goes last: it holds the way in for programs.
@@ -314,7 +311,7 @@ impl Desktop {
         let keyboard = seat.add_keyboard(XkbConfig::default(), REPEAT_DELAY, REPEAT_RATE);
         let keyboard = keyboard.map_err(|_| failed(io::ErrorKind::InvalidData.into()))?;
         let pointer = seat.add_pointer();
-        // Neither has a use of its own here, but programs look for them.
+        // Nothing has to be kept of these.
         FractionalScaleManagerState::new::<Desktop>(&handle);
         ViewporterState::new::<Desktop>(&handle);
         CursorShapeManagerState::new::<Desktop>(&handle);
@@ -389,7 +386,7 @@ impl Desktop {
             visible: true,
             stale: false,
             owed: false,
-            last_turn: None,
+            pace: Pace::default(),
             turns: 0,
             _folder: folder,
         };
@@ -454,6 +451,8 @@ impl Desktop {
         if visible {
             self.visible = true;
             self.show_everything();
+            // The tab may have got the keyboard a moment before it came into sight.
+            self.refocus();
         } else {
             self.lose_focus();
             self.leave();
@@ -540,11 +539,7 @@ impl Desktop {
         if !self.stale || self.draws() && !self.buffers.any_free() {
             return None;
         }
-        let apart = if self.draws() { FRAME } else { HIDDEN_FRAME };
-        Some(
-            self.last_turn
-                .map_or_else(Instant::now, |last| last + apart),
-        )
+        Some(self.pace.next(self.draws(), Instant::now()))
     }
 
     /// How long nothing has to be done unless something happens.
@@ -563,7 +558,7 @@ impl Desktop {
         if self.due().is_none_or(|due| due > Instant::now()) {
             return;
         }
-        self.last_turn = Some(Instant::now());
+        self.pace.take(Instant::now());
         self.stale = false;
         if self.draws()
             && let Err(error) = self.draw()
@@ -636,7 +631,7 @@ impl Desktop {
         self.buffers.everything_changed();
         self.owed = true;
         self.stale = true;
-        self.last_turn = None;
+        self.pace = Pace::default();
     }
 
     /// A computer that slept may have lost what was in the graphics card without saying so.

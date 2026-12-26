@@ -5,6 +5,7 @@
 //! with whole pixels, so each is put on whole pixels here; otherwise text in it would be blurred.
 
 use std::cell::RefCell;
+use std::sync::Once;
 
 use smithay::backend::renderer::element::Kind;
 use smithay::backend::renderer::element::surface::WaylandSurfaceRenderElement;
@@ -72,6 +73,7 @@ impl Scene {
         &self,
         renderer: &mut GlesRenderer,
     ) -> Vec<WaylandSurfaceRenderElement<GlesRenderer>> {
+        static SAID: Once = Once::new();
         let mut elements = Vec::new();
         for piece in &self.pieces {
             parts(piece, self.scale, |surface, data, covered| {
@@ -86,7 +88,10 @@ impl Scene {
                 );
                 match element {
                     Ok(element) => elements.extend(element),
-                    Err(error) => log::warn!("a part of a window cannot be shown: {error}"),
+                    // Said once: it is the same again with every picture.
+                    Err(error) => SAID.call_once(|| {
+                        log::warn!("a part of a window cannot be shown: {error}");
+                    }),
                 }
                 true
             });

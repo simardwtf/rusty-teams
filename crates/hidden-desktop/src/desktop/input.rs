@@ -25,6 +25,7 @@ impl Desktop {
             Input::Button { down: true, .. } | Input::Key { down: true, .. } | Input::Text(_)
         ) {
             self.the_user_goes_on();
+            self.pace.hurry();
         }
         match input {
             Input::Move { x, y, .. } | Input::Button { x, y, .. } | Input::Scroll { x, y, .. } => {

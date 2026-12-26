@@ -60,7 +60,8 @@ pub(crate) enum Order {
     Close,
     /// The picture in this buffer has been copied.
     Copied(u32),
-    /// Act as if the graphics were lost, for good or not. For tests, see [`crate::run_child`].
+    /// Act as if the graphics were lost, for good or not. For tests, see
+    /// [`crate::run_child_for_tests`].
     Lose {
         for_good: bool,
     },
