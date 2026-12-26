@@ -8,6 +8,7 @@ pub mod autostart;
 pub mod avatar_image;
 pub mod capabilities;
 pub mod channel_files;
+pub mod clip;
 pub mod crash_log;
 pub mod demo_cards;
 pub mod demo_chart_cards;

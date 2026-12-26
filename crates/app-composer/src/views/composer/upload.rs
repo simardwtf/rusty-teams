@@ -22,9 +22,7 @@ use teams_core::{
 };
 
 #[cfg(not(test))]
-fn clipboard_html() -> Option<String> {
-    arboard::Clipboard::new().ok()?.get().html().ok()
-}
+use app_base::clip::html as clipboard_html;
 
 #[cfg(test)]
 thread_local! {
@@ -33,8 +31,6 @@ thread_local! {
 }
 
 use crate::i18n::{tr, tr_with};
-#[cfg(test)]
-use arboard as _;
 
 #[cfg(test)]
 fn clipboard_html() -> Option<String> {

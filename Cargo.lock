@@ -485,7 +485,6 @@ dependencies = [
  "app-state",
  "app-ui-kit",
  "app-widgets",
- "arboard",
  "chatsvc",
  "chrono",
  "gpui-kit",
