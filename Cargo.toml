@@ -59,6 +59,7 @@ webview = { path = "crates/webview" }
 browser = { path = "crates/browser" }
 surface = { path = "crates/surface" }
 warden = { path = "crates/warden" }
+hidden-desktop = { path = "crates/hidden-desktop" }
 
 [patch.crates-io]
 gpui-base = { path = "vendor/gpui-base" }
