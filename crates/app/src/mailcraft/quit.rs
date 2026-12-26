@@ -130,13 +130,21 @@ mod tests {
     use std::time::Duration;
 
     use ::surface::{Ended, Event};
-    use gpui_kit::{MouseButton, TestAppContext, VisualTestContext, WindowHandle, point, px};
+    use gpui_kit::{
+        AnyWindowHandle, Entity, MouseButton, TestAppContext, VisualTestContext, WindowHandle,
+        point, px,
+    };
     use mailcraft_link::lock::Holder;
 
     use super::super::MailCraftPanel;
+    use super::super::panel::PAGE_TAG;
     use super::super::service::MailCraft;
     use super::super::tab_tests::{Bed, held, picture};
     use super::{ask_before_quit, quit_would_ask};
+    use crate::app_state::AppState;
+    use crate::layout_guard::frames::{collect, gallery_call, mount_prepared};
+    use crate::omp::QuitPhase;
+    use crate::views::shell::AppShell;
 
     thread_local! {
         /// How often the quit went on past MailCraft.
@@ -276,6 +284,78 @@ mod tests {
         assert_eq!(bed.engine.program().close_requests(), 0);
         go.send(()).unwrap();
         cx.run_until_parked();
+        assert_eq!(bed.engine.program().close_requests(), 1);
+    }
+
+    /// The whole window with MailCraft running in its tab.
+    fn app(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<AppState>, Bed) {
+        let bed = Cell::new(None);
+        let (window, state) = mount_prepared(cx, false, |state, cx| {
+            bed.set(Some(Bed::install(state.read(cx).store.clone(), |_| {}, cx)));
+        });
+        let bed = bed.take().unwrap();
+        cx.run_until_parked();
+        bed.act(cx, |mailcraft, cx| mailcraft.start(cx));
+        let mut visual = VisualTestContext::from_window(window, cx);
+        collect(&mut visual, Some(PAGE_TAG));
+        (window, state, bed)
+    }
+
+    fn request(cx: &mut TestAppContext) {
+        cx.update(|cx| crate::quit::request(crate::quit::QuitFrom::MainWindow, cx));
+        cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn it_comes_after_omp_and_after_a_call(cx: &mut TestAppContext) {
+        let (_window, state, bed) = app(cx);
+        let program = bed.engine.program();
+        // During a call the question comes first, and MailCraft is left alone.
+        state.update(cx, |state, _| state.call = Some(gallery_call()));
+        request(cx);
+        assert_eq!(program.close_requests(), 0);
+        // The call has ended. OMP still closes its own part.
+        state.update(cx, |state, _| state.call = None);
+        let omp = cx
+            .update(|cx| crate::omp::workspace(cx))
+            .expect("the window made OMP's workspace");
+        omp.update(cx, |omp, _| omp.quit = QuitPhase::Closing);
+        cx.update(crate::quit::quit_now);
+        cx.run_until_parked();
+        assert_eq!(program.close_requests(), 0);
+        omp.update(cx, |omp, _| omp.quit = QuitPhase::Done);
+        cx.update(crate::quit::quit_now);
+        cx.run_until_parked();
+        assert_eq!(program.close_requests(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn closing_into_the_tray_asks_nothing(cx: &mut TestAppContext) {
+        let (window, _state, bed) = app(cx);
+        cx.update(|cx| crate::main_window::install(move |_| Some(window), cx));
+        let shell = window
+            .update(cx, |root, _, cx| {
+                root.downcast::<gpui_kit::component::Root>()
+                    .ok()
+                    .and_then(|root| root.read(cx).view().clone().downcast::<AppShell>().ok())
+            })
+            .unwrap()
+            .expect("the shell is the window's view");
+        let closes = |cx: &mut TestAppContext| {
+            let closes = window
+                .update(cx, |_, window, cx| {
+                    shell.update(cx, |shell, cx| shell.may_close(window, cx))
+                })
+                .unwrap();
+            cx.run_until_parked();
+            closes
+        };
+        cx.update(crate::main_window::mark_hiding);
+        assert!(closes(cx), "into the tray");
+        assert_eq!(bed.engine.program().close_requests(), 0);
+        // Without a tray the close is a quit, and that waits.
+        cx.update(|cx| crate::main_window::install(move |_| Some(window), cx));
+        assert!(!closes(cx));
         assert_eq!(bed.engine.program().close_requests(), 1);
     }
 

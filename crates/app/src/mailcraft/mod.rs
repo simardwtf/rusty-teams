@@ -16,7 +16,7 @@ pub mod settings_page;
 pub mod setup_card;
 mod tab;
 #[cfg(test)]
-mod tab_tests;
+pub(crate) mod tab_tests;
 mod world;
 
 pub use state::mailcraft::*;
@@ -28,6 +28,16 @@ pub use quit::{ask_before_quit, quit_would_ask};
 use gpui_kit::*;
 
 use crate::app_state::AppState;
+
+/// Where the parts of the tab are, for the layout tests.
+#[cfg(test)]
+pub(crate) mod tags {
+    pub use super::panel::{
+        BUTTON_TAG, CARD_TAG, END_CONFIRM_TAG, END_DIALOG_TAG, OWN_WINDOW_TAG, PAGE_TAG,
+        QUIT_BAR_TAG, QUIT_NOW_TAG, STAY_TAG,
+    };
+    pub use super::settings_page::INSIDE_TAG;
+}
 
 /// Installs the service on the store of `state`. The demo gets an installed and connected
 /// MailCraft, and neither starts nor reaches one.

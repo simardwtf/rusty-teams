@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ::surface::{Ended, Event, Frame, Input, Size};
-use gpui_kit::{Entity, TestAppContext, VisualTestContext, WindowHandle};
+use gpui_kit::{App, Entity, TestAppContext, VisualTestContext, WindowHandle};
 use mailcraft_link::lock::Holder;
 use mailcraft_link::{
     Capabilities, ControlClient, ControlError, DetectError, Install, KeyMark, Launch as Program,
@@ -208,6 +208,10 @@ impl FakeEngine {
         self.starts.lock().unwrap().len()
     }
 
+    pub fn fail_from_now_on(&self) {
+        *self.fail.lock().unwrap() = Some(Failure::Program(io::ErrorKind::PermissionDenied));
+    }
+
     pub fn hold_next_start(&self, gate: oneshot::Receiver<()>) {
         *self.gate.lock().unwrap() = Some(gate);
     }
@@ -272,7 +276,7 @@ pub(crate) struct Bed {
     pub mailcraft: Entity<MailCraft>,
 }
 
-pub(crate) fn parts(
+fn parts(
     store: Arc<Store>,
     demo: bool,
     several_cards: bool,
@@ -295,6 +299,21 @@ pub(crate) fn parts(
 impl Bed {
     pub fn new(cx: &mut TestAppContext) -> Bed {
         Bed::with(cx, FakeWorld::default(), false, false)
+    }
+
+    /// In place of the service the app installed, before its window is made.
+    pub fn install(store: Arc<Store>, change: impl FnOnce(&mut Out), cx: &mut App) -> Bed {
+        let (world, engine) = (
+            Arc::new(FakeWorld::default()),
+            Arc::new(FakeEngine::default()),
+        );
+        world.set(change);
+        let mailcraft = install_with(parts(store, false, false, &world, &engine), cx);
+        Bed {
+            world,
+            engine,
+            mailcraft,
+        }
     }
 
     fn with(cx: &mut TestAppContext, world: FakeWorld, demo: bool, several_cards: bool) -> Bed {

@@ -177,6 +177,7 @@ pub(crate) mod frames {
     use crate::call::{ActiveCall, CallModel, ConsultCall, ZoomStep};
     use crate::channel_files::DownloadSource;
     use crate::demo;
+    use crate::mailcraft::tab_tests::{Bed, Out, held};
     use crate::render::{
         CODE_BLOCK_TAG, CODE_BODY_TAG, CODE_LINE_TAG, CODE_LINES_TAG, TABLE_SCROLL_TAG, TABLE_TAG,
     };
@@ -779,7 +780,7 @@ pub(crate) mod frames {
         call
     }
 
-    fn gallery_call() -> ActiveCall {
+    pub(crate) fn gallery_call() -> ActiveCall {
         let (handle, _control) = call_channel();
         let mut model = CallModel::meeting("Standup", false);
         model.apply(CallUpdate::State(CallState::Connected {
@@ -859,7 +860,7 @@ pub(crate) mod frames {
         mount_prepared(cx, agent_api, |_, _| {})
     }
 
-    fn mount_prepared(
+    pub(crate) fn mount_prepared(
         cx: &mut TestAppContext,
         agent_api: bool,
         prepare: impl FnOnce(&Entity<AppState>, &mut App),
@@ -1407,6 +1408,240 @@ pub(crate) mod frames {
                 .forgetting()
         });
         assert_ne!(state, crate::warden::Forgetting::Idle);
+    }
+
+    /// MailCraft in the tab on stand-ins for the hidden desktop and the world around it.
+    fn mailcraft_inside(
+        cx: &mut TestAppContext,
+        agent_api: bool,
+        change: impl FnOnce(&mut Out),
+    ) -> (gpui_kit::AnyWindowHandle, Entity<AppState>, Bed) {
+        let bed = std::cell::Cell::new(None);
+        let (handle, state) = mount_prepared(cx, agent_api, |state, cx| {
+            bed.set(Some(Bed::install(state.read(cx).store.clone(), change, cx)));
+        });
+        (
+            handle,
+            state,
+            bed.take().expect("installed before the window"),
+        )
+    }
+
+    fn open_mailcraft_tab(visual: &mut VisualTestContext) {
+        visual.simulate_resize(size(px(1280.), px(800.)));
+        collect(visual, Some("rail/mailcraft"));
+        let icon = visual.debug_bounds("rail/mailcraft").unwrap();
+        visual.simulate_click(icon.center(), Default::default());
+        collect(visual, None);
+    }
+
+    /// `paths` are drawn at every size, inside the tab and beside each other.
+    fn check_mailcraft_tab(visual: &mut VisualTestContext, what: &str, paths: &[&'static str]) {
+        for (width, height) in SIZES {
+            visual.simulate_resize(size(px(width), px(height)));
+            let mut tags = collect(visual, Some(paths[0]));
+            tags.extend(
+                paths
+                    .iter()
+                    .filter_map(|path| visual.debug_bounds(path).map(|bounds| (*path, bounds))),
+            );
+            let mut expected = vec![MAIN, RAIL_TAG];
+            expected.extend(paths);
+            let errors = violations(&tags, rectangle(0., 0., width, height), &expected);
+            assert!(errors.is_empty(), "{what} at {width}x{height}: {errors:?}");
+            assert!(visual.debug_bounds(SIDEBAR).is_none(), "{width}x{height}");
+        }
+    }
+
+    #[gpui_kit::test]
+    fn the_mailcraft_tab_and_its_quit_bar_fit_the_window(cx: &mut TestAppContext) {
+        use crate::mailcraft::tags::{PAGE_TAG, QUIT_BAR_TAG, QUIT_NOW_TAG, STAY_TAG};
+        let (handle, _, bed) = mailcraft_inside(cx, false, |_| {});
+        let mut visual = VisualTestContext::from_window(handle, cx);
+        open_mailcraft_tab(&mut visual);
+        assert_eq!(bed.engine.started(), 1);
+        // The launcher made room for the tab.
+        assert!(
+            visual
+                .debug_bounds(crate::mailcraft::launcher::LAUNCHER_TAG)
+                .is_none()
+        );
+        check_mailcraft_tab(&mut visual, "the tab", &[PAGE_TAG]);
+        assert!(visual.debug_bounds(QUIT_BAR_TAG).is_none());
+        visual.update(|_, cx| crate::quit::request(crate::quit::QuitFrom::MainWindow, cx));
+        visual.executor().advance_clock(Duration::from_secs(2));
+        check_mailcraft_tab(
+            &mut visual,
+            "the quit bar",
+            &[QUIT_BAR_TAG, QUIT_NOW_TAG, STAY_TAG, PAGE_TAG],
+        );
+        let stay = visual.debug_bounds(STAY_TAG).unwrap();
+        visual.simulate_click(stay.center(), Default::default());
+        collect(&mut visual, Some(PAGE_TAG));
+        assert!(visual.debug_bounds(QUIT_BAR_TAG).is_none());
+    }
+
+    #[gpui_kit::test]
+    fn the_mailcraft_cards_fit_the_window(cx: &mut TestAppContext) {
+        use crate::mailcraft::tags::{
+            BUTTON_TAG, CARD_TAG, END_CONFIRM_TAG, END_DIALOG_TAG, OWN_WINDOW_TAG,
+        };
+        use mailcraft_link::lock::Holder;
+        let (handle, _, bed) = mailcraft_inside(cx, false, |out| {
+            out.holder = Some(held(10, Holder::MailCraft));
+            out.answers = true;
+        });
+        let mut visual = VisualTestContext::from_window(handle, cx);
+        open_mailcraft_tab(&mut visual);
+        check_mailcraft_tab(&mut visual, "already open", &[CARD_TAG, BUTTON_TAG]);
+        // A click on "Move it here" takes the button away.
+        let button = visual.debug_bounds(BUTTON_TAG).unwrap();
+        visual.simulate_click(button.center(), Default::default());
+        check_mailcraft_tab(&mut visual, "moving", &[CARD_TAG]);
+        assert!(visual.debug_bounds(BUTTON_TAG).is_none());
+        assert_eq!(bed.world.see(|out| out.quits), 1);
+
+        bed.world.hold(Some(held(11, Holder::Other)));
+        visual.executor().advance_clock(Duration::from_secs(2));
+        check_mailcraft_tab(&mut visual, "another program", &[CARD_TAG]);
+
+        let ours = held(12, Holder::Ours);
+        bed.world.hold(Some(ours));
+        visual.executor().advance_clock(Duration::from_secs(2));
+        check_mailcraft_tab(&mut visual, "still busy", &[CARD_TAG]);
+        assert!(visual.debug_bounds(BUTTON_TAG).is_none());
+        visual.executor().advance_clock(Duration::from_secs(150));
+        check_mailcraft_tab(&mut visual, "still busy", &[CARD_TAG, BUTTON_TAG]);
+        // "End MailCraft" asks once more before anything happens.
+        let button = visual.debug_bounds(BUTTON_TAG).unwrap();
+        visual.simulate_click(button.center(), Default::default());
+        for (width, height) in SIZES {
+            visual.simulate_resize(size(px(width), px(height)));
+            collect(&mut visual, Some(END_DIALOG_TAG));
+            let window = rectangle(0., 0., width, height);
+            for tag in [END_DIALOG_TAG, END_CONFIRM_TAG] {
+                let bounds = visual.debug_bounds(tag).unwrap();
+                assert!(contains(window, bounds), "{tag} {}", describe(bounds));
+            }
+        }
+        assert!(bed.world.see(|out| out.ended.is_empty()));
+        visual.simulate_keystrokes("escape");
+        collect(&mut visual, None);
+        assert!(visual.debug_bounds(END_DIALOG_TAG).is_none());
+        assert!(bed.world.see(|out| out.ended.is_empty()));
+        let button = visual.debug_bounds(BUTTON_TAG).unwrap();
+        visual.simulate_click(button.center(), Default::default());
+        collect(&mut visual, Some(END_CONFIRM_TAG));
+        let confirm = visual.debug_bounds(END_CONFIRM_TAG).unwrap();
+        visual.simulate_click(confirm.center(), Default::default());
+        collect(&mut visual, None);
+        assert_eq!(bed.world.see(|out| out.ended.clone()), [ours]);
+
+        // Free again: MailCraft is there, crashes, and then cannot start.
+        bed.world.hold(None);
+        visual.executor().advance_clock(Duration::from_secs(2));
+        collect(&mut visual, Some(crate::mailcraft::tags::PAGE_TAG));
+        bed.engine
+            .program()
+            .says(::surface::Event::Gone(::surface::Ended::Crashed));
+        check_mailcraft_tab(&mut visual, "crashed", &[CARD_TAG, BUTTON_TAG]);
+        bed.engine.fail_from_now_on();
+        let button = visual.debug_bounds(BUTTON_TAG).unwrap();
+        visual.simulate_click(button.center(), Default::default());
+        check_mailcraft_tab(
+            &mut visual,
+            "could not start",
+            &[CARD_TAG, BUTTON_TAG, OWN_WINDOW_TAG],
+        );
+    }
+
+    /// The tab was open in the last run and MailCraft is not there any more.
+    #[gpui_kit::test]
+    fn the_mailcraft_setup_card_fits_the_tab(cx: &mut TestAppContext) {
+        use crate::mailcraft::setup_card::SETUP_CARD_TAG;
+        use crate::mailcraft::tags::CARD_TAG;
+        let bed = std::cell::Cell::new(None);
+        let (handle, _) = mount_prepared(cx, false, |state, cx| {
+            state.update(cx, |state, _| state.selection = None);
+            let store = state.read(cx).store.clone();
+            reopen_view::save(&store, &last_view("mailcraft", "demo-channel-1-1", None));
+            cx.set_global(LastViewWaits);
+            bed.set(Some(Bed::install(store, |out| out.missing = true, cx)));
+        });
+        let mut visual = VisualTestContext::from_window(handle, cx);
+        check_mailcraft_tab(&mut visual, "missing", &[CARD_TAG]);
+        assert!(visual.debug_bounds(SETUP_CARD_TAG).is_some());
+        assert_eq!(bed.take().unwrap().engine.started(), 0);
+    }
+
+    /// Unlike the vault: a MailCraft window would not be covered either.
+    #[gpui_kit::test]
+    fn sharing_the_screen_does_not_cover_the_mailcraft_tab(cx: &mut TestAppContext) {
+        let (handle, state, _bed) = mailcraft_inside(cx, false, |_| {});
+        let mut visual = VisualTestContext::from_window(handle, cx);
+        open_mailcraft_tab(&mut visual);
+        visual.update(|_, cx| {
+            state.update(cx, |state, cx| {
+                state.call = Some(local_share_call());
+                cx.notify();
+            })
+        });
+        collect(&mut visual, Some(crate::mailcraft::tags::PAGE_TAG));
+        assert!(visual.debug_bounds(crate::surface::COVERED_TAG).is_none());
+    }
+
+    /// Switched off, the tab goes once MailCraft has closed, and the launcher is back.
+    #[gpui_kit::test]
+    fn the_mailcraft_tab_makes_room_for_the_launcher_when_it_is_switched_off(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::mailcraft::launcher::LAUNCHER_TAG;
+        use crate::mailcraft::{MailCraftSettings, tags::PAGE_TAG};
+        let (handle, _, bed) = mailcraft_inside(cx, false, |_| {});
+        let mut visual = VisualTestContext::from_window(handle, cx);
+        open_mailcraft_tab(&mut visual);
+        visual.update(|_, cx| {
+            bed.mailcraft.update(cx, |mailcraft, cx| {
+                let settings = MailCraftSettings {
+                    inside: false,
+                    ..mailcraft.settings().clone()
+                };
+                mailcraft.set_settings(settings, cx);
+            })
+        });
+        collect(&mut visual, Some(PAGE_TAG));
+        assert!(visual.debug_bounds("rail/mailcraft").is_some());
+        bed.engine
+            .program()
+            .says(::surface::Event::Gone(::surface::Ended::Closed));
+        collect(&mut visual, Some(LAUNCHER_TAG));
+        assert!(visual.debug_bounds("rail/mailcraft").is_none());
+        assert!(visual.debug_bounds(PAGE_TAG).is_none());
+        assert!(visual.debug_bounds(SIDEBAR).is_some(), "back to the chats");
+    }
+
+    #[gpui_kit::test]
+    fn the_mailcraft_settings_page_has_the_switch_and_keeps_its_inset(cx: &mut TestAppContext) {
+        check_settings_dialog_prepared(cx, &[SettingsSection::MailCraft], |state, cx| {
+            Bed::install(state.read(cx).store.clone(), |_| {}, cx);
+        });
+        let (handle, state, bed) = mailcraft_inside(cx, true, |_| {});
+        let mut visual = VisualTestContext::from_window(handle, cx);
+        visual.simulate_resize(size(px(1280.), px(800.)));
+        visual.update(|_, cx| {
+            state.update(cx, |state, cx| {
+                state.open_settings(SettingsSection::MailCraft, cx)
+            })
+        });
+        collect(&mut visual, Some(crate::mailcraft::tags::INSIDE_TAG));
+        let row = visual
+            .debug_bounds(crate::mailcraft::tags::INSIDE_TAG)
+            .unwrap();
+        visual.simulate_click(row.center(), Default::default());
+        assert!(
+            !bed.mailcraft
+                .read_with(&visual, |mailcraft, _| mailcraft.settings().inside)
+        );
     }
 
     /// The demo rings: the ringing row and the dial pad, then the in-call bar with its keypad.
