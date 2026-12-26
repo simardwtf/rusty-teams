@@ -42,6 +42,7 @@ use wayland_protocols::xdg::shell::client::{
 };
 use xkbcommon::xkb;
 
+use super::clipboard::Clipboards;
 use super::fences::Fences;
 
 /// Names the socket of the test in the puppet's environment.
@@ -116,7 +117,7 @@ struct Globals {
 }
 
 pub struct Puppet {
-    test: UnixStream,
+    pub(super) test: UnixStream,
     started: Instant,
     globals: Globals,
     list: GlobalList,
@@ -131,6 +132,7 @@ pub struct Puppet {
     typing_in: String,
     keys: Option<xkb::State>,
     fences: Option<Fences>,
+    pub(super) clipboards: Clipboards,
 }
 
 #[derive(Default)]
@@ -170,6 +172,12 @@ pub fn run(strings: &Path) -> ! {
     };
     let pointer = globals.seat.get_pointer(&handle, ());
     globals.seat.get_keyboard(&handle, ());
+    let clipboards = Clipboards::new(
+        bind(&list, &handle, 3),
+        bind(&list, &handle, 1),
+        &globals.seat,
+        &handle,
+    );
     let mut puppet = Puppet {
         test,
         started: Instant::now(),
@@ -185,6 +193,7 @@ pub fn run(strings: &Path) -> ! {
         typing_in: String::new(),
         keys: None,
         fences: None,
+        clipboards,
     };
     let display = std::env::var("WAYLAND_DISPLAY").unwrap_or_default();
     puppet.say(format_args!("display {display}"));
@@ -272,9 +281,8 @@ fn child(mut test: UnixStream, orphan: bool) -> ! {
 }
 
 impl Puppet {
-    fn say(&mut self, line: impl Display) {
-        // A test that is over does not listen any more.
-        let _ = writeln!(self.test, "{line}");
+    pub(super) fn say(&mut self, line: impl Display) {
+        say_to(&self.test, line);
     }
 
     fn obey(&mut self, line: &str, handle: &QueueHandle<Puppet>) {
@@ -373,6 +381,7 @@ impl Puppet {
                 // SAFETY: ends this process, nothing else.
                 unsafe { libc::kill(libc::getpid(), libc::SIGKILL) };
             }
+            _ if self.obey_clipboard(&words, handle) => {}
             other => panic!("the puppet does not know {other}"),
         }
     }
@@ -577,9 +586,15 @@ impl Puppet {
     }
 
     /// Whose surface this is.
-    fn name(surface: &wl_surface::WlSurface) -> String {
+    pub(super) fn name(surface: &wl_surface::WlSurface) -> String {
         surface.data::<String>().cloned().unwrap_or_default()
     }
+}
+
+/// A line in one piece: several threads may say something.
+pub(super) fn say_to(mut test: &UnixStream, line: impl Display) {
+    // A test that is over does not listen any more.
+    let _ = test.write_all(format!("{line}\n").as_bytes());
 }
 
 fn close(window: Window) {
