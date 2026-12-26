@@ -6,6 +6,8 @@
 
 mod area;
 mod buffers;
+mod clipboard;
+mod drops;
 mod input;
 mod pace;
 mod program;
@@ -61,6 +63,8 @@ use crate::wire::{Order, Packet, Picture, Report};
 use crate::{Program, StartError};
 use area::Area;
 use buffers::Buffers;
+use clipboard::Clipboard;
+use drops::Drops;
 use pace::{FRAME, Pace};
 use program::Running;
 use protocols::Connected;
@@ -210,6 +214,8 @@ pub(super) struct Desktop {
     pointer: PointerHandle<Desktop>,
     activation: XdgActivationState,
     output: Output,
+    clipboard: Clipboard,
+    drops: Drops,
 
     windows: Windows,
     /// The size the pictures have.
@@ -357,6 +363,8 @@ impl Desktop {
             pointer,
             activation: XdgActivationState::new::<Desktop>(&handle),
             output,
+            clipboard: Clipboard::new(&handle),
+            drops: Drops::default(),
             display: handle,
             clock,
             teams,

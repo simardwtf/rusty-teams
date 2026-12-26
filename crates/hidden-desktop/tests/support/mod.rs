@@ -2,6 +2,7 @@
 //! line the puppet says. Every wait has a limit that only a stuck desktop reaches, so no test
 //! depends on how fast the machine is.
 
+pub mod clipboard;
 mod fences;
 pub mod puppet;
 

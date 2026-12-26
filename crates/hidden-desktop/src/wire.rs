@@ -1,8 +1,8 @@
 //! What Teams and the hidden desktop say to each other.
 //!
 //! They hold the two ends of a pair of sockets that keeps messages whole. A message is a few
-//! numbers and short texts. What can be long, a picture or an environment, goes beside it as a file
-//! in memory that nobody can shorten any more.
+//! numbers and short texts. What can be long, a picture, a clipboard or an environment, goes beside it
+//! as a file in memory that nobody can shorten any more.
 //!
 //! Neither side believes the other: a message that makes no sense is dropped, and every length is
 //! checked before anything is read. Neither side waits either: a full socket is told to the caller.
