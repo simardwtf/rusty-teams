@@ -212,6 +212,54 @@ async fn the_clipboard_is_forgotten_with_the_focus() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_copy_just_before_the_tab_is_left_still_arrives() {
+    let Some(mut stage) = focused().await else {
+        return;
+    };
+    // The program answers the key when the keyboard has gone already.
+    stage.send(Input::FocusLost);
+    stage.hears("main lost the keyboard").await;
+    stage.tell("control-copy text/plain=quick").await;
+    hears_of(&mut stage, text("quick")).await;
+    // Also when the tab is not shown any more.
+    stage.send(Input::Focused);
+    stage.hears("main has the keyboard").await;
+    stage.session().set_visible(false);
+    stage.hears("main lost the keyboard").await;
+    stage.tell("control-copy text/plain=hidden").await;
+    hears_of(&mut stage, text("hidden")).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copy_nobody_made_stays_inside() {
+    let Some((mut stage, _)) = Stage::with_main(size(640, 480, 1.), "0000ff").await else {
+        return;
+    };
+    // The tab has never had the keyboard.
+    stage.tell("control-copy text/plain=before").await;
+    stage.settle().await;
+    stage.send(Input::Focused);
+    stage.hears("main has the keyboard").await;
+    stage.send(Input::FocusLost);
+    // It does not get it back by losing it twice.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    stage.send(Input::FocusLost);
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    stage.tell("control-copy text/plain=background").await;
+    stage.settle().await;
+    // Inside it is a copy like any other.
+    stage.tell("control-paste text/plain").await;
+    let line = stage.hears("control pasted").await;
+    assert_eq!(line, "control pasted text/plain \"background\"");
+    stage.send(Input::Focused);
+    stage.hears("main has the keyboard").await;
+    pastes(&mut stage, "text/plain", "\"background\"").await;
+    // And it is not told later: the next that arrives is the next that is made.
+    stage.tell("copy text/plain=own").await;
+    hears_of(&mut stage, text("own")).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_paste_nobody_reads_blocks_nothing() {
     let Some(mut stage) = focused().await else {
         return;

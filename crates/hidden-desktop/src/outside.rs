@@ -69,6 +69,8 @@ const WRAPPERS: &str = "bin";
 const BROWSER: &str = "browser";
 const ASKED: &str = "asked";
 const PAGE: &[u8] = b"page.";
+/// With what `mktemp` puts behind it.
+const LONGEST_NAME: usize = PAGE.len() + 10;
 
 /// As much as one argument of a program can hold, so nothing that was asked for is longer.
 const LONGEST_ADDRESS: u64 = 128 * 1024;
@@ -184,21 +186,27 @@ impl Outside {
 
     /// The addresses of the web pages the program asked for since the last call, in order.
     pub(crate) fn pages(&mut self) -> Vec<String> {
-        let mut chunk = [0; 4096];
-        // An error is only ever "nothing more now".
-        while let Ok(read @ 1..) = (&self.asked).read(&mut chunk) {
-            self.names.extend_from_slice(&chunk[..read]);
-        }
-        let Some(end) = self.names.iter().rposition(|byte| *byte == b'\n') else {
-            return Vec::new();
-        };
-        let rest = self.names.split_off(end + 1);
-        let names = std::mem::replace(&mut self.names, rest);
         let mut pages = Vec::new();
-        for name in names[..end].split(|byte| *byte == b'\n') {
-            match self.page(name) {
-                Some(address) => pages.push(address),
-                None => log::warn!("hidden desktop: something that is no web page was not opened"),
+        let mut chunk = [0; 4096];
+        // As much as the pipe holds. Whoever writes on and on must not hold up everything else.
+        for _ in 0..16 {
+            // An error is only ever "nothing more now".
+            let Ok(read @ 1..) = (&self.asked).read(&mut chunk) else {
+                break;
+            };
+            self.names.extend_from_slice(&chunk[..read]);
+            while let Some(end) = self.names.iter().position(|byte| *byte == b'\n') {
+                let name: Vec<u8> = self.names.drain(..=end).collect();
+                match self.page(&name[..end]) {
+                    Some(address) => pages.push(address),
+                    None => {
+                        log::warn!("hidden desktop: something that is no web page was not opened")
+                    }
+                }
+            }
+            // The rest is a name that has not come whole yet, or nothing of ours.
+            if self.names.len() > LONGEST_NAME {
+                self.names.clear();
             }
         }
         pages
@@ -768,6 +776,33 @@ exit 7
         assert_eq!(browse(&outside, "https://good.test/"), Some(0));
         assert_eq!(outside.pages(), ["https://good.test/"]);
         assert!(desk.root.path().join("elsewhere").exists());
+    }
+
+    #[test]
+    fn what_never_ends_a_line_is_not_kept() {
+        let desk = Desk::with(&[]);
+        let mut outside = desk.prepare().unwrap();
+        let asked = fs::OpenOptions::new()
+            .write(true)
+            .open(desk.hidden().join(ASKED));
+        let mut asked = asked.unwrap();
+        for _ in 0..8 {
+            asked.write_all(&[b'x'; 60_000]).unwrap();
+            assert!(outside.pages().is_empty());
+        }
+        assert!(
+            outside.names.len() <= LONGEST_NAME,
+            "{}",
+            outside.names.len()
+        );
+        assert_eq!(browse(&outside, "https://a.test/"), Some(0));
+        assert_eq!(outside.pages(), ["https://a.test/"]);
+        // A name that has not come whole yet is kept, as long as the script makes them.
+        asked.write_all(b"\npage.01234").unwrap();
+        assert!(outside.pages().is_empty());
+        fs::write(desk.hidden().join("page.0123456789"), "https://b.test/").unwrap();
+        asked.write_all(b"56789\n").unwrap();
+        assert_eq!(outside.pages(), ["https://b.test/"]);
     }
 
     #[test]

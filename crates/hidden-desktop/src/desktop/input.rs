@@ -79,7 +79,7 @@ impl Desktop {
     /// Nothing stays held down when the user goes elsewhere.
     pub(super) fn lose_focus(&mut self) {
         // While the program still listens.
-        self.forget_clipboard();
+        self.leave_clipboard();
         for stroke in self.typist.input(&Input::FocusLost) {
             self.stroke(stroke);
         }

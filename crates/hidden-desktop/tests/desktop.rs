@@ -556,6 +556,47 @@ async fn typed_text_arrives_once_and_in_order() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_busy_program_keeps_its_display_while_the_mouse_moves() {
+    let Some((mut stage, _)) = Stage::with_main(size(640, 480, 1.), "0000ff").await else {
+        return;
+    };
+    stage.tell("sleep 4000").await;
+    // One by one, as they come from a mouse.
+    for step in 0..2000 {
+        stage.point((step % 600) as f32, 10.);
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    stage.point(601., 20.);
+    // All of it arrives, although the program says nothing in between that would wake the desktop.
+    stage
+        .hears_that("the last place", |line| line.ends_with(" 601 20"))
+        .await;
+    stage.settle().await;
+    stage.click(5., 5.);
+    stage.hears("main button 0x110 down 5 5").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_text_arrives_whole_also_in_a_busy_program() {
+    let Some((mut stage, _)) = Stage::with_main(size(640, 480, 1.), "0000ff").await else {
+        return;
+    };
+    focused(&stage);
+    stage.hears("main has the keyboard").await;
+    let text: String = "Grüße, Ann! ".chars().cycle().take(20_000).collect();
+    stage.tell("sleep 2000").await;
+    stage.send(Input::Text(text.clone()));
+    let mut typed = String::new();
+    while typed.chars().count() < 20_000 {
+        let line = stage
+            .hears_that("a key", |line| line.contains(" down "))
+            .await;
+        typed.push_str(line.split('"').nth(1).unwrap());
+    }
+    assert!(typed == text);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn losing_the_focus_lets_everything_go() {
     let Some((mut stage, _)) = Stage::with_main(size(640, 480, 1.), "0000ff").await else {
         return;

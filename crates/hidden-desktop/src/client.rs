@@ -124,6 +124,9 @@ fn start_helper(helper: Helper, socket: OwnedFd) -> io::Result<Child> {
         .arg(HELPER_FLAG)
         .stdin(socket)
         .stdout(Stdio::null())
+        // The Wayland library would print all it says to the program: titles and keys. The program
+        // itself gets the variable with its own environment.
+        .env_remove("WAYLAND_DEBUG")
         // Its few warnings go where those of Teams go.
         .stderr(Stdio::inherit());
     // The command holds a copy of the socket, which goes with it: the helper's end has to be
