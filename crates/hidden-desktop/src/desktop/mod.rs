@@ -14,6 +14,7 @@ mod input;
 mod pace;
 mod program;
 mod protocols;
+mod rebuild;
 mod render;
 mod scene;
 mod teams;
@@ -71,14 +72,11 @@ use drops::Drops;
 use pace::{FRAME, Pace};
 use program::Running;
 use protocols::Connected;
+use rebuild::Rebuild;
 use render::{Card, Graphics, Lost};
 use teams::Teams;
 use windows::Windows;
 
-/// How often and how long graphics that were lost are looked for. A driver that starts again takes
-/// a moment.
-const REBUILD_WAIT: Duration = Duration::from_millis(500);
-const REBUILDS: u32 = 10;
 /// More than the two clocks ever differ by when the computer did not sleep.
 const SLEPT: Duration = Duration::from_millis(500);
 /// A window that has just opened says it all: no need for attention.
@@ -249,6 +247,8 @@ pub(super) struct Desktop {
     graphics: Option<Graphics>,
     card: Card,
     rebuild: Rebuild,
+    /// How long the computer has slept in all.
+    slept: Duration,
     buffers: Buffers,
     /// Whether the tab is in sight.
     visible: bool,
@@ -269,18 +269,6 @@ type Pointed = (
     Point<f64, Physical>,
     Option<(WlSurface, Point<f64, Logical>)>,
 );
-
-/// Getting lost graphics back.
-#[derive(Default)]
-struct Rebuild {
-    /// How long the computer has slept in all.
-    slept: Duration,
-    /// How often in a row setting them up or drawing with them has failed.
-    failed: u32,
-    next: Option<Instant>,
-    /// It is not tried any more. Only a test says so at once.
-    given_up: bool,
-}
 
 impl Desktop {
     fn start(
@@ -387,10 +375,8 @@ impl Desktop {
             drawn_cursor: None,
             card: graphics.card().clone(),
             graphics: Some(graphics),
-            rebuild: Rebuild {
-                slept: slept(),
-                ..Rebuild::default()
-            },
+            rebuild: Rebuild::default(),
+            slept: slept(),
             buffers: Buffers::new(),
             visible: true,
             stale: false,
@@ -457,7 +443,7 @@ impl Desktop {
             Order::Copied(buffer) => self.buffers.copied(buffer),
             Order::Lose { for_good } if self.tests => {
                 self.rebuild.given_up = for_good;
-                self.graphics_lost(&Lost::Told);
+                self.graphics_are_lost(&Lost::Told);
             }
             Order::Hurry(waits) if self.tests => self.closing.waits = waits,
             // It runs already, and nothing breaks here.
@@ -551,11 +537,11 @@ impl Desktop {
         self.stale = false;
         if self.draws() {
             if let Err(error) = self.draw() {
-                self.rebuild.failed += 1;
-                self.graphics_lost(&error);
+                self.rebuild.has_failed(Instant::now());
+                self.let_go_of_graphics(&error);
                 return;
             }
-            self.rebuild.failed = 0;
+            self.rebuild.works();
         }
         self.let_draw();
     }
@@ -627,48 +613,46 @@ impl Desktop {
     /// A computer that slept may have lost what was in the graphics card without saying so.
     fn look_after_graphics(&mut self) {
         let slept = slept();
-        if slept > self.rebuild.slept + SLEPT {
-            // The driver may need a moment again. A hidden tab draws nothing that would show that
-            // the last time went well.
-            self.rebuild.failed = 0;
-            if self.graphics.is_some() {
-                self.graphics_lost(&"the computer slept");
-            }
+        if slept > self.slept + SLEPT {
+            self.graphics_are_lost(&"the computer slept");
         }
-        self.rebuild.slept = slept;
-        if self.rebuild.next.is_some_and(|next| next <= Instant::now()) {
+        self.slept = slept;
+        if self.rebuild.is_due(Instant::now()) {
             self.rebuild_graphics();
         }
     }
 
-    fn graphics_lost(&mut self, why: &dyn std::fmt::Display) {
+    /// Lost through nothing they did.
+    fn graphics_are_lost(&mut self, why: &dyn std::fmt::Display) {
+        self.rebuild.is_needed(Instant::now());
+        self.let_go_of_graphics(why);
+    }
+
+    fn let_go_of_graphics(&mut self, why: &dyn std::fmt::Display) {
         log::warn!("the graphics have to be set up again: {why}");
-        // The old ones first, so that the new ones find room.
+        // Before the new ones are made, so that those find room.
         self.graphics = None;
-        self.rebuild_graphics();
     }
 
     fn rebuild_graphics(&mut self) {
-        self.rebuild.next = None;
-        if !self.rebuild.given_up && self.rebuild.failed <= REBUILDS {
-            match Graphics::reopen(&self.card) {
-                Ok(graphics) => {
-                    self.graphics = Some(graphics);
-                    self.show_everything();
-                    // They may have lost something as well.
-                    self.ask_to_draw();
-                }
-                Err(error) => {
-                    log::warn!("that did not work: {error}");
-                    self.rebuild.failed += 1;
-                    self.rebuild.next = Some(Instant::now() + REBUILD_WAIT);
-                }
-            }
+        if self.rebuild.is_hopeless() {
+            // The user cannot see the program any more. It may have something to save.
+            self.rebuild.given_up = true;
+            self.end();
             return;
         }
-        // The user cannot see the program any more. It may have something to save.
-        self.rebuild.given_up = true;
-        self.end();
+        match Graphics::reopen(&self.card) {
+            Ok(graphics) => {
+                self.graphics = Some(graphics);
+                self.show_everything();
+                // They may have lost something as well.
+                self.ask_to_draw();
+            }
+            Err(error) => {
+                log::warn!("that did not work: {error}");
+                self.rebuild.has_failed(Instant::now());
+            }
+        }
     }
 }
 
