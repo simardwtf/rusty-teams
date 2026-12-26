@@ -174,7 +174,12 @@ impl MailCraftPanel {
             )),
             _ => None,
         };
-        let own_window = matches!(card, Card::Failed(_)).then(|| {
+        // The demo has no MailCraft for a window of its own.
+        let installed = self
+            .mailcraft
+            .as_ref()
+            .is_some_and(|mailcraft| mailcraft.read(cx).install().is_some());
+        let own_window = (installed && matches!(card, Card::Failed(_))).then(|| {
             Button::new("mailcraft-own-window")
                 .label(tr("mailcraft.own_window"))
                 .on_click(cx.listener(|this, _, _, cx| {

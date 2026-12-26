@@ -97,7 +97,7 @@ impl MailCraft {
             tab.quitting = Quitting::Now;
             let go_on = tab.go_on;
             cx.notify();
-            cx.defer(move |cx| go_on(cx));
+            cx.defer(go_on);
         }
     }
 
@@ -119,7 +119,7 @@ impl MailCraft {
         {
             tab.quitting = Quitting::No;
             let go_on = tab.go_on;
-            cx.defer(move |cx| go_on(cx));
+            cx.defer(go_on);
         }
     }
 }
