@@ -6,6 +6,7 @@ use std::collections::VecDeque;
 use std::io;
 use std::os::fd::{AsFd as _, OwnedFd};
 
+use rustix::net::{Shutdown, shutdown};
 use smithay::reexports::calloop::generic::Generic;
 use smithay::reexports::calloop::{Interest, LoopHandle, Mode, PostAction, RegistrationToken};
 
@@ -19,6 +20,7 @@ pub(super) struct Teams {
     /// waits.
     room: RegistrationToken,
     waiting: VecDeque<Packet>,
+    /// It has gone, or was told the last word.
     gone: bool,
 }
 
@@ -78,6 +80,14 @@ impl Teams {
         }
     }
 
+    /// From now on this is a desktop without Teams, which gets this word and then the end of the
+    /// connection.
+    pub(super) fn say_last(&mut self, report: Report) {
+        self.say(report);
+        self.gone = true;
+        self.pass_on();
+    }
+
     /// Puts into the socket what fits.
     fn pass_on(&mut self) {
         while let Some(packet) = self.waiting.front() {
@@ -97,6 +107,10 @@ impl Teams {
             }
         }
         let _ = self.events.disable(&self.room);
+        if self.gone {
+            // An error means that Teams was faster.
+            let _ = shutdown(&self.socket, Shutdown::Both);
+        }
     }
 
     /// Nothing is said any more.

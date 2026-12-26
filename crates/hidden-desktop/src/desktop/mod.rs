@@ -424,8 +424,8 @@ impl Desktop {
     /// What Teams says.
     fn obey(&mut self, order: Order) {
         match order {
-            // Nobody sees any more what a click would do.
-            Order::Input(_) | Order::Visible(_) if self.closing.is_ending() => {}
+            // Said before it heard the last word. Nobody sees any more what a click would do.
+            _ if self.teams.is_gone() => {}
             Order::Resize(size) => self.resize(size),
             Order::Input(input) => self.input(input),
             Order::Visible(visible) => self.set_visible(visible),

@@ -35,6 +35,8 @@ pub struct Session {
 impl Session {
     /// Starts the helper and the program. The receiver gets `Frame`, `Cursor`, `Attention`,
     /// `Copied`, `Copy` and `OpenUrl`, and one last `Gone(Closed | Crashed | Stopped)`.
+    /// `Closed` and `Crashed` come when the program has ended. `Stopped` comes at once: the program may
+    /// still be saving, and is looked after without Teams.
     pub async fn start(config: Config) -> Result<(Session, mpsc::Receiver<Event>), StartError> {
         let failed = |error: io::Error| StartError::Helper(error.kind());
         let (ours, theirs) = wire::pair().map_err(failed)?;

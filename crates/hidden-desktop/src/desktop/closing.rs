@@ -21,7 +21,7 @@ use smithay::reexports::calloop::{Interest, LoopHandle, Mode, PostAction};
 use surface::{Ended, Input};
 
 use super::{Desktop, alone, program};
-use crate::wire::Waits;
+use crate::wire::{Report, Waits};
 use crate::{CLOSE_LIMIT, CLOSE_WAIT, MARKER};
 
 /// Whoever writes more than this in a minute is still saving. A program that only waits writes a
@@ -52,7 +52,7 @@ impl Closing {
         self.request.used();
     }
 
-    pub(super) fn is_ending(&self) -> bool {
+    fn is_ending(&self) -> bool {
         self.wait.is_some()
     }
 
@@ -232,36 +232,37 @@ impl Desktop {
     /// Teams ended, or closed the tab without waiting.
     pub(super) fn teams_has_gone(&mut self) {
         self.teams.has_gone();
-        alone::let_go_of_output();
         self.end();
     }
 
-    /// This desktop has to end. The program gets the time it needs to save, and is served
-    /// meanwhile, but has no keyboard and is not seen any more.
+    /// This desktop has to end. A Teams that is still there hears so at once and is not needed any
+    /// more: a picture that stands still for minutes helps nobody. The program gets the time it
+    /// needs to save, and is served meanwhile, but has no keyboard and is not seen any more.
     pub(super) fn end(&mut self) {
         if self.closing.is_ending() {
             return;
         }
         self.set_visible(false);
+        self.teams.say_last(Report::Gone(Ended::Stopped));
+        alone::let_go_of_output();
         self.close();
         let written = written(self.program.pid());
         let wait = Wait::begin(self.closing.waits, Instant::now(), written);
         self.closing.wait = Some(wait);
     }
 
-    /// Whether this desktop ends now, and what to say to Teams. `program` is how the program ended,
-    /// if it did.
+    /// Whether this desktop ends now, and how. `program` is how the program ended, if it did.
     pub(super) fn is_over(&mut self, program: Option<Ended>) -> Option<Ended> {
         let Some(wait) = &mut self.closing.wait else {
             return program;
         };
         let pid = self.program.pid();
         let over = program.is_some() || wait.is_over(Instant::now(), || written(pid));
-        // The program did not close because the user wanted it.
+        // Which Teams has heard already.
         over.then_some(Ended::Stopped)
     }
 
-    /// The last that happens before Teams hears of the end.
+    /// The last that happens before Teams hears that the program has ended.
     pub(super) fn leave_nothing(&mut self) {
         // It may have opened a page and ended at once.
         for address in self.outside.pages() {

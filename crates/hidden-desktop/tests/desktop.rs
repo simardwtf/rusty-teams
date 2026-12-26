@@ -401,8 +401,10 @@ async fn the_program_ending_is_closed_and_a_signal_is_crashed() {
             return;
         };
         let helper = stage.helper();
+        let folder = stage.display.parent().expect("a folder").to_owned();
         stage.tell(how).await;
         assert_eq!(gone(&mut stage).await, expected, "{how}");
+        assert!(!folder.exists(), "Teams hears of it when all is done");
         ended(helper).await;
     }
     // The hidden desktop itself ends without a word.
@@ -445,18 +447,21 @@ async fn one_that_cannot_be_rebuilt_asks_the_program_to_close_and_ends_as_stoppe
     };
     let helper = stage.helper();
     stage.session().lose_graphics(true);
+    // At once: a picture that stands still helps nobody.
+    assert_eq!(gone(&mut stage).await, Ended::Stopped);
     stage.hears("main asked to close").await;
-    // The program takes its time to save, and the user cannot see what a click would do.
+    // The program takes its time to save, and the user cannot see what a click would do. It is
+    // not asked again when Teams lets go.
     stage.click(5., 5.);
     stage.session().ask_to_close();
     stage.settle().await;
+    stage.session = None;
     tokio::time::sleep(Duration::from_millis(300)).await;
     stage.settle().await;
     assert_eq!(stage.count("main asked to close"), 1);
     assert_eq!(stage.count("main button"), 0);
     assert!(support::parent(helper).is_some(), "it waits");
     stage.tell("exit 0").await;
-    assert_eq!(gone(&mut stage).await, Ended::Stopped);
     ended(helper).await;
 }
 

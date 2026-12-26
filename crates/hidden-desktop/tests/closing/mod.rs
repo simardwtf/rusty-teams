@@ -288,16 +288,18 @@ async fn a_signal_to_the_helper_is_the_same() {
             return;
         };
         let (helper, folder) = (stage.helper(), folder(&stage));
+        let program = stage.session().program_pid();
         stage.tell("leave 1000").await;
         stage.settle().await;
         signal(helper, told);
+        assert_eq!(gone(&mut stage).await, Ended::Stopped);
+        assert_eq!(parent(program), Some(helper), "Teams hears of it at once");
         stage.hears("main asked to close").await;
         signal(helper, told);
         stage.hears("left").await;
-        assert_eq!(gone(&mut stage).await, Ended::Stopped);
-        assert!(!folder.exists(), "Teams hears of the end when all is done");
         assert_eq!(asked(&stage), 1);
         ended(helper).await;
+        vanished(&folder).await;
     }
 }
 
@@ -322,16 +324,23 @@ async fn a_program_that_will_not_close_loses_the_display_after_the_wait() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn with_teams_there_it_is_told_when_the_wait_is_over() {
+async fn with_teams_there_the_wait_is_the_same() {
     let Some(mut stage) = with_main().await else {
         return;
     };
     let helper = stage.helper();
-    stage.session().shorten_waits(MINUTE, MINUTE * 2, LONG);
+    let wait = Duration::from_millis(1500);
+    stage.session().shorten_waits(MINUTE, wait, LONG);
+    let start = Instant::now();
     stage.session().lose_graphics(true);
-    stage.hears("main asked to close").await;
     assert_eq!(gone(&mut stage).await, Ended::Stopped);
+    // As after a Teams that has gone, the helper keeps nothing of this one.
+    stage.hears("main asked to close").await;
+    stage.settle().await;
+    let output = std::fs::read_link(format!("/proc/{helper}/fd/2")).unwrap();
+    assert_eq!(output, Path::new("/dev/null"));
     stage.hears("the desktop has gone").await;
+    assert!(start.elapsed() >= wait);
     ended(helper).await;
 }
 
@@ -423,6 +432,16 @@ async fn even_one_that_writes_for_ever_is_not_waited_for_that_long() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_page_opened_after_teams_has_gone_opens_in_the_real_browser() {
+    last_page(|stage| stage.session = None).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn and_so_does_one_after_teams_has_heard_the_last_word() {
+    last_page(|stage| stage.session().lose_graphics(true)).await;
+}
+
+/// Opens a page once `end` has made the desktop end.
+async fn last_page(end: impl FnOnce(&mut Stage)) {
     let place = tempfile::tempdir().unwrap();
     let opened = place.path().join("opened");
     let script = place.path().join("browser");
@@ -444,7 +463,7 @@ async fn a_page_opened_after_teams_has_gone_opens_in_the_real_browser() {
     let helper = stage.helper();
     stage.tell("open main 320 240 0000ff").await;
     stage.settle().await;
-    stage.session = None;
+    end(&mut stage);
     stage.hears("main asked to close").await;
     // The last thing it does.
     stage.tell("browse https://example.org/last").await;
